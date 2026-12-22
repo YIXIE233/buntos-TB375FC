@@ -444,6 +444,12 @@
 			#power-domain-cells = <0>;
 		};
 
+		// The DP transmitter and its PHY. No clock in the stock tree, and MM_INFRA is the parent in the stock driver
+		power-domain@MT6897_POWER_DOMAIN_DP_TX {
+			reg = <MT6897_POWER_DOMAIN_DP_TX>;
+			#power-domain-cells = <0>;
+		};
+
 		power-domain@MT6897_POWER_DOMAIN_DIS1_SHUTDOWN {
 			reg = <MT6897_POWER_DOMAIN_DIS1_SHUTDOWN>;
 			clocks = <&topckgen CLK_TOP_DISP1>;
@@ -467,10 +473,20 @@
 		#power-domain-cells = <0>;
 	};
 
-	// DP 송신기와 PHY. 순정에서도 부모가 없고 클럭도 없다
-	power-domain@MT6897_POWER_DOMAIN_DP_TX {
-		reg = <MT6897_POWER_DOMAIN_DP_TX>;
-		#power-domain-cells = <0>;
+	// The audio processor. The bootloader leaves both domains on, the stock kernel turns them off, and nothing
+	// uses them here. No domain goes off by itself: see debugfs mtk-power-test/off (patch 0280)
+	power-domain@MT6897_POWER_DOMAIN_ADSP_AO {
+		reg = <MT6897_POWER_DOMAIN_ADSP_AO>;
+		clocks = <&topckgen CLK_TOP_ADSP>;
+		clock-names = "adsp_ao";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		#power-domain-cells = <1>;
+
+		power-domain@MT6897_POWER_DOMAIN_ADSP_TOP_DORMANT {
+			reg = <MT6897_POWER_DOMAIN_ADSP_TOP_DORMANT>;
+			#power-domain-cells = <0>;
+		};
 	};
 };
 
