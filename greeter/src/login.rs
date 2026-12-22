@@ -20,7 +20,13 @@ use bunt_i18n::FluentArgs;
 use gtk4::{self as gtk, gio, glib, prelude::*};
 
 // 날짜·시각과 AccountsService 읽기는 잠금 화면(bunt-lock)과 함께 쓰려고 clock.rs, accounts.rs로 옮겼다
-use crate::{Shared, accounts::account_details, avatar, clock::clock};
+use crate::{
+    Shared,
+    accounts::account_details,
+    avatar,
+    clock::clock,
+    fingerprint::{self, Fingerprint},
+};
 
 const AVATAR_SIZE: i32 = 96;
 /// 계정이 여럿일 때 늘어놓는 사진
@@ -47,6 +53,7 @@ struct Login {
     go: gtk::Button,
     spinner: gtk::Spinner,
     message: gtk::Label,
+    fingerprint: RefCell<Option<Rc<Fingerprint>>>,
 }
 
 pub fn build(shared: &Rc<Shared>, users: Vec<User>) -> gtk::Widget {
@@ -125,7 +132,16 @@ pub fn build(shared: &Rc<Shared>, users: Vec<User>) -> gtk::Widget {
         go,
         spinner,
         message,
+        fingerprint: RefCell::default(),
     });
+    let weak = Rc::downgrade(&login);
+    login
+        .fingerprint
+        .replace(Some(Fingerprint::new(move |event| {
+            if let Some(login) = weak.upgrade() {
+                login.fingerprint(event);
+            }
+        })));
 
     let account = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -233,6 +249,7 @@ impl Login {
         self.entry.set_text("");
         self.hide_message();
         self.entry.grab_focus();
+        self.watch_fingerprint();
     }
 
     fn connect(self: &Rc<Self>) {
@@ -272,13 +289,45 @@ impl Login {
         self.entry.add_controller(escape);
     }
 
+    fn watch_fingerprint(&self) {
+        if let (Some(fingerprint), Some(user)) = (
+            self.fingerprint.borrow().as_ref(),
+            self.users.get(self.selected.get()),
+        ) {
+            fingerprint.start(&user.name);
+        }
+    }
+
+    /// A finger on the reader. After a match the service lets PAM (/etc/pam.d/greetd) accept this
+    /// user once without a password
+    fn fingerprint(self: &Rc<Self>, event: fingerprint::Event) {
+        match event {
+            fingerprint::Event::Match => self.sign_in(String::new()),
+            fingerprint::Event::NoMatch => {
+                self.show_message(&self.shared.tr().get("fingerprint-no-match"));
+            }
+            fingerprint::Event::Blocked => {
+                self.show_message(&self.shared.tr().get("fingerprint-blocked"));
+            }
+        }
+    }
+
     fn submit(self: &Rc<Self>) {
         let password = self.entry.text().to_string();
+        if !password.is_empty() {
+            self.sign_in(password);
+        }
+    }
+
+    fn sign_in(self: &Rc<Self>, password: String) {
         let Some(user) = self.users.get(self.selected.get()) else {
             return;
         };
-        if password.is_empty() || self.spinner.is_visible() {
+        if self.spinner.is_visible() {
             return;
+        }
+        if let Some(fingerprint) = self.fingerprint.borrow().as_ref() {
+            fingerprint.stop();
         }
         self.set_busy(true);
         self.hide_message();
@@ -330,6 +379,7 @@ impl Login {
         self.set_busy(false);
         self.entry.set_text("");
         self.entry.grab_focus();
+        self.watch_fingerprint();
         match err {
             LoginError::Auth => {
                 eprintln!("bunt-greeter: authentication failed");

@@ -9,6 +9,8 @@ login-submit = 로그인
 login-no-accounts = 로그인할 수 있는 계정이 없습니다.
 login-password-for = { $name }의 암호
 login-wrong-password = 암호가 올바르지 않습니다.
+fingerprint-no-match = 지문을 인식하지 못했습니다. 다시 시도하거나 암호를 입력하십시오.
+fingerprint-blocked = 지문이 여러 번 맞지 않았습니다. 암호를 입력하십시오.
 login-failed = 로그인하지 못했습니다: { $error }
 # 시각 (GLib 날짜 형식). 큰 시각에는 오전·오후를 붙이지 않는다 (macOS 잠금 화면)
 clock-date-format = %B %-d일 %A

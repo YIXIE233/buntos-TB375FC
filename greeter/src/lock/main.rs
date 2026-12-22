@@ -21,6 +21,8 @@ mod background;
 #[path = "../clock.rs"]
 mod clock;
 mod face;
+#[path = "../fingerprint.rs"]
+mod fingerprint;
 mod pam;
 mod screen;
 mod session_lock;
@@ -75,7 +77,10 @@ fn main() -> glib::ExitCode {
             return;
         }
         if preview {
-            LockScreen::new(app, tr.clone(), None).add_screen(None);
+            let screen = LockScreen::new(app, tr.clone(), None);
+            screen.add_screen(None);
+            // Nothing else keeps it here: the real lock holds it in the signals of SessionLock
+            std::mem::forget(screen);
         } else {
             lock(app, &tr);
         }
@@ -219,6 +224,8 @@ mod tests {
                 "lock-failed",
                 "lock-face-scanning",
                 "lock-face-no-match",
+                "fingerprint-no-match",
+                "fingerprint-blocked",
             ] {
                 assert_ne!(tr.get(id), id, "{language} has no {id}");
             }

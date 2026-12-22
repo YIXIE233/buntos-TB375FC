@@ -9,6 +9,8 @@ login-submit = Log In
 login-no-accounts = There are no accounts that can log in.
 login-password-for = Password for { $name }
 login-wrong-password = Incorrect password.
+fingerprint-no-match = Fingerprint not recognized. Try again or enter your password.
+fingerprint-blocked = Too many wrong fingerprints. Enter your password.
 login-failed = Couldn’t log in: { $error }
 # Clock (GLib date formats). The large clock has no AM/PM, like the macOS lock screen
 clock-date-format = %A, %B %-d

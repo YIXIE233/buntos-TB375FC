@@ -14,6 +14,7 @@ mod avatar;
 mod background;
 mod clock;
 mod create;
+mod fingerprint;
 mod first_run;
 mod login;
 mod startup_sound;

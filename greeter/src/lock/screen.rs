@@ -27,6 +27,7 @@ use crate::{
     avatar, background,
     clock::clock,
     face::{self, Face},
+    fingerprint::{self, Fingerprint},
     pam::{self, Outcome, Secret},
     session_lock::SessionLock,
 };
@@ -99,6 +100,7 @@ pub struct LockScreen {
     announced: Cell<bool>,
     /// 얼굴 인식 (얼굴 확인 서비스에 묻는다)
     face: Rc<Face>,
+    fingerprint: RefCell<Option<Rc<Fingerprint>>>,
 }
 
 /// 화면 하나의 창
@@ -150,6 +152,7 @@ impl LockScreen {
             locked: Cell::new(preview),
             announced: Cell::new(false),
             face: Face::new(tr_for_face),
+            fingerprint: RefCell::default(),
         });
         let weak = Rc::downgrade(&screen);
         screen.face.on_match(move || {
@@ -157,6 +160,16 @@ impl LockScreen {
                 screen.face_matched();
             }
         });
+        let weak = Rc::downgrade(&screen);
+        let fingerprint = Fingerprint::new(move |event| {
+            if let Some(screen) = weak.upgrade() {
+                screen.fingerprint(event);
+            }
+        });
+        screen.fingerprint.replace(Some(fingerprint));
+        if preview {
+            screen.watch_fingerprint();
+        }
         screen.load_details();
         screen
     }
@@ -233,6 +246,7 @@ impl LockScreen {
     pub fn locked(self: &Rc<Self>) {
         self.locked.set(true);
         self.face.locked();
+        self.watch_fingerprint();
         let active = self
             .main
             .borrow()
@@ -519,6 +533,7 @@ impl LockScreen {
                 eprintln!("bunt-lock: the password was accepted; unlocking");
                 self.failures.set(0);
                 self.face.password_unlocked();
+                fingerprint::password_accepted(&self.user);
                 match &self.lock {
                     Some(lock) => lock.unlock(),
                     None => self.app.quit(),
@@ -547,6 +562,34 @@ impl LockScreen {
         }
         if let Some(main) = self.main.borrow().as_ref() {
             main.entry.grab_focus();
+        }
+    }
+
+    fn watch_fingerprint(&self) {
+        if let Some(fingerprint) = self.fingerprint.borrow().as_ref() {
+            fingerprint.start(&self.user);
+        }
+    }
+
+    /// A finger on the reader. A match opens the lock as the password does
+    fn fingerprint(&self, event: fingerprint::Event) {
+        match event {
+            fingerprint::Event::Match => {
+                eprintln!("bunt-lock: the fingerprint matched; unlocking");
+                self.failures.set(0);
+                match &self.lock {
+                    Some(lock) => lock.unlock(),
+                    None => self.app.quit(),
+                }
+            }
+            // The message of a password that must wait stays
+            _ if self.wait_until.get().is_some() => {}
+            fingerprint::Event::NoMatch => {
+                self.show_message(&self.tr.get("fingerprint-no-match"));
+            }
+            fingerprint::Event::Blocked => {
+                self.show_message(&self.tr.get("fingerprint-blocked"));
+            }
         }
     }
 

@@ -9,6 +9,8 @@ login-submit = 登录
 login-no-accounts = 没有可以登录的账户。
 login-password-for = { $name } 的密码
 login-wrong-password = 密码不正确。
+fingerprint-no-match = 无法识别指纹。请重试或输入密码。
+fingerprint-blocked = 指纹多次不匹配。请输入密码。
 login-failed = 无法登录：{ $error }
 # 时钟（GLib 日期格式）。大时钟不显示上午/下午
 clock-date-format = %-m月%-d日 %A
