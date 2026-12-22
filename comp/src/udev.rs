@@ -27,7 +27,8 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmNode, NodeType, Planes,
+            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
+            NodeType, Planes,
             compositor::{DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement},
             exporter::{ExportFramebuffer, gbm::GbmFramebufferExporter},
         },
@@ -51,8 +52,10 @@ use smithay::{
         LayerSurface, Window, layer_map_for_output,
         space::space_render_elements,
         utils::{
-            send_frames_surface_tree, surface_primary_scanout_output,
-            update_surface_primary_scanout_output, with_surfaces_surface_tree,
+            OutputPresentationFeedback, send_frames_surface_tree,
+            surface_presentation_feedback_flags_from_states, surface_primary_scanout_output,
+            take_presentation_feedback_surface_tree, update_surface_primary_scanout_output,
+            with_surfaces_surface_tree,
         },
     },
     input::{
@@ -73,12 +76,19 @@ use smithay::{
         },
         input::{ClickMethod, Device as InputDevice, DeviceCapability, Libinput, TapButtonMap},
         rustix::fs::OFlags,
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols::{
+            wp::presentation_time::server::wp_presentation_feedback,
+            xdg::shell::server::xdg_toplevel,
+        },
         wayland_server::{Display, backend::GlobalId, protocol::wl_surface::WlSurface},
     },
-    utils::{DeviceFd, IsAlive, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    utils::{
+        Clock, DeviceFd, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Scale, Size,
+        Transform,
+    },
     wayland::{
         compositor::{SurfaceAttributes, SurfaceData, with_states},
+        presentation::Refresh,
         shell::wlr_layer::Layer,
     },
 };
@@ -433,6 +443,8 @@ struct OutputSurface {
     wallpaper: MemoryRenderBuffer,
     /// 페이지 플립을 기다리는 프레임이 있다
     frame_pending: bool,
+    /// 그 프레임에 실린 표면들의 wp_presentation 알림. 페이지 플립 때 화면에 나간 시각을 알린다
+    presentation: Option<OutputPresentationFeedback>,
     /// 마지막으로 프레임을 내보낸 때 (소프트웨어 렌더러의 60Hz 제한)
     rendered_at: Option<Instant>,
     /// 마지막으로 그려 본 때(바뀐 것이 없어 내보내지 않은 프레임 포함). 다시 그리기를 한 프레임 간격 넘게 띄운다
@@ -637,11 +649,14 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
 
     event_loop
         .handle()
-        .insert_source(drm_notifier, move |event, _, state| match event {
-            DrmEvent::VBlank(handle) => state.frame_finish(CrtcId {
-                card: primary_id,
-                handle,
-            }),
+        .insert_source(drm_notifier, move |event, meta, state| match event {
+            DrmEvent::VBlank(handle) => state.frame_finish(
+                CrtcId {
+                    card: primary_id,
+                    handle,
+                },
+                meta.take(),
+            ),
             DrmEvent::Error(err) => tracing::error!("DRM error: {err:?}"),
         })
         .map_err(|err| err.error)?;
@@ -1083,6 +1098,7 @@ impl BuntState {
                 description,
                 wallpaper,
                 frame_pending: false,
+                presentation: None,
                 rendered_at: None,
                 tried_at: None,
                 idle_frames: 0,
@@ -1194,8 +1210,10 @@ impl BuntState {
         let exporter = GbmFramebufferExporter::new(gbm.clone(), None);
         let token = self
             .loop_handle
-            .insert_source(notifier, move |event, _, state| match event {
-                DrmEvent::VBlank(handle) => state.frame_finish(CrtcId { card, handle }),
+            .insert_source(notifier, move |event, meta, state| match event {
+                DrmEvent::VBlank(handle) => {
+                    state.frame_finish(CrtcId { card, handle }, meta.take());
+                }
                 DrmEvent::Error(err) => tracing::error!("DRM error: {err:?}"),
             })
             .map_err(|err| err.error)?;
@@ -2732,8 +2750,9 @@ impl BuntState {
         }
     }
 
-    fn frame_finish(&mut self, crtc: CrtcId) {
+    fn frame_finish(&mut self, crtc: CrtcId, meta: Option<DrmEventMetadata>) {
         self.frame_floor_frame(crtc);
+        let cpu_composited = self.backend.rendering.cpu_composited;
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
         };
@@ -2741,6 +2760,29 @@ impl BuntState {
             tracing::warn!("frame submission failed: {err:?}");
         }
         surface.frame_pending = false;
+        if let Some(mut presentation) = surface.presentation.take() {
+            // Chromium은 앱이 그리는 주사율을 이 알림에서만 배운다. 없으면 60Hz로 그린다
+            let refresh = Refresh::fixed(surface.frame_interval(cpu_composited));
+            let sequence = meta.map_or(0, |meta| u64::from(meta.sequence));
+            let vsync = wp_presentation_feedback::Kind::Vsync;
+            match meta.map(|meta| meta.time) {
+                Some(DrmEventTime::Monotonic(at)) => presentation.presented::<_, Monotonic>(
+                    at,
+                    refresh,
+                    sequence,
+                    vsync
+                        | wp_presentation_feedback::Kind::HwClock
+                        | wp_presentation_feedback::Kind::HwCompletion,
+                ),
+                // 커널이 단조 시계로 알리지 않았다
+                _ => presentation.presented::<_, Monotonic>(
+                    Clock::<Monotonic>::new().now(),
+                    refresh,
+                    sequence,
+                    vsync,
+                ),
+            }
+        }
         // 소프트웨어 렌더러는 화면 주사율(QEMU 창은 Mac 화면을 따라 120~144Hz)과 상관없이 60Hz로
         // 그린다. 프레임마다 CPU로 합성하므로 그보다 자주 그리면 CPU만 쓴다. 앱도 프레임 알림을
         // 그만큼 받으므로 애니메이션을 60Hz로 그린다
@@ -2983,6 +3025,41 @@ impl BuntState {
         if let Some(icon) = &self.dnd_icon {
             with_surfaces_surface_tree(&icon.surface, update);
         }
+    }
+
+    /// 이번 프레임에 보인 표면들이 바란 wp_presentation 알림을 모은다. 페이지 플립 때 보낸다
+    fn presentation_feedback(
+        &self,
+        output: &Output,
+        states: &RenderElementStates,
+    ) -> OutputPresentationFeedback {
+        let mut feedback = OutputPresentationFeedback::new(output);
+        let flags = |surface: &WlSurface, _: &SurfaceData| {
+            surface_presentation_feedback_flags_from_states(surface, states)
+        };
+        for window in self.space.elements() {
+            window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, flags);
+        }
+        for layer in layer_map_for_output(output).layers() {
+            layer.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, flags);
+        }
+        if let CursorImageStatus::Surface(cursor_surface) = &self.cursor_status {
+            take_presentation_feedback_surface_tree(
+                cursor_surface,
+                &mut feedback,
+                surface_primary_scanout_output,
+                flags,
+            );
+        }
+        if let Some(icon) = &self.dnd_icon {
+            take_presentation_feedback_surface_tree(
+                &icon.surface,
+                &mut feedback,
+                surface_primary_scanout_output,
+                flags,
+            );
+        }
+        feedback
     }
 
     /// 셸의 배경화면(Background 레이어)이나 창이 버퍼를 올렸는지, 또는 화면이 잠겼는지
@@ -3413,6 +3490,12 @@ impl BuntState {
         let idle_frames = surface.idle_frames;
         if let Some(states) = &states {
             self.note_visible_surfaces(&output, states);
+            if queued {
+                let presentation = self.presentation_feedback(&output, states);
+                if let Some(surface) = self.backend.outputs.get_mut(&crtc) {
+                    surface.presentation = Some(presentation);
+                }
+            }
         }
         // 잠긴 장면을 모든 화면에 낸 뒤에야 잠금 화면에 잠겼다고 알린다 (session_lock.rs)
         self.lock_frame_done(&output, queued);

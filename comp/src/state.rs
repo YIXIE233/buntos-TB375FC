@@ -23,8 +23,8 @@ use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device,
     delegate_ext_data_control, delegate_fractional_scale, delegate_keyboard_shortcuts_inhibit,
-    delegate_output, delegate_seat, delegate_security_context, delegate_shm, delegate_viewporter,
-    delegate_xdg_dialog, delegate_xdg_shell,
+    delegate_output, delegate_presentation, delegate_seat, delegate_security_context, delegate_shm,
+    delegate_viewporter, delegate_xdg_dialog, delegate_xdg_shell,
     desktop::{
         LayerSurface, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab,
         PopupUngrabStrategy, Space, Window, WindowSurfaceType, find_popup_root_surface,
@@ -56,7 +56,7 @@ use smithay::{
             protocol::{wl_buffer, wl_output, wl_seat, wl_surface::WlSurface},
         },
     },
-    utils::{Logical, Point, Rectangle, Serial, Size, Transform},
+    utils::{ClockSource, Logical, Monotonic, Point, Rectangle, Serial, Size, Transform},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -76,6 +76,7 @@ use smithay::{
             KeyboardShortcutsInhibitor,
         },
         output::{OutputHandler, OutputManagerState},
+        presentation::PresentationState,
         selection::{
             SelectionHandler, SelectionTarget,
             data_device::{
@@ -298,6 +299,8 @@ impl BuntState {
         // Firefox는 배율이 1이 아니면 viewporter 없이는 본문을 제 크기로 보이지 못한다
         ViewporterState::new::<Self>(&dh);
         FractionalScaleManagerState::new::<Self>(&dh);
+        // 프레임이 화면에 나간 시각과 주사율 (udev.rs). Chromium은 이것이 없으면 60Hz로 그린다
+        PresentationState::new::<Self>(&dh, Monotonic::ID as u32);
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
 
         let prefs = Prefs::load();
@@ -2771,6 +2774,7 @@ delegate_security_context!(BuntState);
 delegate_output!(BuntState);
 delegate_viewporter!(BuntState);
 delegate_fractional_scale!(BuntState);
+delegate_presentation!(BuntState);
 
 /// 표면에 버퍼가 붙어 화면에 보이는지
 fn has_buffer(surface: &WlSurface) -> bool {

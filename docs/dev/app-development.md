@@ -45,6 +45,7 @@ buntOS에서 잘 도는 앱을 만들 때 알아 둘 것을 모았다. buntOS는
 | `xdg_wm_base`(xdg-shell), `xdg_wm_dialog_v1` | 창과 팝업, 모달 대화 상자 |
 | `zwp_linux_dmabuf_v1`(5판) | GPU 버퍼를 복사 없이 넘긴다. 기본 피드백은 컴포지터가 그리는 GPU다 |
 | `wp_viewporter`, `wp_fractional_scale_manager_v1` | 분수 배율. 배율은 화면의 물리 크기와 해상도로 정한다 |
+| `wp_presentation` | 프레임이 화면에 나간 시각과 화면 주사율. Chromium은 이것으로 60Hz보다 빠른 화면에 맞춘다 |
 | `wp_cursor_shape_manager_v1` | 커서 모양을 이름으로 고른다 |
 | `zwp_text_input_manager_v3` | 글 입력(한글 입력기, 화면 키보드) |
 | `zwp_keyboard_shortcuts_inhibit_manager_v1` | 단축키를 막고 키를 그대로 받는다(5.4절) |
