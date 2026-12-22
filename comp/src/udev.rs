@@ -3065,6 +3065,21 @@ impl BuntState {
             self.cursor_status = CursorImageStatus::default_named();
         }
 
+        // 앞 프레임에 보인 표면에는 그리기 전에 알린다. 그리는 동안(TB375FC에서 2~3ms) 앱이 다음 프레임을 시작한다.
+        // 앱의 새 커밋은 이 함수가 끝난 뒤에 읽으므로 이번 장면은 그대로다
+        if !self.backend.rendering.cpu_composited
+            && let Some(output) = self
+                .backend
+                .outputs
+                .get(&crtc)
+                .map(|surface| surface.output.clone())
+        {
+            self.send_frame_callbacks(&output);
+            if let Err(err) = self.display_handle.flush_clients() {
+                tracing::warn!("failed to flush clients: {err}");
+            }
+        }
+
         // 뒤를 흐릴 표면: 셸 유리와, 앱이 요청한 영역(background_effect.rs. 셸 유리로 흐리는 표면은 뺀다).
         // 회전한 출력에서는 흐리지 않는다 (blur.rs는 회전하지 않은 화면만 안다). 전에는 셸 표면만 모았다
         let blur_output = self
@@ -3410,6 +3425,23 @@ impl BuntState {
             self.screenshot_taken(clipboard, image);
         }
 
+        // 이번 프레임에 처음 보인 표면은 앞에서 알림을 받지 못했다
+        self.send_frame_callbacks(&output);
+
+        // 새로 보낸 프레임이 없으면 플립 이벤트가 오지 않는다. 애니메이션이 돌거나 방금 바뀐 것이 있었으면
+        // 한 프레임 뒤에 다시 그리고, 아니면 쉰다. 쉬는 동안에도 프레임 알림을 기다리는 표면이 있으면 알림을
+        // 보낼 때 깨어난다
+        if !queued {
+            if self.is_animating() || idle_frames < IDLE_AFTER {
+                self.schedule_redraw_after(crtc, interval);
+            } else if let Some(wait) = self.frame_callback_wait(&output) {
+                self.schedule_redraw_after(crtc, wait);
+            }
+        }
+    }
+
+    /// 앱에 다음 프레임을 그리라고 알린다
+    fn send_frame_callbacks(&mut self, output: &Output) {
         // 이번 프레임에 보인 표면만 바로 다음 프레임 알림을 받는다. 다른 창에 다 가려진 창, 숨은
         // 막대처럼 보이지 않은 표면은 HIDDEN_FRAME_INTERVAL마다 한 번만 받아, 보이지 않는
         // 애니메이션(시스템 모니터의 그래프 등)이 계속 그려지며 CPU를 쓰지 않게 한다
@@ -3431,25 +3463,25 @@ impl BuntState {
                 last.0.set(elapsed);
             }
             window.send_frame(
-                &output,
+                output,
                 elapsed,
                 HIDDEN_FRAME_INTERVAL,
                 surface_primary_scanout_output,
             );
         }
-        for layer in layer_map_for_output(&output).layers() {
+        for layer in layer_map_for_output(output).layers() {
             layer.send_frame(
-                &output,
+                output,
                 elapsed,
                 HIDDEN_FRAME_INTERVAL,
                 surface_primary_scanout_output,
             );
         }
-        self.session_lock.send_frames(&output, elapsed);
+        self.session_lock.send_frames(output, elapsed);
         if let CursorImageStatus::Surface(cursor_surface) = &self.cursor_status {
             send_frames_surface_tree(
                 cursor_surface,
-                &output,
+                output,
                 elapsed,
                 HIDDEN_FRAME_INTERVAL,
                 surface_primary_scanout_output,
@@ -3458,22 +3490,11 @@ impl BuntState {
         if let Some(icon) = &self.dnd_icon {
             send_frames_surface_tree(
                 &icon.surface,
-                &output,
+                output,
                 elapsed,
                 HIDDEN_FRAME_INTERVAL,
                 surface_primary_scanout_output,
             );
-        }
-
-        // 새로 보낸 프레임이 없으면 플립 이벤트가 오지 않는다. 애니메이션이 돌거나 방금 바뀐 것이 있었으면
-        // 한 프레임 뒤에 다시 그리고, 아니면 쉰다. 쉬는 동안에도 프레임 알림을 기다리는 표면이 있으면 알림을
-        // 보낼 때 깨어난다
-        if !queued {
-            if self.is_animating() || idle_frames < IDLE_AFTER {
-                self.schedule_redraw_after(crtc, interval);
-            } else if let Some(wait) = self.frame_callback_wait(&output) {
-                self.schedule_redraw_after(crtc, wait);
-            }
         }
     }
 
