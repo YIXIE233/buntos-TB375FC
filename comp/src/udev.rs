@@ -2249,8 +2249,12 @@ impl BuntState {
                             self.idle_blank();
                         } else {
                             tracing::info!("power key: sleep");
-                            self.idle.sleep_requested = true;
-                            crate::logind::suspend();
+                            self.idle.sleep_by_key = true;
+                            if !self.ask_for_sleep() {
+                                // A program blocks sleep. The screen goes off now, and the
+                                // device sleeps when the block is gone (idle check)
+                                self.idle_blank();
+                            }
                         }
                     }
                     return true;
@@ -2516,10 +2520,16 @@ impl BuntState {
             crate::idle::Step::Blank => self.idle_blank(),
         }
         // 배터리로 쓰는 중 오래 쓰지 않으면 잠든다. 전원 장치는 화면이 꺼진 뒤에만 읽는다
+        if crate::idle::sleep_retry_due(self.idle.sleep_refused_at, now) {
+            self.idle.sleep_refused_at = None;
+            self.idle.sleep_requested = false;
+        }
         if self.idle.blanked && !self.idle.sleep_requested {
             let env = std::env::var(crate::idle::SLEEP_ENV).ok();
             let limit = crate::idle::sleep_timeout(self.prefs.idle_sleep_secs, env.as_deref());
-            if crate::idle::should_sleep(
+            if self.idle.sleep_by_key {
+                self.ask_for_sleep();
+            } else if crate::idle::should_sleep(
                 self.idle.last_input,
                 now,
                 limit,
@@ -2528,10 +2538,17 @@ impl BuntState {
                 false,
             ) {
                 tracing::info!("idle: on battery and unused, asking logind to sleep");
-                self.idle.sleep_requested = true;
-                crate::logind::suspend();
+                self.ask_for_sleep();
             }
         }
+    }
+
+    /// Ask logind for sleep. False if it refused; the idle check then asks again later
+    fn ask_for_sleep(&mut self) -> bool {
+        self.idle.sleep_requested = true;
+        let accepted = crate::logind::suspend();
+        self.idle.sleep_refused_at = (!accepted).then(Instant::now);
+        accepted
     }
 
     /// 켜진 화면을 모두 끄고, 정한 시간이 지나면 잠근다(lock_when_blanked). 덮개가 끈 화면과 같은 길(set_output_power)이다
@@ -2567,6 +2584,8 @@ impl BuntState {
     pub(crate) fn idle_wake(&mut self) {
         self.idle.last_input = Instant::now();
         self.idle.sleep_requested = false;
+        self.idle.sleep_refused_at = None;
+        self.idle.sleep_by_key = false;
         if let Some(token) = self.idle.lock_timer.take() {
             self.loop_handle.remove(token);
         }

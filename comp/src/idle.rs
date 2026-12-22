@@ -49,6 +49,10 @@ use crate::state::BuntState;
 /// 시계를 보는 간격. 끄는 시각이 이 간격만큼 늦을 수 있다
 pub const TICK: Duration = Duration::from_secs(1);
 
+/// How long to wait before asking for sleep again after a refusal. A program can hold a block for hours
+/// (a download, an agent at work); the device must sleep soon after the block goes away
+pub const SLEEP_RETRY: Duration = Duration::from_secs(60);
+
 /// 깨운 뒤 전원 키를 logind에 돌려주기까지 기다리는 시간. 깨운 누름을 logind가 늦게 읽어도 잠들지 않게 한다
 pub const POWER_KEY_GRACE: Duration = Duration::from_millis(1500);
 
@@ -195,6 +199,11 @@ pub fn should_sleep(
     on_battery && !inhibited && !requested && now.saturating_duration_since(last_input) >= timeout
 }
 
+/// Whether a refused request for sleep can be made again
+pub fn sleep_retry_due(refused_at: Option<Instant>, now: Instant) -> bool {
+    refused_at.is_some_and(|at| now.saturating_duration_since(at) >= SLEEP_RETRY)
+}
+
 /// 기기를 움직이는 배터리인가. 무선 마우스나 키보드의 배터리(scope가 Device)는 아니다
 fn system_battery(path: &std::path::Path) -> bool {
     let read = |name| std::fs::read_to_string(path.join(name)).unwrap_or_default();
@@ -285,6 +294,10 @@ pub struct Idle {
     inhibitors: Vec<WlSurface>,
     /// 이번 유휴에 잠자기를 청했다. 입력이 오면 지운다
     pub sleep_requested: bool,
+    /// When logind refused that request. Cleared by input
+    pub sleep_refused_at: Option<Instant>,
+    /// The power key asked for sleep, so the time without input and the charger do not matter
+    pub sleep_by_key: bool,
     /// 전원 키를 logind에 돌려줄 타이머
     pub power_key_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     /// logind의 전원 키 처리를 막는 잠금. 닫으면 풀린다
@@ -336,6 +349,8 @@ impl Default for Idle {
             swallowed: HashSet::new(),
             inhibitors: Vec::new(),
             sleep_requested: false,
+            sleep_refused_at: None,
+            sleep_by_key: false,
             power_key_timer: None,
             power_key: None,
             stay_awake: false,
@@ -490,6 +505,14 @@ mod tests {
             !should_sleep(start, late, None, true, false, false),
             "turned off"
         );
+    }
+
+    #[test]
+    fn asks_again_a_minute_after_a_refusal() {
+        let start = Instant::now();
+        assert!(!sleep_retry_due(None, at(start, 3600)), "not refused");
+        assert!(!sleep_retry_due(Some(start), at(start, 59)));
+        assert!(sleep_retry_due(Some(start), at(start, 60)));
     }
 
     fn supply(root: &std::path::Path, name: &str, kind: &str, online: Option<&str>) {
