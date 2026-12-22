@@ -57,7 +57,7 @@ use smithay::{
     },
     input::{
         keyboard::LedState,
-        pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
+        pointer::{CursorImageStatus, CursorImageSurfaceData},
     },
     output::{Mode as WlMode, Output, PhysicalProperties, Scale as OutputScale},
     reexports::{
@@ -205,11 +205,6 @@ pub struct UdevData {
     render_formats: Vec<Format>,
     outputs: HashMap<CrtcId, OutputSurface>,
     cursor: Cursor,
-    /// 컴포지터가 그리는 커서(기본 화살표, 앱이 모양으로 고른 커서). 모양, 출력 배율, 크기가 바뀌면
-    /// 다시 만든다
-    cursor_buffer: MemoryRenderBuffer,
-    cursor_hotspot: Point<f64, Logical>,
-    cursor_key: Option<(CursorIcon, i32, u32)>,
     /// 연결된 포인터 장치(마우스, 터치패드). 시스템 설정의 마우스 설정을 쓴다
     pointer_devices: Vec<InputDevice>,
     /// 연결된 키보드. Caps Lock 같은 불을 키보드 상태에 맞춘다
@@ -600,7 +595,6 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
     let exporter = GbmFramebufferExporter::new(gbm.clone(), None);
 
     let cursor = Cursor::load(&config.cursor.theme, config.cursor.size);
-    let (cursor_buffer, cursor_hotspot) = cursor.buffer(CursorIcon::Default, 1);
 
     let card_name = card_name(&path);
     let backend = UdevData {
@@ -621,9 +615,6 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
         render_formats: render_formats.into_iter().collect(),
         outputs: HashMap::new(),
         cursor,
-        cursor_buffer,
-        cursor_hotspot,
-        cursor_key: None,
         pointer_devices: Vec::new(),
         keyboard_devices: Vec::new(),
         blur: Blur::default(),
@@ -3131,9 +3122,6 @@ impl BuntState {
             renderer,
             outputs,
             cursor,
-            cursor_buffer,
-            cursor_hotspot,
-            cursor_key,
             blur,
             background_effects,
             rendering,
@@ -3186,22 +3174,8 @@ impl BuntState {
                     );
                 }
                 CursorImageStatus::Named(icon) => {
-                    let key = (*icon, output.current_scale().integer_scale(), cursor.size());
-                    if *cursor_key != Some(key) {
-                        (*cursor_buffer, *cursor_hotspot) = cursor.buffer(key.0, key.1);
-                        *cursor_key = Some(key);
-                    }
-                    let location = (local - *cursor_hotspot).to_physical(scale);
-                    match MemoryRenderBufferRenderElement::from_buffer(
-                        renderer,
-                        location,
-                        cursor_buffer,
-                        None,
-                        None,
-                        None,
-                        Kind::Cursor,
-                    ) {
-                        Ok(element) => elements.push(OutputRenderElements::Memory(element)),
+                    match cursor.element(renderer, *icon, scale.x, local.to_physical(scale)) {
+                        Ok(element) => elements.push(OutputRenderElements::Cursor(element)),
                         Err(err) => tracing::warn!("failed to draw cursor: {err}"),
                     }
                 }

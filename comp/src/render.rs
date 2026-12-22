@@ -30,6 +30,7 @@ smithay::backend::renderer::element::render_elements! {
     Space = SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
     Memory = MemoryRenderBufferRenderElement<GlesRenderer>,
     Surface = WaylandSurfaceRenderElement<GlesRenderer>,
+    Cursor = crate::cursor::CursorElement,
     Blur = BlurElement,
     // 흐림 요소 위의 불투명한 요소 (blur.rs, 흐릴 범위에서 불투명 영역을 뺀다)
     Uncovered = Uncovered,
@@ -49,6 +50,7 @@ impl std::fmt::Debug for OutputRenderElements {
             Self::Space(element) => f.debug_tuple("Space").field(element).finish(),
             Self::Memory(element) => f.debug_tuple("Memory").field(element).finish(),
             Self::Surface(element) => f.debug_tuple("Surface").field(element).finish(),
+            Self::Cursor(element) => f.debug_tuple("Cursor").field(element).finish(),
             Self::Blur(element) => f.debug_tuple("Blur").field(element).finish(),
             Self::Uncovered(element) => f.debug_tuple("Uncovered").field(element).finish(),
             Self::Solid(element) => f.debug_tuple("Solid").field(element).finish(),
