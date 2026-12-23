@@ -1406,8 +1406,9 @@
 	 * paired with buck 1 on all three. UFS takes 8/vbuck3 here too, and
 	 * nothing claims the others yet, so all of them stay on through the
 	 * unused regulator cleanup. The driver picks the paired bucks by SID
-	 * as on MT8195 boards, which does not match this board, so no
-	 * operating modes are allowed.
+	 * as on MT8195 boards, which does not match this board, so bucks 1
+	 * and 2 allow no operating modes. 8/vbuck3 has no pair, and its mode
+	 * bits are the same as in the stock driver, so it allows them.
 	 *
 	 * The stock voltage limits are left out: Linux must not change these
 	 * bucks, and with limits the regulator core reads the voltage when it
@@ -1466,6 +1467,7 @@
 			mt6319_8_vbuck3: vbuck3 {
 				regulator-name = "vufs_vccq";
 				regulator-enable-ramp-delay = <256>;
+				regulator-allowed-modes = <0 2>;
 				regulator-always-on;
 			};
 		};
