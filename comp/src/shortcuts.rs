@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use smithay::input::keyboard::{Keysym, ModifiersState, xkb};
 
-use crate::prefs::ShortcutPref;
+use crate::{prefs::ShortcutPref, windows::Side};
 
 /// 단축키에 쓰는 수정 키 (Caps Lock, Num Lock은 보지 않는다)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -184,6 +184,10 @@ pub enum Builtin {
     /// 다른 앱의 윈도우를 모두 가린다
     HideOthers,
     ToggleFullscreen,
+    /// Puts the window on the left or right half of the screen. Again puts it back (windows.rs)
+    Snap(Side),
+    /// Maximizes the window, or puts a maximized window back
+    ToggleMaximized,
     CloseWindow,
     OpenTerminal,
     SwitchInputSource,
@@ -486,6 +490,26 @@ pub const DEFS: &[Def] = &[
         Category::Windows,
         "<Control><Super>f",
         Builtin::ToggleFullscreen,
+    ),
+    // ⌃⌘ like full screen. ⌃⌥ with an arrow is a shortcut of apps (VS Code), and ⌘ with an arrow moves
+    // the text cursor
+    run(
+        "windows.left-half",
+        Category::Windows,
+        "<Control><Super>Left",
+        Builtin::Snap(Side::Left),
+    ),
+    run(
+        "windows.right-half",
+        Category::Windows,
+        "<Control><Super>Right",
+        Builtin::Snap(Side::Right),
+    ),
+    run(
+        "windows.maximize",
+        Category::Windows,
+        "<Control><Super>Up",
+        Builtin::ToggleMaximized,
     ),
     // 리눅스에서 익숙한 키
     run(
@@ -1341,6 +1365,43 @@ mod tests {
         assert_eq!(
             lookup("<Control>space"),
             Some(Hit::Run(Builtin::SwitchInputSource))
+        );
+    }
+
+    /// The window keys work in every app, and the text keys on the same arrows keep their job
+    #[test]
+    fn arrows_with_control_and_command_place_the_window() {
+        let shortcuts = Shortcuts::new(&BTreeMap::new());
+        for place in [APP, TYPING, TERMINAL] {
+            for (key, builtin) in [
+                ("<Control><Super>Left", Builtin::Snap(Side::Left)),
+                ("<Control><Super>Right", Builtin::Snap(Side::Right)),
+                ("<Control><Super>Up", Builtin::ToggleMaximized),
+            ] {
+                assert_eq!(
+                    shortcuts.lookup(accel(key), place),
+                    Some(Hit::Run(builtin)),
+                    "{key}"
+                );
+            }
+            // Keys that apps use themselves: workspaces and editor groups, words, tabs
+            for key in [
+                "<Control><Alt>Left",
+                "<Control><Alt>Right",
+                "<Control><Alt>Return",
+                "<Control>Left",
+                "<Control><Shift>Right",
+                "<Control><Shift><Super>Left",
+            ] {
+                assert_eq!(shortcuts.lookup(accel(key), place), None, "{key}");
+            }
+        }
+        let typed = without_repeat(shortcuts.lookup(accel("<Super>Left"), TYPING));
+        assert_eq!(typed, send(&["Home"]));
+        let info = shortcuts.info();
+        assert_eq!(
+            check(&info, "app.copy", "<Control><Super>Left", true),
+            Err("<Control><Super>Left is already used by windows.left-half".into())
         );
     }
 

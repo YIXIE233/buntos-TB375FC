@@ -605,7 +605,7 @@ where
 }
 
 /// 손가락으로 창을 옮기거나 크기를 바꾸는 중이다 (grabs.rs)
-fn is_window_grab(touch: &TouchHandle<BuntState>) -> bool {
+pub(crate) fn is_window_grab(touch: &TouchHandle<BuntState>) -> bool {
     touch
         .with_grab(|_, grab| {
             grab.is::<TouchMoveSurfaceGrab>() || grab.is::<TouchResizeSurfaceGrab>()

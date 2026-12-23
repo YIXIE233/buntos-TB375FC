@@ -29,10 +29,13 @@ use smithay::{
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Point, Rectangle, Serial, Size},
-    wayland::{compositor::with_states, shell::xdg::SurfaceCachedState},
+    wayland::{
+        compositor::with_states,
+        shell::xdg::{SurfaceCachedState, ToplevelSurface},
+    },
 };
 
-use crate::state::BuntState;
+use crate::{state::BuntState, windows};
 
 /// linux/input-event-codes.h의 BTN_LEFT
 const BTN_LEFT: u32 = 0x110;
@@ -359,6 +362,8 @@ impl Resize {
         initial_rect: Rectangle<i32, Logical>,
     ) -> Option<Self> {
         let toplevel = window.toplevel()?;
+        // A window that was on a half of the screen keeps the size that the person gives it
+        windows::release_half(&window);
         toplevel.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Resizing);
         });
@@ -382,11 +387,7 @@ impl Resize {
         let Some(toplevel) = self.window.toplevel() else {
             return;
         };
-        let limits = with_states(toplevel.wl_surface(), |states| {
-            let mut guard = states.cached_state.get::<SurfaceCachedState>();
-            let data = guard.current();
-            (data.min_size, data.max_size)
-        });
+        let limits = size_limits(toplevel);
         self.last_window_size = resized(
             self.initial_rect,
             self.edges,
@@ -426,6 +427,27 @@ impl Resize {
     }
 }
 
+/// 앱이 정한 (최소, 최대) 크기. 0은 제한이 없다
+pub fn size_limits(toplevel: &ToplevelSurface) -> (Size<i32, Logical>, Size<i32, Logical>) {
+    with_states(toplevel.wl_surface(), |states| {
+        let mut guard = states.cached_state.get::<SurfaceCachedState>();
+        let data = guard.current();
+        (data.min_size, data.max_size)
+    })
+}
+
+/// 앱이 정한 크기 안으로 맞춘다. 1보다 작아지지 않는다
+pub fn within_limits(
+    size: Size<i32, Logical>,
+    (min_size, max_size): (Size<i32, Logical>, Size<i32, Logical>),
+) -> Size<i32, Logical> {
+    let limit = |max: i32| if max == 0 { i32::MAX } else { max };
+    Size::from((
+        size.w.max(min_size.w.max(1)).min(limit(max_size.w)),
+        size.h.max(min_size.h.max(1)).min(limit(max_size.h)),
+    ))
+}
+
 /// 크기 조절의 새 크기. 왼쪽·위쪽 가장자리를 끌면 끈 반대 방향으로 커진다. 위쪽 가장자리를 끌어도 창의 위쪽 끝은 메뉴
 /// 막대(`top`)를 넘지 못한다(옮기기와 같다). 앱이 정한 (최소, 최대) 크기(`limits`)를 지키고(최대 0은 제한이 없다) 1보다
 /// 작아지지 않는다. 전에는 ResizeSurfaceGrab::motion 안에 있었다
@@ -433,7 +455,7 @@ fn resized(
     initial_rect: Rectangle<i32, Logical>,
     edges: ResizeEdges,
     mut delta: Point<f64, Logical>,
-    (min_size, max_size): (Size<i32, Logical>, Size<i32, Logical>),
+    limits: (Size<i32, Logical>, Size<i32, Logical>),
     top: Option<i32>,
 ) -> Size<i32, Logical> {
     if edges.left {
@@ -455,11 +477,7 @@ fn resized(
         let bottom = initial_rect.loc.y + initial_rect.size.h;
         size.h = size.h.min(bottom - top);
     }
-    let limit = |max: i32| if max == 0 { i32::MAX } else { max };
-    Size::from((
-        size.w.max(min_size.w.max(1)).min(limit(max_size.w)),
-        size.h.max(min_size.h.max(1)).min(limit(max_size.h)),
-    ))
+    within_limits(size, limits)
 }
 
 pub struct ResizeSurfaceGrab {

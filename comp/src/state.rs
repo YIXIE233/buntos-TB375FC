@@ -91,8 +91,8 @@ use smithay::{
                 WlrLayerSurfaceUserData,
             },
             xdg::{
-                PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-                XdgToplevelSurfaceData,
+                PopupSurface, PositionerState, ToplevelStateSet, ToplevelSurface, XdgShellHandler,
+                XdgShellState, XdgToplevelSurfaceData,
                 dialog::{XdgDialogHandler, XdgDialogState},
             },
         },
@@ -110,7 +110,7 @@ use crate::{
     config::Config,
     cursor,
     dbus::{self, Request},
-    grabs::{MoveSurfaceGrab, ResizeSurfaceGrab, handle_resize_commit},
+    grabs::{MoveSurfaceGrab, ResizeSurfaceGrab, handle_resize_commit, size_limits},
     ime::{InputMethodProcess, Preedit},
     input::ModifierChord,
     minimize,
@@ -125,7 +125,7 @@ use crate::{
     shortcuts::{self, Builtin, Shortcuts},
     toplevels::ForeignToplevelState,
     udev::UdevData,
-    windows::{self, HiddenWindow, Switching},
+    windows::{self, HiddenWindow, Side, Switching},
 };
 
 /// 새 창을 계단식으로 놓을 때의 간격 (논리 픽셀)
@@ -139,9 +139,9 @@ const DOCK_NAMESPACE: &str = "bunt-dock";
 /// Dock 크기 슬라이더를 끄는 동안 창 크기가 계속 바뀌지 않게 한다
 const REFILL_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// 최대화하기 전 창의 위치와 크기. 창의 사용자 데이터에 둔다.
+/// 최대화하거나 화면 반쪽에 붙이기 전 창의 위치와 크기. 창의 사용자 데이터에 둔다.
 #[derive(Default)]
-struct RestoreGeometry(RefCell<Option<Rectangle<i32, Logical>>>);
+pub(crate) struct RestoreGeometry(pub(crate) RefCell<Option<Rectangle<i32, Logical>>>);
 
 /// 아직 자리를 정하지 않은 새 창. 첫 버퍼가 와서 크기를 알면 자리를 정한다.
 struct PendingPlacement(Cell<bool>);
@@ -794,6 +794,7 @@ impl BuntState {
         };
         if Self::has_state(toplevel, xdg_toplevel::State::Maximized)
             || Self::has_state(toplevel, xdg_toplevel::State::Fullscreen)
+            || Side::of(toplevel).is_some()
         {
             return;
         }
@@ -1474,14 +1475,18 @@ impl BuntState {
         self.watch_window_areas();
     }
 
-    /// 최대화·전체 화면 창이 그 화면에서 채울 영역. 둘 다 아니면 None
+    /// 최대화·전체 화면 창이나 화면 반쪽에 붙인 창이 그 화면에서 채울 영역. 보통 창이면 None
     fn filled_area(
         &self,
         output: &Output,
         toplevel: &ToplevelSurface,
     ) -> Option<Rectangle<i32, Logical>> {
         match Self::fill_of(toplevel) {
-            Fill::Normal => None,
+            Fill::Normal => {
+                let side = Side::of(toplevel)?;
+                let area = self.window_area_on(output, Fill::Normal)?;
+                Some(windows::half(area, side, size_limits(toplevel)))
+            }
             fill => self.window_area_on(output, fill),
         }
     }
@@ -1501,13 +1506,31 @@ impl BuntState {
         surface.with_pending_state(|pending| pending.states.contains(state))
     }
 
-    /// 창의 최대화·전체 화면 상태를 바꾸고 그에 맞게 크기와 자리를 정한다. 최대화·전체 화면 창은
-    /// window_area를 채우고, 둘 다 아니면 원래 자리로 되돌린다.
+    /// 창의 최대화·전체 화면 상태를 바꾼다. 최대화하면 화면 반쪽에 붙인 것은 풀린다
     pub fn set_window_state(
         &mut self,
         surface: &ToplevelSurface,
         state: xdg_toplevel::State,
         on: bool,
+    ) {
+        self.change_placement(surface, |states| {
+            if on {
+                states.set(state);
+                if state == xdg_toplevel::State::Maximized {
+                    Side::unset(states);
+                }
+            } else {
+                states.unset(state);
+            }
+        });
+    }
+
+    /// 창이 놓이는 방식(최대화, 전체 화면, 화면 반쪽)을 `change`로 바꾸고 그에 맞게 크기와 자리를 정한다.
+    /// 최대화·전체 화면 창은 window_area를, 붙인 창은 그 반을 채우고, 모두 아니면 원래 자리로 되돌린다.
+    pub(crate) fn change_placement(
+        &mut self,
+        surface: &ToplevelSurface,
+        change: impl FnOnce(&mut ToplevelStateSet),
     ) {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
@@ -1517,18 +1540,15 @@ impl BuntState {
             self.restore_hidden(&window);
         }
         let restore = window.user_data().get_or_insert(RestoreGeometry::default);
-        let normal = !Self::has_state(surface, xdg_toplevel::State::Maximized)
-            && !Self::has_state(surface, xdg_toplevel::State::Fullscreen);
-        if on && normal {
+        let (was_free, is_free) = surface.with_pending_state(|pending| {
+            let was_free = windows::is_free(&pending.states);
+            change(&mut pending.states);
+            (was_free, windows::is_free(&pending.states))
+        });
+        // 보통 창이던 자리만 기억한다: 왼쪽에서 오른쪽으로, 최대화로 바꿔도 처음 자리로 돌아간다
+        if was_free && !is_free {
             *restore.0.borrow_mut() = self.space.element_geometry(&window);
         }
-        surface.with_pending_state(|pending| {
-            if on {
-                pending.states.set(state);
-            } else {
-                pending.states.unset(state);
-            }
-        });
 
         // 사람의 창 뒤에 뜬 새 창(R3)이 처음부터 최대화를 청해도 활성화하거나 사람의 창 위로 올리지 않는다
         let behind = Self::opened_behind(&window);
@@ -1561,8 +1581,9 @@ impl BuntState {
         self.refresh_window_info(&window);
     }
 
-    /// 끌어 옮기기를 시작할 때 창의 자리. 최대화된 창을 끌면 원래 크기로 되돌리고, 누른 자리(`grab_x`, 전역 좌표)가 제목
-    /// 표시줄의 같은 비율 위치에 오게 한다. 포인터와 손가락(touch.rs)의 옮기기가 함께 쓴다. 전에는 move_request 안에 있었다
+    /// 끌어 옮기기를 시작할 때 창의 자리. 최대화하거나 화면 반쪽에 붙인 창을 끌면 원래 크기로 되돌리고, 누른
+    /// 자리(`grab_x`, 전역 좌표)가 제목 표시줄의 같은 비율 위치에 오게 한다. 포인터와 손가락(touch.rs)의 옮기기가
+    /// 함께 쓴다. 전에는 move_request 안에 있었다
     pub(crate) fn start_moving(
         &mut self,
         surface: &ToplevelSurface,
@@ -1570,14 +1591,17 @@ impl BuntState {
         grab_x: f64,
     ) -> Option<Point<i32, Logical>> {
         let mut initial_window_location = self.space.element_location(window)?;
-        if Self::has_state(surface, xdg_toplevel::State::Maximized) {
+        if Self::has_state(surface, xdg_toplevel::State::Maximized) || Side::of(surface).is_some() {
             let maximized_width = window.geometry().size.w.max(1);
             let restored_width = window
                 .user_data()
                 .get::<RestoreGeometry>()
                 .and_then(|restore| *restore.0.borrow())
                 .map_or(maximized_width, |geo| geo.size.w);
-            self.set_window_state(surface, xdg_toplevel::State::Maximized, false);
+            self.change_placement(surface, |states| {
+                states.unset(xdg_toplevel::State::Maximized);
+                Side::unset(states);
+            });
             let ratio =
                 (grab_x - f64::from(initial_window_location.x)) / f64::from(maximized_width);
             initial_window_location.x = (grab_x - ratio * f64::from(restored_width)).round() as i32;

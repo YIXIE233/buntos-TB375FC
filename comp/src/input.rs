@@ -506,6 +506,8 @@ impl BuntState {
             Builtin::HideApp => self.hide_active_app(),
             Builtin::HideOthers => self.hide_other_apps(),
             Builtin::ToggleFullscreen => self.toggle_fullscreen(),
+            Builtin::Snap(side) => self.snap_active(side),
+            Builtin::ToggleMaximized => self.toggle_maximized(),
             Builtin::CloseWindow => {
                 let focus = self
                     .seat

@@ -1205,7 +1205,7 @@ mod tests {
     use super::*;
 
     /// 컴포지터가 처음 내놓는 단축키 (분류마다 보이는 순서)
-    const KNOWN: [&str; 60] = [
+    const KNOWN: [&str; 63] = [
         "launcher.show",
         "launcher.dock-autohide",
         "windows.next-app",
@@ -1217,6 +1217,9 @@ mod tests {
         "windows.hide-app",
         "windows.hide-others",
         "windows.fullscreen",
+        "windows.left-half",
+        "windows.right-half",
+        "windows.maximize",
         "windows.close",
         "windows.terminal",
         "input.switch-source",

@@ -5,6 +5,10 @@
 //! 단추), 가리기(⌘H, ⌥⌘H), 전체 화면(⌃⌘F). 최소화하거나 가린 창은 공간에서 내려 두었다가, 그 창을
 //! 활성화하면(Dock, ⌘⇥, 에이전트) 제자리에 다시 놓는다. 앱은 같은 연결(클라이언트)의 창들이다.
 //! 최소화한 창은 내리기 전에 그림을 떠 두고 셸에 알린다. 셸이 Dock의 최소화 칸에 늘어놓는다.
+//!
+//! Halves of the screen (⌃⌘←, ⌃⌘→) and maximize (⌃⌘↑): the xdg tiled states of the window say which half it
+//! is on, so the app draws straight edges there. The window follows the area between the menu bar and the
+//! Dock like a maximized window does (state.rs, filled_area), and goes back to where it was before.
 
 use std::{
     cell::Cell,
@@ -20,15 +24,18 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{Resource, backend::ClientId},
     },
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
+    wayland::shell::xdg::{ToplevelStateSet, ToplevelSurface},
 };
 
 use crate::{
     dbus::{Command, MinimizedInfo},
+    grabs::{self, MoveSurfaceGrab, ResizeSurfaceGrab},
     screenshot::Image,
     shortcuts::SwitcherKey,
-    state::BuntState,
+    state::{BuntState, RestoreGeometry},
     toplevels::title_and_app_id,
+    touch::is_window_grab,
 };
 
 /// Dock의 최소화 칸에 보일 창 그림의 긴 변(물리 픽셀). 가장 큰 Dock 아이콘(96px)을 2배 배율로
@@ -83,6 +90,94 @@ fn set_hidden(window: &Window, hidden: bool) {
         .get_or_insert(HiddenMark::default)
         .0
         .set(hidden);
+}
+
+/// The half of the screen that a window is on
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    /// All but the edge in the middle of the screen, where the person can still resize the window
+    fn tiled(self) -> [xdg_toplevel::State; 3] {
+        use xdg_toplevel::State::{TiledBottom, TiledLeft, TiledRight, TiledTop};
+        match self {
+            Self::Left => [TiledLeft, TiledTop, TiledBottom],
+            Self::Right => [TiledRight, TiledTop, TiledBottom],
+        }
+    }
+
+    pub fn of(toplevel: &ToplevelSurface) -> Option<Self> {
+        toplevel.with_pending_state(|pending| Self::in_states(&pending.states))
+    }
+
+    fn in_states(states: &ToplevelStateSet) -> Option<Self> {
+        [Self::Left, Self::Right]
+            .into_iter()
+            .find(|side| states.contains(side.tiled()[0]))
+    }
+
+    pub fn unset(states: &mut ToplevelStateSet) {
+        for state in [Self::Left, Self::Right].into_iter().flat_map(Self::tiled) {
+            states.unset(state);
+        }
+    }
+
+    /// The shortcut of this half: puts the window there, or takes it off when it is there already
+    fn toggle(self, states: &mut ToplevelStateSet) {
+        let on = Self::in_states(states) != Some(self);
+        Self::unset(states);
+        if on {
+            states.unset(xdg_toplevel::State::Maximized);
+            for state in self.tiled() {
+                states.set(state);
+            }
+        }
+    }
+}
+
+/// Whether the window has a place of its own: not maximized, full screen or on a half of the screen
+pub fn is_free(states: &ToplevelStateSet) -> bool {
+    !states.contains(xdg_toplevel::State::Maximized)
+        && !states.contains(xdg_toplevel::State::Fullscreen)
+        && Side::in_states(states).is_none()
+}
+
+/// Where a window goes on a half of `area`. With an odd width the right half is one wider, so the halves
+/// always meet. A window that cannot be that small keeps to its edge and covers a part of the other half,
+/// but its left edge (the window buttons) stays in the area
+pub fn half(
+    area: Rectangle<i32, Logical>,
+    side: Side,
+    limits: (Size<i32, Logical>, Size<i32, Logical>),
+) -> Rectangle<i32, Logical> {
+    let left = area.size.w / 2;
+    let width = match side {
+        Side::Left => left,
+        Side::Right => area.size.w - left,
+    };
+    let size = grabs::within_limits((width, area.size.h).into(), limits);
+    let x = match side {
+        Side::Left => area.loc.x,
+        Side::Right => area.loc.x + (area.size.w - size.w).max(0),
+    };
+    Rectangle::new((x, area.loc.y).into(), size)
+}
+
+/// The person resizes the window with the pointer or a finger: it leaves its half but stays where it is
+pub fn release_half(window: &Window) {
+    let Some(toplevel) = window.toplevel() else {
+        return;
+    };
+    if Side::of(toplevel).is_none() {
+        return;
+    }
+    toplevel.with_pending_state(|pending| Side::unset(&mut pending.states));
+    if let Some(restore) = window.user_data().get::<RestoreGeometry>() {
+        restore.0.borrow_mut().take();
+    }
 }
 
 /// 창을 연 앱(클라이언트)
@@ -366,6 +461,39 @@ impl BuntState {
         self.set_window_state(&toplevel, xdg_toplevel::State::Fullscreen, on);
     }
 
+    /// The active window, if a shortcut may change its place. Not a full screen window, which leaves full
+    /// screen first, not a window with a fixed size, and not one that a pointer or finger moves or resizes
+    fn placeable_window(&self) -> Option<ToplevelSurface> {
+        let toplevel = self.active_window()?.toplevel()?.clone();
+        let (min, max) = grabs::size_limits(&toplevel);
+        let fixed = !max.is_empty() && min == max;
+        let dragged = self.seat.get_touch().is_some_and(|t| is_window_grab(&t))
+            || self.seat.get_pointer().is_some_and(|pointer| {
+                pointer
+                    .with_grab(|_, grab| {
+                        grab.is::<MoveSurfaceGrab>() || grab.is::<ResizeSurfaceGrab>()
+                    })
+                    .unwrap_or(false)
+            });
+        let fullscreen = Self::has_state(&toplevel, xdg_toplevel::State::Fullscreen);
+        (!fixed && !dragged && !fullscreen).then_some(toplevel)
+    }
+
+    /// ⌃⌘←, ⌃⌘→
+    pub fn snap_active(&mut self, side: Side) {
+        if let Some(toplevel) = self.placeable_window() {
+            self.change_placement(&toplevel, |states| side.toggle(states));
+        }
+    }
+
+    /// ⌃⌘↑
+    pub fn toggle_maximized(&mut self) {
+        if let Some(toplevel) = self.placeable_window() {
+            let on = !Self::has_state(&toplevel, xdg_toplevel::State::Maximized);
+            self.set_window_state(&toplevel, xdg_toplevel::State::Maximized, on);
+        }
+    }
+
     /// ⌘⇥(`step` 1), ⇧⌘⇥(-1): 최근에 쓴 차례로 다른 앱을 고른다. 셸이 앱 전환 창을 띄우고, ⌘를 떼면
     /// 고른 앱의 가장 최근 창을 앞으로 가져온다(macOS). 가린 앱도 차례에 들고, 고르면 돌아온다.
     /// ⌘를 누른 채 거듭 누르면 그다음 앱을 고른다
@@ -611,6 +739,83 @@ mod tests {
             height,
             rgba,
         }
+    }
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    fn limits(min: (i32, i32), max: (i32, i32)) -> (Size<i32, Logical>, Size<i32, Logical>) {
+        (min.into(), max.into())
+    }
+
+    #[test]
+    fn halves_fill_the_area_between_the_bars() {
+        let free = limits((0, 0), (0, 0));
+        // 2944×1840 at 2.25 is 1308×818. Menu bar 28, Dock 80
+        let area = rect(0, 28, 1308, 710);
+        assert_eq!(half(area, Side::Left, free), rect(0, 28, 654, 710));
+        assert_eq!(half(area, Side::Right, free), rect(654, 28, 654, 710));
+        // A second monitor to the right, with an odd width: no gap and no overlap
+        let area = rect(1308, 0, 1707, 960);
+        let (left, right) = (half(area, Side::Left, free), half(area, Side::Right, free));
+        assert_eq!(left, rect(1308, 0, 853, 960));
+        assert_eq!(right, rect(2161, 0, 854, 960));
+        assert_eq!(left.loc.x + left.size.w, right.loc.x);
+        assert_eq!(right.loc.x + right.size.w, area.loc.x + area.size.w);
+    }
+
+    /// At a fractional scale the edges in the middle land on the same pixel
+    #[test]
+    fn halves_meet_on_one_pixel_at_a_fractional_scale() {
+        for width in [1308, 1309, 1177, 2163] {
+            let area = rect(0, 28, width, 700);
+            let free = limits((0, 0), (0, 0));
+            let left = half(area, Side::Left, free).to_f64().to_physical(2.25);
+            let right = half(area, Side::Right, free).to_f64().to_physical(2.25);
+            let end = (left.loc.x + left.size.w).round() as i32;
+            assert_eq!(end, right.loc.x.round() as i32, "{width}");
+        }
+    }
+
+    #[test]
+    fn windows_keep_the_size_limits_of_the_app_on_a_half() {
+        let area = rect(100, 28, 1000, 700);
+        let wide = limits((640, 300), (0, 0));
+        assert_eq!(half(area, Side::Left, wide), rect(100, 28, 640, 700));
+        assert_eq!(half(area, Side::Right, wide), rect(460, 28, 640, 700));
+        // Wider than the screen: the left edge stays reachable on both sides
+        let huge = limits((1200, 300), (0, 0));
+        assert_eq!(half(area, Side::Left, huge), rect(100, 28, 1200, 700));
+        assert_eq!(half(area, Side::Right, huge), rect(100, 28, 1200, 700));
+        // A largest size smaller than the half
+        let small = limits((0, 0), (400, 500));
+        assert_eq!(half(area, Side::Left, small), rect(100, 28, 400, 500));
+        assert_eq!(half(area, Side::Right, small), rect(700, 28, 400, 500));
+    }
+
+    #[test]
+    fn the_shortcut_of_a_half_moves_and_then_releases_the_window() {
+        use xdg_toplevel::State::{Activated, Maximized, TiledBottom, TiledLeft, TiledRight};
+        let mut states = ToplevelStateSet::default();
+        states.set(Activated);
+        assert!(is_free(&states));
+        Side::Left.toggle(&mut states);
+        assert_eq!(Side::in_states(&states), Some(Side::Left));
+        assert!(!is_free(&states) && states.contains(TiledBottom));
+        assert!(!states.contains(TiledRight));
+        // From left to right the window is never free, so the place to go back to stays
+        Side::Right.toggle(&mut states);
+        assert_eq!(Side::in_states(&states), Some(Side::Right));
+        assert!(!is_free(&states) && !states.contains(TiledLeft));
+        Side::Right.toggle(&mut states);
+        assert!(is_free(&states) && !states.contains(TiledBottom));
+        assert!(states.contains(Activated));
+        // A maximized window goes to the half
+        states.set(Maximized);
+        Side::Left.toggle(&mut states);
+        assert_eq!(Side::in_states(&states), Some(Side::Left));
+        assert!(!states.contains(Maximized));
     }
 
     #[test]
