@@ -412,3 +412,5 @@
 0292-soc-mediatek-mtk-connsys-add-an-opt-in-low-power-mode-switch-for-the-radio-rails.patch
 # 0293: opt-in BGF fw_own sleep (sleep_fw_own=1/2) and awake debugfs test (/sys/kernel/debug/btmtkbeif/own)
 0293-Bluetooth-btmtkbeif-add-opt-in-fw_own-sleep-and-awake-debugfs-test.patch
+# 0294: in-tree opt-in MT6897 stock s2idle protocol (mt6897_sleep.stage=0..3, default 0)
+0294-soc-mediatek-add-opt-in-MT6897-stock-s2idle-sleep-driver.patch
