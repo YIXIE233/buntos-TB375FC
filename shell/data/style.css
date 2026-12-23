@@ -485,8 +485,7 @@ image.dock-window {
   box-shadow: var(--shadow-panel), 0 0 0 1px var(--glass-outline);
   color: var(--label);
   opacity: 0;
-  /* 크기를 바꾸는 전환은 넣지 않는다. 크기가 바뀔 때마다 GTK가 글자·아이콘·그림자를 새로 그려 프레임이 빠진다 */
-  transition: opacity 140ms ease-out;
+  /* Show immediately in one frame instead of animating opacity across blurred frames */
 }
 
 .launcher-panel.shown {
