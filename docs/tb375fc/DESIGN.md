@@ -450,7 +450,7 @@
 | 키보드 커버 | 포고 키보드가 붙으면 포인터 모드, 떼면 터치 모드다(지금 규칙 그대로). 붙음은 GPIO26 홀 센서(펌웨어 `hall_2`이자 `plug-gpios`, 낮으면 붙음)로 알고, 드라이버는 그때만 키보드·터치패드 입력 장치를 만든다. 덮개 홀 센서(GPIO1)는 닫힘을 알린다. 뒤로 접음을 재는 센서는 태블릿에 없다. 키보드 MCU가 일반 응답(0x93, sub 3)으로 켬·끔을 밀어 보내고, 스톡은 이것을 `KEY_KB_ENABLE`·`KEY_KB_DISABLE`로 올린다. 이것이 뒤로 접음으로 판단해(접을 때 이 프레임이 오는지는 기기에서 본다) 드라이버가 `SW_TABLET_MODE`로 보낸다(꺼짐이나 키보드 없음이 1). 그때는 키보드·터치패드를 세지 않는 규칙을 더한다(iPad Magic Keyboard처럼). 잠든 사이 잃은 상태는 키나 손가락이 눌리면 `SW_TABLET_MODE`를 0으로 되돌린다. 잠든 사이 접은 것은 키보드가 다시 알려야 안다(기기에서 본다) | `comp/src/input_mode.rs`, 포고 키보드 드라이버 |
 | 회전 | 가속도·자이로(LSM6DSO)와 조도(TCS37013)가 있지만 SCP(nanohub) 뒤에 있다. AP 장치 트리에 노드가 없다(2026-11-01 실측). 그래서 자동 회전이 막힐 수 있다. 처음에는 시스템 설정의 수동 회전이고(2026-12-09 디스플레이 › 고급 › 「회전」으로 넣었다, v1.122), SCP 길이 열리면 iio-sensor-proxy로 자동 회전한다. 패널의 자연 방향은 가로다 | 시스템 설정 디스플레이 |
 | 전원 | A715 ×4 + A510 ×4의 EAS, cpufreq-hw, GPU 주파수, s2idle, 덮개(홀)로 잠자기, 45W PD 충전, LVTS 열 관리 | 커널, buntOS 전원 설정 |
-| 오디오 | 스피커 넷(AW88394)과 AIN0 마이크가 ALSA UCM(`conf.d/TB375FC`)으로 PipeWire에 보인다. 음량은 PipeWire 소프트웨어 음량이고, 앰프 감쇠는 -18 dB로 고정한다. 볼륨 키는 PMIC 키다 | UCM, WirePlumber, `buntos-sound.service` |
+| 오디오 | 스피커 넷(AW88394)과 AIN0 마이크가 ALSA UCM(`conf.d/TB375FC`)으로 PipeWire에 보인다. 음량은 PipeWire 소프트웨어 음량이고, 앰프 감쇠는 0 dB로 고정한다. 볼륨 키는 PMIC 키다 | UCM, WirePlumber, `buntos-sound.service` |
 | 메모리 | 8·12GB. zram과 GPU 공유 메모리를 맞춘다 | 이미지 설정 |
 | 그래픽 | Mesa 26.3 이상(G615). PanVK는 실험 플래그가 필요해 GL(Panfrost)로 시작한다 | 이미지의 Mesa 판, `GSK_RENDERER` 기본값 |
 
