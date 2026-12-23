@@ -394,3 +394,5 @@
 0283-kbuild-btf-let-each-module-carry-its-base-types.patch
 # 0284: the VCP firmware closes the camera clock when a video starts. A camera start during a video then stops the kernel (SError)
 0284-clk-mediatek-mt6897-vote-for-the-camera-clock.patch
+# 0285: after a power cycle the right overlay reads through the IOMMU. The mapping lets the display domains go off, if user space asks for it
+0285-drm-mediatek-map-each-picture-at-its-own-address-in-the-IOMMUs.patch
