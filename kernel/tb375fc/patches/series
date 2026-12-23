@@ -410,3 +410,5 @@
 0291-wifi-mt76-mt7921-add-an-opt-in-sleep-path-with-fw_own-for-the-SoC-variant.patch
 # 0292: test switch to put active connsys radio LDOs into REGULATOR_MODE_IDLE (LP). Off by default (lp_mode)
 0292-soc-mediatek-mtk-connsys-add-an-opt-in-low-power-mode-switch-for-the-radio-rails.patch
+# 0293: opt-in BGF fw_own sleep (sleep_fw_own=1/2) and awake debugfs test (/sys/kernel/debug/btmtkbeif/own)
+0293-Bluetooth-btmtkbeif-add-opt-in-fw_own-sleep-and-awake-debugfs-test.patch
