@@ -1,0 +1,48 @@
+From: buntOS contributors
+Subject: [PATCH] ASoC: mediatek: mt6897: let the audio domain go off in a system sleep
+
+The driver has only runtime power management, and marks its device as
+syscore, so that genpd does not turn the domain off behind it. A sound
+stream that is open when the system goes to sleep keeps the device active,
+and so its power domain and its clocks stay on for the whole sleep. A sound
+a few seconds before is enough, because the sound server closes the stream
+later. Read from the power controller of a TB375FC:
+
+  sound stream open at the entry: AUDIO blocks 26m and vcore
+  no stream open:                 AUDIO is off
+
+Suspend the device in the late phase, after the sound card has stopped its
+streams, and resume it in the early phase. The registers come back from the
+regmap cache, as after each runtime suspend.
+
+Compiled only.
+---
+--- a/sound/soc/mediatek/mt6897/mt6897-afe-pcm.c
++++ b/sound/soc/mediatek/mt6897/mt6897-afe-pcm.c
+@@ -716,12 +716,6 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	/*
+-	 * The audio device is part of a genpd domain. As a syscore device the
+-	 * domain is not turned off behind it across suspend.
+-	 */
+-	dev_pm_syscore_device(dev, true);
+-
+ 	/* The regmap reads its defaults from the hardware */
+ 	ret = pm_runtime_resume_and_get(dev);
+ 	if (ret)
+@@ -773,6 +767,13 @@
+ 
+ static const struct dev_pm_ops mt6897_afe_pm_ops = {
+ 	RUNTIME_PM_OPS(mt6897_afe_runtime_suspend, mt6897_afe_runtime_resume, NULL)
++	/*
++	 * A stream that is open when the system goes to sleep keeps the device
++	 * active. Late, because the sound card stops and starts its streams in the
++	 * normal phase. The domain goes off after it, and the regmap cache brings
++	 * the registers back, as after each runtime suspend.
++	 */
++	LATE_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+ };
+ 
+ static struct platform_driver mt6897_afe_pcm_driver = {

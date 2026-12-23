@@ -404,3 +404,5 @@
 0288-soc-mediatek-mt6897-vcp-set-up-the-clock-scaling-at-each-start.patch
 # 0289: the command queue asks for memory in each sleep. Off by default (gce_idle)
 0289-memory-mtk-smi-mt6897-clear-the-request-of-the-command-queue-in-a-sleep.patch
+# 0290: a sound stream that is open at the entry of a sleep kept the audio domain and its clocks on
+0290-ASoC-mediatek-mt6897-let-the-audio-domain-go-off-in-a-system-sleep.patch
