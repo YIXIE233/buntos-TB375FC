@@ -22,6 +22,7 @@
 #                          컨테이너에서 잰다(cargo-debian.sh --exec)
 #   BUNTOS_SHLIBDEPS_EXEC  의존성을 재는 명령 앞에 붙일 것(빈칸으로 나눈다). 주면 위의 판단 대신 쓴다
 #   BUNTOS_COMMIT          bunt --version이 알릴 커밋(아래)
+#   BUNTOS_CPU             build the Rust programs for this CPU (tools/image/cpu-flags.sh). Default: any arm64
 #   BUNTOS_CARGO_ABOUT     cargo-about 실행 파일(판은 아래 about_version이어야 한다). 없으면 $BUNTOS_BUILD_DIR/tools에
 #                          한 번 깐다(cargo install, 몇 분). 외부 크레이트 고지는 이 컴퓨터의 cargo로 뽑는다(CI도)
 set -euo pipefail
@@ -43,7 +44,12 @@ commit=${BUNTOS_COMMIT:-}
 if [[ -z "$commit" ]] && commit=$(git -C "$repo" rev-parse --short=12 HEAD 2>/dev/null); then
 	git -C "$repo" diff --quiet HEAD -- 2>/dev/null || commit+=-dirty
 fi
-(cd "$repo" && BUNTOS_COMMIT="${commit:-unknown}" "$cargo" build --release --locked --workspace)
+cpu_flags=$("$repo/tools/image/cpu-flags.sh" rust)
+if [[ -n $cpu_flags ]]; then
+	cpu_flags="${RUSTFLAGS:+$RUSTFLAGS }$cpu_flags"
+fi
+(cd "$repo" && BUNTOS_COMMIT="${commit:-unknown}" env ${cpu_flags:+"RUSTFLAGS=$cpu_flags"} \
+	"$cargo" build --release --locked --workspace)
 rm -rf "$stage" "$shlibs"
 mkdir -p "$stage" "$shlibs"
 

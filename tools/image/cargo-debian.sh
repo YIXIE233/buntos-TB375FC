@@ -15,6 +15,7 @@
 # 컨테이너는 docker로 띄우고, 호스트와 같은 아키텍처의 바이너리를 만든다.
 # 환경 변수: BUNTOS_CARGO_CACHE  컨테이너가 쓰는 캐시(내려받은 apt 꾸러미, cargo 레지스트리, rustup 툴체인).
 #                                기본 $BUNTOS_BUILD_DIR/cargo-debian (BUNTOS_BUILD_DIR의 기본은 ~/buntos-build)
+#           RUSTFLAGS           passed on to cargo in the container (tools/image/cpu-flags.sh)
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -60,6 +61,7 @@ run=(docker run --rm --init --user "$(id -u):$(id -g)"
 	--volume "$repo:$repo" --volume "$target:$target" --volume "$cache:$cache"
 	--workdir "$repo"
 	--env HOME=/tmp --env CHANNEL="$channel"
+	${RUSTFLAGS:+--env "RUSTFLAGS=$RUSTFLAGS"}
 	--env CARGO_TARGET_DIR="$target" --env CARGO_HOME="$cache/cargo" --env RUSTUP_HOME="$cache/rustup"
 	"$image")
 if [[ ${1:-} == --exec ]]; then

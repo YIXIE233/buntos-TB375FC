@@ -9,6 +9,8 @@
 # 사용법: bsp/lenovo-tb375fc/mesa/build.sh   (빌드 VM에서. 처음 약 20분, 디스크 약 5GB)
 # 출력: ~/buntos-build/tb375fc/mesa-deb/buntos-mesa_<판>_arm64.deb (mkosi.conf의 PackageDirectories)
 # kernel/tb375fc/build.sh image가 지우는 deb/와 다른 폴더다.
+# BUNTOS_CPU=mt6897 builds for this tablet's CPU (tools/image/cpu-flags.sh) and adds +mt6897 to the package version.
+# Default: any arm64. The new package replaces the old one in the output folder, so copy that first for a comparison.
 set -euo pipefail
 
 version=26.3.0-rc3
@@ -17,6 +19,8 @@ package_version=26.3.0~rc3-1
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
+cpu_flags=$("$repo/tools/image/cpu-flags.sh" c)
+package_version+=${BUNTOS_CPU:++$BUNTOS_CPU}
 build_root=${BUNTOS_BUILD_DIR:-$HOME/buntos-build}/tb375fc
 work=$build_root/mesa
 out=$build_root/mesa-deb
@@ -92,7 +96,7 @@ echo "$sha256  $tarball" | sha256sum -c -
 
 # shellcheck disable=SC2016 # 컨테이너 안의 bash가 펼친다
 docker run --rm --volume "$work:/work" --volume "$out:/out" --workdir /work \
-	--env VERSION="$version" --env PACKAGE_VERSION="$package_version" \
+	--env VERSION="$version" --env PACKAGE_VERSION="$package_version" --env CPU_FLAGS="$cpu_flags" \
 	"$image" bash -euo pipefail -c '
 rm -rf "mesa-$VERSION" pkg
 tar --no-same-owner -xf "mesa-$VERSION.tar.xz"
@@ -100,7 +104,7 @@ cd "mesa-$VERSION"
 meson setup build --prefix=/opt/mesa --libdir=lib --buildtype=release \
 	-Dgallium-drivers=panfrost,llvmpipe -Dvulkan-drivers=panfrost -Dplatforms=wayland -Dglx=disabled \
 	-Dgbm=enabled -Degl=enabled -Dgles2=enabled -Dglvnd=enabled -Dllvm=enabled -Dmesa-clc=auto -Dvideo-codecs= \
-	-Dvalgrind=disabled -Dlibunwind=disabled
+	-Dvalgrind=disabled -Dlibunwind=disabled -Dc_args="$CPU_FLAGS" -Dcpp_args="$CPU_FLAGS"
 ninja -C build -j"$(nproc)"
 pkg=/work/pkg
 meson install -C build --destdir "$pkg" --strip >/dev/null
