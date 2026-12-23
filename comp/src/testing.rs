@@ -661,25 +661,37 @@ pub struct Frames {
     /// 이 화면 (흐림은 화면마다 따로 흐려 둔다)
     pub output: Output,
     damage: OutputDamageTracker,
-    target: GlesTexture,
+    /// The buffers of the screen, drawn in turn
+    targets: Vec<GlesTexture>,
     size: Size<i32, Physical>,
-    age: usize,
+    drawn: usize,
 }
 
 impl Frames {
     pub fn new(renderer: &mut GlesRenderer, size: Size<i32, Physical>, scale: f64) -> Self {
-        let target = renderer
-            .create_buffer(
-                Fourcc::Abgr8888,
-                size.to_logical(1).to_buffer(1, Transform::Normal),
-            )
-            .expect("offscreen target");
+        Self::with_buffers(renderer, size, scale, 1)
+    }
+
+    pub fn with_buffers(
+        renderer: &mut GlesRenderer,
+        size: Size<i32, Physical>,
+        scale: f64,
+        buffers: usize,
+    ) -> Self {
+        let mut target = || {
+            renderer
+                .create_buffer(
+                    Fourcc::Abgr8888,
+                    size.to_logical(1).to_buffer(1, Transform::Normal),
+                )
+                .expect("offscreen target")
+        };
         Self {
             output: output("test"),
             damage: OutputDamageTracker::new(size, scale, Transform::Normal),
-            target,
+            targets: (0..buffers).map(|_| target()).collect(),
             size,
-            age: 0,
+            drawn: 0,
         }
     }
 
@@ -690,17 +702,20 @@ impl Frames {
         elements: &[OutputRenderElements],
     ) -> Vec<u8> {
         let elements = crate::texture_shader::precise(renderer, elements);
-        let mut framebuffer = renderer.bind(&mut self.target).expect("bind target");
+        let buffers = self.targets.len();
+        let target = &mut self.targets[self.drawn % buffers];
+        let age = if self.drawn < buffers { 0 } else { buffers };
+        let mut framebuffer = renderer.bind(target).expect("bind target");
         self.damage
             .render_output(
                 renderer,
                 &mut framebuffer,
-                self.age,
+                age,
                 &elements,
                 [0.0, 0.0, 0.0, 1.0],
             )
             .expect("render");
-        self.age = 1;
+        self.drawn += 1;
         let region = smithay::utils::Rectangle::from_size(
             self.size.to_logical(1).to_buffer(1, Transform::Normal),
         );
