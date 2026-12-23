@@ -398,3 +398,9 @@
 0285-drm-mediatek-map-each-picture-at-its-own-address-in-the-IOMMUs.patch
 # 0286: in the last phase of a sleep the display IOMMUs have stopped. A display domain that goes off there resets the tablet
 0286-pmdomain-mediatek-mt6897-keep-the-display-domains-on-in-a-system-sleep.patch
+# 0287: test switch for univpll, which 0187 keeps on. On by default
+0287-clk-mediatek-mt6897-add-a-test-switch-for-univpll.patch
+# 0288: the video firmware keeps votes for PLLs until its clock scaling is set up. Off by default (mmdvfs_init)
+0288-soc-mediatek-mt6897-vcp-set-up-the-clock-scaling-at-each-start.patch
+# 0289: the command queue asks for memory in each sleep. Off by default (gce_idle)
+0289-memory-mtk-smi-mt6897-clear-the-request-of-the-command-queue-in-a-sleep.patch

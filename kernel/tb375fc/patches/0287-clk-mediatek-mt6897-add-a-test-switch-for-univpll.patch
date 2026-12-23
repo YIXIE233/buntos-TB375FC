@@ -1,0 +1,204 @@
+From: buntOS contributors
+Subject: [PATCH] clk: mediatek: mt6897: add a test switch for univpll
+
+0187 keeps univpll on, because the hardware voter did not finish when it
+went off in a system sleep, and did not take a new vote on resume. With the
+PLL on, the power controller never turns its 26 MHz clock and the core
+voltage off.
+
+Since then, 0279 waits for each vote to show before it trusts the done bit.
+Votes that counted as done too early may have been the reason. That is not
+proven. So keep the PLL on as before, but let a test release it:
+
+  /sys/module/clk_mt6897_apmixedsys/parameters/keep_univpll
+
+With 0 it goes off with its last user, which happens only in a system sleep.
+When the voter does not finish, print its registers.
+
+Compiled only. For tests, not for upstream.
+---
+--- a/drivers/clk/mediatek/clk-mt6897-apmixedsys.c
++++ b/drivers/clk/mediatek/clk-mt6897-apmixedsys.c
+@@ -8,7 +8,11 @@
+ #include <dt-bindings/clock/mediatek,mt6897-clock.h>
+ 
+ #include <linux/clk.h>
++#include <linux/clk-provider.h>
++#include <linux/kstrtox.h>
+ #include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/of_device.h>
+@@ -120,11 +124,8 @@
+ static const struct mtk_pll_data apmixed_plls[] = {
+ 	PLL_HWV(CLK_APMIXED_MAINPLL, "mainpll", MAINPLL_CON0, PLL_AO,
+ 		MAINPLL_CON1, 24, MAINPLL_CON1, 0, 22, 0),
+-	/*
+-	 * Voted off, the voter neither finishes nor takes a new vote, and I2C,
+-	 * USB and the backlight PWM never get their clocks back after a sleep.
+-	 */
+-	PLL_HWV(CLK_APMIXED_UNIVPLL, "univpll", UNIVPLL_CON0, PLL_AO,
++	/* The driver keeps this one on, see keep_univpll */
++	PLL_HWV(CLK_APMIXED_UNIVPLL, "univpll", UNIVPLL_CON0, 0,
+ 		UNIVPLL_CON1, 24, UNIVPLL_CON1, 0, 22, 1),
+ 	PLL(CLK_APMIXED_MSDCPLL, "msdcpll", MSDCPLL_CON0, MSDCPLL_CON3, 0, 0,
+ 	    MSDCPLL_CON1, 24, 0, 0, 0,
+@@ -152,6 +153,74 @@
+ 		IMGPLL_CON1, 24, IMGPLL_CON1, 0, 22, 4),
+ };
+ 
++/*
++ * Voted off, the voter neither finished nor took a new vote, and I2C, USB and
++ * the backlight PWM never got their clocks back after a sleep. That was before
++ * the driver waited for each vote to show. Test aid: 0 lets univpll go off with
++ * its last user, 1 keeps it on again.
++ */
++static DEFINE_MUTEX(univpll_lock);
++static struct clk *univpll;
++static bool keep_univpll = true;
++
++static int keep_univpll_set(const char *val, const struct kernel_param *kp)
++{
++	bool keep;
++	int ret;
++
++	ret = kstrtobool(val, &keep);
++	if (ret)
++		return ret;
++
++	mutex_lock(&univpll_lock);
++	if (univpll && keep && !keep_univpll)
++		ret = clk_prepare_enable(univpll);
++	else if (univpll && !keep && keep_univpll)
++		clk_disable_unprepare(univpll);
++	if (!ret)
++		keep_univpll = keep;
++	mutex_unlock(&univpll_lock);
++
++	return ret;
++}
++
++static const struct kernel_param_ops keep_univpll_ops = {
++	.set = keep_univpll_set,
++	.get = param_get_bool,
++};
++module_param_cb(keep_univpll, &keep_univpll_ops, &keep_univpll, 0644);
++MODULE_PARM_DESC(keep_univpll, "Keep univpll on without a user (default: on)");
++
++static int clk_mt6897_univpll_hold(struct clk_hw *hw)
++{
++	struct clk *clk = clk_hw_get_clk(hw, "keep");
++	int ret = 0;
++
++	if (IS_ERR(clk))
++		return PTR_ERR(clk);
++
++	mutex_lock(&univpll_lock);
++	if (keep_univpll)
++		ret = clk_prepare_enable(clk);
++	if (!ret)
++		univpll = clk;
++	mutex_unlock(&univpll_lock);
++	if (ret)
++		clk_put(clk);
++
++	return ret;
++}
++
++static void clk_mt6897_univpll_release(void)
++{
++	mutex_lock(&univpll_lock);
++	if (keep_univpll)
++		clk_disable_unprepare(univpll);
++	clk_put(univpll);
++	univpll = NULL;
++	mutex_unlock(&univpll_lock);
++}
++
+ static int clk_mt6897_apmixed_probe(struct platform_device *pdev)
+ {
+ 	struct device_node *node = pdev->dev.of_node;
+@@ -167,14 +236,21 @@
+ 	if (r)
+ 		goto free_apmixed_data;
+ 
+-	r = of_clk_add_hw_provider(node, of_clk_hw_onecell_get, clk_data);
++	/* Before anybody can get a clock under it, and give it back */
++	r = clk_mt6897_univpll_hold(clk_data->hws[CLK_APMIXED_UNIVPLL]);
+ 	if (r)
+ 		goto unregister_plls;
+ 
++	r = of_clk_add_hw_provider(node, of_clk_hw_onecell_get, clk_data);
++	if (r)
++		goto release_univpll;
++
+ 	platform_set_drvdata(pdev, clk_data);
+ 
+ 	return 0;
+ 
++release_univpll:
++	clk_mt6897_univpll_release();
+ unregister_plls:
+ 	mtk_clk_unregister_plls(apmixed_plls, ARRAY_SIZE(apmixed_plls), clk_data);
+ free_apmixed_data:
+@@ -188,6 +264,7 @@
+ 	struct device_node *node = pdev->dev.of_node;
+ 
+ 	of_clk_del_provider(node);
++	clk_mt6897_univpll_release();
+ 	mtk_clk_unregister_plls(apmixed_plls, ARRAY_SIZE(apmixed_plls), clk_data);
+ 	mtk_free_clk_data(clk_data);
+ }
+--- a/drivers/clk/mediatek/clk-pll.c
++++ b/drivers/clk/mediatek/clk-pll.c
+@@ -361,6 +361,21 @@
+ 	return (done & mask) && !(pending & mask);
+ }
+ 
++static void mtk_pll_hwv_report(struct mtk_clk_pll *pll, const char *what, int err)
++{
++	const struct mtk_pll_data *data = pll->data;
++	u32 set, clr, done, set_sta, clr_sta;
++
++	regmap_read(pll->regmap_hwv, data->hwv_set_ofs, &set);
++	regmap_read(pll->regmap_hwv, data->hwv_clr_ofs, &clr);
++	regmap_read(pll->regmap_hwv, data->hwv_done_ofs, &done);
++	regmap_read(pll->regmap_hwv, data->hwv_set_sta_ofs, &set_sta);
++	regmap_read(pll->regmap_hwv, data->hwv_clr_sta_ofs, &clr_sta);
++	pr_warn("%s: hardware voter did not %s the PLL: %d, bit %u, set %08x clr %08x done %08x set_sta %08x clr_sta %08x con0 %08x\n",
++		clk_hw_get_name(&pll->hw), what, err, data->hwv_shift, set, clr, done,
++		set_sta, clr_sta, readl(pll->en_addr));
++}
++
+ static int mtk_pll_hwv_prepare(struct clk_hw *hw)
+ {
+ 	struct mtk_clk_pll *pll = to_mtk_clk_pll(hw);
+@@ -368,11 +383,13 @@
+ 	int ret;
+ 
+ 	ret = mtk_pll_hwv_vote(pll, true);
++	if (!ret)
++		ret = read_poll_timeout(mtk_pll_hwv_is_on, on, on, 1,
++					MTK_WAIT_HWV_PLL_DONE_US, false, pll);
+ 	if (ret)
+-		return ret;
++		mtk_pll_hwv_report(pll, "turn on", ret);
+ 
+-	return read_poll_timeout(mtk_pll_hwv_is_on, on, on, 1,
+-				 MTK_WAIT_HWV_PLL_DONE_US, false, pll);
++	return ret;
+ }
+ 
+ static void mtk_pll_hwv_unprepare(struct clk_hw *hw)
+@@ -389,8 +406,7 @@
+ 					MTK_WAIT_HWV_PLL_DONE_US, false, pll);
+ 	}
+ 	if (ret)
+-		pr_warn("%s: hardware voter did not release the PLL: %d\n",
+-			clk_hw_get_name(hw), ret);
++		mtk_pll_hwv_report(pll, "release", ret);
+ }
+ 
+ const struct clk_ops mtk_pll_ops = {

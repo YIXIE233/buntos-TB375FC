@@ -1,0 +1,137 @@
+From: buntOS contributors
+Subject: [PATCH] memory: mtk-smi: mt6897: clear the request of the command queue in a system sleep
+
+The bootloader leaves the command queue (GCE) with its request for the memory
+bus (APSRC) on. The power controller lists it as a requester in each sleep.
+The vendor clears it before MM_INFRA goes off, and sets it again when the
+domain is back (mtk-mminfra-debug.c).
+
+Do the same in a system sleep, with the parameter gce_idle=1. The default is
+off. The display common has the clocks of the queue, and it suspends after
+its users. Needed before the test of MM_INFRA off (0280).
+
+Compiled only. For tests, not for upstream: Linux has no driver for the queue
+here, and the address belongs in the device tree.
+---
+--- a/drivers/memory/mtk-smi.c
++++ b/drivers/memory/mtk-smi.c
+@@ -11,6 +11,7 @@
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+ #include <linux/module.h>
++#include <linux/moduleparam.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+@@ -94,6 +95,10 @@
+ #define MTK_SMI_FLAG_CFG_PORT_SEC_CTL	BIT(3)
+ #define MTK_SMI_CAPS(flags, _x)		(!!((flags) & (_x)))
+ 
++/* MT6897: the display common, and a register of the command queue (GCE), see gce_idle */
++#define MT6897_SMI_DISP_COMMON		0x1e801000
++#define MT6897_GCE_GCTL_VALUE		0x1e980048
++
+ struct mtk_smi_reg_pair {
+ 	unsigned int		offset;
+ 	u32			value;
+@@ -125,6 +130,7 @@
+ 	bool			has_gals;
+ 	u32			bus_sel; /* Balance some larbs to enter mmu0 or mmu1 */
+ 	bool			skip_bus_sel; /* Leave the selection as it is */
++	bool			has_gce_gctl; /* The command queue is behind this common */
+ 
+ 	const struct mtk_smi_reg_pair	*init;
+ };
+@@ -148,6 +154,9 @@
+ 	};
+ 	struct device			*smi_common_dev; /* for sub common */
+ 	const struct mtk_smi_common_plat *plat;
++	void __iomem			*gce_gctl; /* test aid, see gce_idle */
++	u32				gce_gctl_val;
++	bool				gce_released;
+ };
+ 
+ struct mtk_smi_larb { /* larb: local arbiter */
+@@ -795,6 +804,7 @@
+ 	.type     = MTK_SMI_GEN2,
+ 	.has_gals = true,
+ 	.skip_bus_sel = true,
++	.has_gce_gctl = true,
+ };
+ 
+ static const struct mtk_smi_common_plat mtk_smi_common_mt8183 = {
+@@ -918,6 +928,13 @@
+ 			return PTR_ERR(common->base);
+ 	}
+ 
++	if (common->plat->has_gce_gctl &&
++	    platform_get_resource(pdev, IORESOURCE_MEM, 0)->start == MT6897_SMI_DISP_COMMON) {
++		common->gce_gctl = devm_ioremap(dev, MT6897_GCE_GCTL_VALUE, sizeof(u32));
++		if (!common->gce_gctl)
++			return -ENOMEM;
++	}
++
+ 	/* link its smi-common if this is smi-sub-common */
+ 	if (common->plat->type == MTK_SMI_GEN2_SUB_COMM) {
+ 		ret = mtk_smi_device_link_common(dev, &common->smi_common_dev);
+@@ -970,8 +987,60 @@
+ 	return 0;
+ }
+ 
++/*
++ * MT6897: the bootloader leaves the command queue (GCE) with its request for the memory
++ * bus on, and the power controller then never lets the memory go in a system sleep. Linux
++ * has no driver for the queue. The vendor clears the request before MM_INFRA goes off and
++ * sets it again after that (mtk-mminfra-debug.c). The video firmware uses the queue, so do
++ * this only in a system sleep, when the firmware does not run. The display common has the
++ * clocks of the queue.
++ */
++static bool gce_idle;
++module_param(gce_idle, bool, 0644);
++MODULE_PARM_DESC(gce_idle, "MT6897: clear the memory request of the command queue in a system sleep (default: off)");
++
++static int __maybe_unused mtk_smi_common_pm_suspend(struct device *dev)
++{
++	struct mtk_smi *common = dev_get_drvdata(dev);
++	int ret;
++
++	if (!common->gce_gctl || !READ_ONCE(gce_idle))
++		return 0;
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0)
++		return ret;
++	common->gce_gctl_val = readl(common->gce_gctl);
++	writel(0, common->gce_gctl);
++	dev_info(dev, "command queue request %#x -> %#x\n", common->gce_gctl_val,
++		 readl(common->gce_gctl));
++	common->gce_released = true;
++	pm_runtime_put_sync(dev);
++
++	return 0;
++}
++
++static int __maybe_unused mtk_smi_common_pm_resume(struct device *dev)
++{
++	struct mtk_smi *common = dev_get_drvdata(dev);
++	int ret;
++
++	if (!common->gce_released)
++		return 0;
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0)
++		return ret;
++	writel(common->gce_gctl_val, common->gce_gctl);
++	common->gce_released = false;
++	pm_runtime_put_sync(dev);
++
++	return 0;
++}
++
+ static const struct dev_pm_ops smi_common_pm_ops = {
+ 	SET_RUNTIME_PM_OPS(mtk_smi_common_suspend, mtk_smi_common_resume, NULL)
++	SET_SYSTEM_SLEEP_PM_OPS(mtk_smi_common_pm_suspend, mtk_smi_common_pm_resume)
+ 	SET_LATE_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+ 				     pm_runtime_force_resume)
+ };

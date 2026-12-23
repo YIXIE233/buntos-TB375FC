@@ -1,0 +1,98 @@
+From: buntOS contributors
+Subject: [PATCH] soc: mediatek: mt6897-vcp: set up the clock scaling at each start
+
+The video firmware votes for PLLs from its start on, and drops these votes
+when it gets the init message of its clock scaling (MMDVFS). The vendor sends
+it at each ready message (VCP_EVENT_READY in mtk-mmdvfs-v3.c). Here only the
+decoder sends it. After a camera, such as at a face unlock, the votes stay,
+also with the coprocessor stopped. Read on a TB375FC after a sleep:
+
+  0xf90 (votes of MMUP) = 0x16: univpll, mmpll, imgpll
+
+so these PLLs cannot go off in the next sleep.
+
+Send it from the driver of the coprocessor, with the parameter mmdvfs_init=1.
+The default is off. The decoder still sends its own. The firmware closes the
+clock of the cameras with this message, so 0284 is needed.
+
+Compiled only.
+---
+--- a/drivers/soc/mediatek/mt6897-vcp.c
++++ b/drivers/soc/mediatek/mt6897-vcp.c
+@@ -622,6 +622,67 @@
+ 		readl(vcp->sram + (le32_to_cpu(info.loader_size) & (VCP_TCM_SIZE - 4))));
+ }
+ 
++/*
++ * The clock scaling part of the firmware (MMDVFS) votes for the PLLs and muxes of
++ * the cameras and codecs from its start on, until it gets its init message. The vendor's
++ * driver (mtk-mmdvfs-v3.c) sends it at each ready message. Here only the decoder does,
++ * so after a camera the votes stay, also with the coprocessor stopped. Offsets as in
++ * the vendor's mtk-mmdvfs-v3-memory.h.
++ */
++#define MMDVFS_FUNC_INIT		0
++#define MMDVFS_MAX_OPP			8
++#define MMDVFS_MEM_SYNC_FUNC		0xc
++#define MMDVFS_MEM_SYNC_DATA		0x10
++
++static bool mmdvfs_init;
++module_param(mmdvfs_init, bool, 0644);
++MODULE_PARM_DESC(mmdvfs_init, "Set up the clock scaling at each start of the firmware (default: off)");
++
++static void vcp_mmdvfs_init(struct mt6897_vcp *vcp)
++{
++	/* In words: rails (forced, voted, level, gear, voltage), users, muxes (level, least, forced), users */
++	static const struct {
++		u16 offset, count;
++	} no_request[] = {
++		{ 0x30, 4 }, { 0x40, 4 }, { 0x450, 4 }, { 0x460, 4 }, { 0x470, 4 },
++		{ 0x50, 14 }, { 0x370, 16 }, { 0x3b0, 16 }, { 0x3f0, 16 }, { 0x1f0, 32 },
++	};
++	struct mt6897_vcp_mem mem;
++	struct {
++		u8 func, idx, opp, ack;
++		u32 base;
++	} msg;
++	unsigned int i, j;
++	u32 val;
++	int ret;
++
++	ret = mt6897_vcp_mem(vcp, MT6897_VCP_MEM_MMDVFS, &mem);
++	if (ret)
++		goto out;
++	memset(mem.cpu, 0, mem.size);
++	for (i = 0; i < ARRAY_SIZE(no_request); i++)
++		for (j = 0; j < no_request[i].count; j++)
++			WRITE_ONCE(*(u32 *)(mem.cpu + no_request[i].offset + j * 4),
++				   MMDVFS_MAX_OPP);
++	WRITE_ONCE(*(u32 *)(mem.cpu + MMDVFS_MEM_SYNC_FUNC), BIT(MMDVFS_FUNC_INIT));
++
++	msg.func = MMDVFS_FUNC_INIT;
++	msg.idx = MMDVFS_MAX_OPP;
++	msg.opp = MMDVFS_MAX_OPP;
++	msg.ack = upper_32_bits(mem.iova);
++	msg.base = lower_32_bits(mem.iova);
++	ret = mt6897_vcp_ipi_send(vcp, MT6897_VCP_IPI_OUT_MMDVFS, &msg, sizeof(msg));
++	if (!ret)
++		ret = read_poll_timeout(READ_ONCE, val, val & BIT(MMDVFS_FUNC_INIT), 100,
++					200000, false, *(u32 *)(mem.cpu + MMDVFS_MEM_SYNC_DATA));
++	if (!ret)
++		WRITE_ONCE(*(u32 *)(mem.cpu + MMDVFS_MEM_SYNC_FUNC), 0);
++out:
++	/* The firmware runs: without this it only keeps its votes, as before */
++	if (ret)
++		dev_warn(vcp->dev, "clock scaling is not set up: %d\n", ret);
++}
++
+ static int vcp_boot(struct mt6897_vcp *vcp)
+ {
+ 	int ret;
+@@ -671,6 +732,8 @@
+ 		ret = -EPROTO;
+ 		goto irqs_off;
+ 	}
++	if (READ_ONCE(mmdvfs_init))
++		vcp_mmdvfs_init(vcp);
+ 	return 0;
+ 
+ irqs_off:
