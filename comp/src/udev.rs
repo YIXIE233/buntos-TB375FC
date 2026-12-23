@@ -2616,7 +2616,7 @@ impl BuntState {
     }
 
     /// 켜진 화면을 모두 끄고, 정한 시간이 지나면 잠근다(lock_when_blanked). 덮개가 끈 화면과 같은 길(set_output_power)이다
-    fn idle_blank(&mut self) {
+    pub(crate) fn idle_blank(&mut self) {
         let crtcs: Vec<CrtcId> = self
             .backend
             .outputs

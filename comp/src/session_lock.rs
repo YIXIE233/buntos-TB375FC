@@ -286,12 +286,12 @@ impl BuntState {
             == crate::idle::LockDelay::Never
         {
             tracing::info!("going to sleep without locking (lock is set to never)");
-            self.session.release_sleep_inhibitor();
+            self.let_system_sleep();
             return;
         }
         self.lock_screen("going to sleep");
         if !self.session_lock.is_locked() {
-            self.session.release_sleep_inhibitor();
+            self.let_system_sleep();
             return;
         }
         self.session_lock.release_sleep = Some(Instant::now());
@@ -303,13 +303,27 @@ impl BuntState {
                 .insert_source(Timer::from_duration(SLEEP_WAIT), |_, _, state| {
                     if state.session_lock.release_sleep.take().is_some() {
                         tracing::warn!("could not show the lock screen before sleeping");
-                        state.session.release_sleep_inhibitor();
+                        state.let_system_sleep();
                     }
                     TimeoutAction::Drop
                 });
         if let Err(err) = timer {
             tracing::warn!("failed to schedule the sleep wait: {}", err.error);
         }
+    }
+
+    /// Turn the screens off, then let logind sleep. On the TB375FC the display power domains can only go off
+    /// while the system is awake: in the last phase of a sleep the display IOMMU has stopped, and the power
+    /// firmware then waits for a bus that never answers and resets the tablet. The wake-up turns the screens on
+    /// (idle_wake). This can run while a screen is being drawn, so it waits for the end of that
+    fn let_system_sleep(&mut self) {
+        self.loop_handle.insert_idle(|state| {
+            // The sleep can be over already
+            if state.idle.sleeping {
+                state.idle_blank();
+            }
+            state.session.release_sleep_inhibitor();
+        });
     }
 
     /// 컴포지터 쪽 잠금: 하던 일(앱 전환, 스크린샷 영역, 메뉴, 창 끌기)을 그만두고 키보드와 포인터를 앱에서 뗀다.
@@ -588,7 +602,7 @@ impl BuntState {
                 "the lock screen is shown {:?} after the sleep request; letting the system sleep",
                 asked.elapsed()
             );
-            self.session.release_sleep_inhibitor();
+            self.let_system_sleep();
         }
     }
 
