@@ -531,8 +531,13 @@ impl BuntState {
 
     /// 이 컴포지터에 붙는 프로그램을 실행한다.
     pub fn spawn(&self, command: &[String]) {
+        let _ = self.try_spawn(command);
+    }
+
+    /// Starts a program connected to this compositor and reports whether spawning succeeded.
+    pub fn try_spawn(&self, command: &[String]) -> bool {
         let Some((program, args)) = command.split_first() else {
-            return;
+            return false;
         };
         // 앱의 그리기 방식(gpu.rs)도 준다
         match std::process::Command::new(program)
@@ -546,8 +551,12 @@ impl BuntState {
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
+                true
             }
-            Err(err) => tracing::warn!("failed to start {program}: {err}"),
+            Err(err) => {
+                tracing::warn!("failed to start {program}: {err}");
+                false
+            }
         }
     }
 

@@ -143,6 +143,10 @@ pub struct Session {
     #[serde(default)]
     pub finish: Vec<Vec<String>>,
     pub terminal: Vec<String>,
+    /// Optional command for the launcher shortcut (Super+Space). When empty,
+    /// the shortcut asks bunt-shell to open the app drawer as before.
+    #[serde(default)]
+    pub launcher: Vec<String>,
     /// 잠금 화면(ext-session-lock 클라이언트). 잠금 프로토콜을 쓸 수 있는 클라이언트로 띄운다.
     /// 비면 화면을 잠그지 않는다 (로그인 화면)
     #[serde(default)]
@@ -267,6 +271,15 @@ mod tests {
         assert_eq!(config.input.mode, ModeSetting::Auto);
         // [agent]가 없으면 기본값이다
         assert_eq!(config.agent.yield_ms, crate::agent_guard::DEFAULT_YIELD_MS);
+    }
+
+    #[test]
+    fn launcher_defaults_to_empty_and_parses() {
+        let config: Config = toml::from_str(DEFAULT).unwrap();
+        assert!(config.session.launcher.is_empty());
+        let custom = format!("{DEFAULT}\nlauncher = [\"bunt-spotlight\"]\n");
+        let config: Config = toml::from_str(&custom).unwrap();
+        assert_eq!(config.session.launcher, ["bunt-spotlight"]);
     }
 
     #[test]

@@ -488,7 +488,12 @@ impl BuntState {
             return;
         }
         match builtin {
-            Builtin::ShowLauncher => self.dbus.send(Command::ShortcutActivated("launcher.show")),
+            Builtin::ShowLauncher => {
+                let launcher = self.config.session.launcher.clone();
+                if launcher.is_empty() || !self.try_spawn(&launcher) {
+                    self.dbus.send(Command::ShortcutActivated("launcher.show"));
+                }
+            }
             Builtin::ToggleDockAutohide => self
                 .dbus
                 .send(Command::ShortcutActivated("launcher.dock-autohide")),
