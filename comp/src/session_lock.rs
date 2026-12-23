@@ -348,6 +348,7 @@ impl BuntState {
         // 닿아 있던 손가락은 앱에서 거두고(wl_touch.cancel) 손가락의 창 끌기도 푼다. 뗄 때까지 아무에게도 보내지 않는다
         // (touch.rs)
         self.cancel_touches();
+        self.cancel_pen();
         self.session_lock.locked = Some(Locked {
             since: Instant::now(),
             lock: None,

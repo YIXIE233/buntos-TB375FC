@@ -20,11 +20,14 @@ use std::{
 };
 
 use smithay::{
-    backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+    backend::{
+        input::TabletToolDescriptor,
+        renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+    },
     delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device,
     delegate_ext_data_control, delegate_fractional_scale, delegate_keyboard_shortcuts_inhibit,
     delegate_output, delegate_presentation, delegate_seat, delegate_security_context, delegate_shm,
-    delegate_viewporter, delegate_xdg_dialog, delegate_xdg_shell,
+    delegate_tablet_manager, delegate_viewporter, delegate_xdg_dialog, delegate_xdg_shell,
     desktop::{
         LayerSurface, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab,
         PopupUngrabStrategy, Space, Window, WindowSurfaceType, find_popup_root_surface,
@@ -98,7 +101,7 @@ use smithay::{
         },
         shm::{ShmHandler, ShmState},
         socket::ListeningSocketSource,
-        tablet_manager::TabletSeatHandler,
+        tablet_manager::{TabletManagerState, TabletSeatHandler},
         text_input::TextInputManagerState,
         viewporter::ViewporterState,
         virtual_keyboard::VirtualKeyboardManagerState,
@@ -245,6 +248,8 @@ pub struct BuntState {
     pub session: Session,
     /// 화면에 닿은 손가락, 가장자리 스와이프, 손가락으로 꺼낸 막대 (touch.rs)
     pub touch: crate::touch::Touch,
+    /// The active pen (pen.rs)
+    pub pen: crate::pen::Pen,
     /// 붙은 입력 장치와 입력 모드 (input_mode.rs)
     pub input_devices: crate::input_mode::InputDevices,
     /// 셸 전용 화면 키보드 프로토콜(bunt_osk_v1)과 셸에 알린 글 입력 상태 (osk.rs)
@@ -284,6 +289,8 @@ impl BuntState {
         // 앱이 커서 이미지를 직접 그리지 않고 모양(글자 입력, 손가락 등)만 알린다. 모든 앱의 커서가
         // 시스템 설정에서 고른 크기로 같게 보이고, 컴포지터가 그린 커서는 커서 평면에 오른다
         CursorShapeManagerState::new::<Self>(&dh);
+        // The active pen (pen.rs)
+        TabletManagerState::new::<Self>(&dh);
         // 앱(영상 재생기 등)이 화면을 끄지 말라고 알린다 (idle.rs)
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
@@ -443,6 +450,7 @@ impl BuntState {
             session_lock,
             session,
             touch: crate::touch::Touch::default(),
+            pen: crate::pen::Pen::default(),
             input_devices,
             osk,
             candidates,
@@ -2747,7 +2755,15 @@ delegate_xdg_shell!(BuntState);
 impl XdgDialogHandler for BuntState {}
 delegate_xdg_dialog!(BuntState);
 
-impl TabletSeatHandler for BuntState {}
+impl TabletSeatHandler for BuntState {
+    /// smithay calls this only for the app that has the pen (pen.rs)
+    fn tablet_tool_image(&mut self, _tool: &TabletToolDescriptor, image: CursorImageStatus) {
+        let seat = self.seat.clone();
+        self.cursor_image(&seat, image);
+        self.queue_redraw_all();
+    }
+}
+delegate_tablet_manager!(BuntState);
 delegate_cursor_shape!(BuntState);
 // 레이어 셸은 smithay의 처리에 맡기고, 레이어 표면 객체가 없어질 때만 손본다
 delegate_dispatch!(BuntState: [ZwlrLayerShellV1: ()] => WlrLayerShellState);

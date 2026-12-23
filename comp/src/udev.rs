@@ -1946,6 +1946,7 @@ impl BuntState {
             // 덮개를 닫는 순간 화면에 닿아 있던 손가락은 앱에서 거둔다
             if !change.builtin_on {
                 self.cancel_touches();
+                self.end_pen();
             }
         }
         // 바깥 화면이 붙거나 빠져도 다시 맞춘다: 꺼 둔 내장 화면이 혼자면 Space에 두고, 다른 화면이 있으면 뺀다
@@ -2151,7 +2152,11 @@ impl BuntState {
     /// 손가락 떼기, 제스처 끝)는 그대로 보낸다: 닫기 전에 누른 것이 눌린 채로 남지 않게 한다
     fn lid_event(&mut self, event: &InputEvent<LibinputInputBackend>) -> bool {
         use smithay::{
-            backend::input::{ButtonState, Event, KeyState, KeyboardKeyEvent, PointerButtonEvent},
+            backend::input::{
+                ButtonState, Event, KeyState, KeyboardKeyEvent, PointerButtonEvent, ProximityState,
+                TabletToolButtonEvent, TabletToolProximityEvent, TabletToolTipEvent,
+                TabletToolTipState,
+            },
             reexports::input::event::switch::{Switch, SwitchState},
         };
         if let InputEvent::SwitchToggle { event } = event {
@@ -2179,6 +2184,20 @@ impl BuntState {
             InputEvent::PointerAxis { event } => event.device(),
             InputEvent::TouchDown { event } => event.device(),
             InputEvent::TouchMotion { event } => event.device(),
+            InputEvent::TabletToolAxis { event } => event.device(),
+            InputEvent::TabletToolProximity { event } if event.state() == ProximityState::In => {
+                event.device()
+            }
+            InputEvent::TabletToolTip { event }
+                if TabletToolTipEvent::tip_state(event) == TabletToolTipState::Down =>
+            {
+                event.device()
+            }
+            InputEvent::TabletToolButton { event }
+                if TabletToolButtonEvent::button_state(event) == ButtonState::Pressed =>
+            {
+                event.device()
+            }
             // 제스처는 끝까지 버린다: 앱은 시작 없이 끝만 받으면 안 된다
             InputEvent::GestureSwipeBegin { event } => event.device(),
             InputEvent::GestureSwipeUpdate { event } => event.device(),
@@ -2197,8 +2216,24 @@ impl BuntState {
     /// 사람의 입력을 유휴 시계에 알린다. 쓰지 않을 때 끈 화면을 깨운 입력이면 true: 앱에 보내지 않는다 (idle.rs)
     fn idle_event(&mut self, event: &InputEvent<LibinputInputBackend>) -> bool {
         use smithay::backend::input::{
-            ButtonState, KeyState, KeyboardKeyEvent, PointerButtonEvent, TouchEvent,
+            ButtonState, KeyState, KeyboardKeyEvent, PointerButtonEvent, ProximityState,
+            TabletToolButtonEvent, TabletToolProximityEvent, TabletToolTipEvent,
+            TabletToolTipState, TouchEvent,
         };
+        // The rest of a pen that woke the screen goes nowhere either, until it leaves
+        let (pen, pen_leaves) = match event {
+            InputEvent::TabletToolProximity { event } => {
+                (true, event.state() == ProximityState::Out)
+            }
+            InputEvent::TabletToolAxis { .. }
+            | InputEvent::TabletToolTip { .. }
+            | InputEvent::TabletToolButton { .. } => (true, false),
+            _ => (false, false),
+        };
+        if pen && self.pen.swallows(pen_leaves) {
+            self.idle.last_input = Instant::now();
+            return true;
+        }
         // 화면을 깨운 손가락의 나머지는 끝까지 버린다: 앱은 시작 없이 움직임이나 뗌만 받으면 안 된다
         match event {
             InputEvent::TouchMotion { event } if self.idle.swallowed.contains(&event.slot()) => {
@@ -2282,10 +2317,22 @@ impl BuntState {
             | InputEvent::GesturePinchBegin { .. }
             | InputEvent::GestureHoldBegin { .. }
             | InputEvent::TouchMotion { .. }
-            | InputEvent::TabletToolAxis { .. }
-            | InputEvent::TabletToolProximity { .. }
-            | InputEvent::TabletToolTip { .. }
-            | InputEvent::TabletToolButton { .. } => Some(false),
+            | InputEvent::TabletToolAxis { .. } => Some(false),
+            // Not the end of a stroke or of the proximity: they also come when the touch controller goes off with the
+            // screen, and would turn it on again
+            InputEvent::TabletToolProximity { event } if event.state() == ProximityState::In => {
+                Some(false)
+            }
+            InputEvent::TabletToolTip { event }
+                if TabletToolTipEvent::tip_state(event) == TabletToolTipState::Down =>
+            {
+                Some(false)
+            }
+            InputEvent::TabletToolButton { event }
+                if TabletToolButtonEvent::button_state(event) == ButtonState::Pressed =>
+            {
+                Some(false)
+            }
             _ => None,
         };
         let Some(press) = press else {
@@ -2297,6 +2344,10 @@ impl BuntState {
             return false;
         }
         self.idle_wake();
+        if pen {
+            self.swallow_pen();
+            return true;
+        }
         if !press {
             return false;
         }
@@ -2336,7 +2387,11 @@ impl BuntState {
             InputEvent::TouchDown { .. } => self.agent_guard.human.touch_down(now),
             InputEvent::TouchMotion { .. }
             | InputEvent::TouchUp { .. }
-            | InputEvent::TouchCancel { .. } => self.agent_guard.human.pointer(now),
+            | InputEvent::TouchCancel { .. }
+            | InputEvent::TabletToolAxis { .. }
+            | InputEvent::TabletToolProximity { .. }
+            | InputEvent::TabletToolTip { .. }
+            | InputEvent::TabletToolButton { .. } => self.agent_guard.human.pointer(now),
             _ => {}
         }
     }
@@ -2586,6 +2641,7 @@ impl BuntState {
         self.idle.blanked = true;
         // 화면에 닿아 있던 손가락은 앱에서 거둔다
         self.cancel_touches();
+        self.end_pen();
         self.lock_when_blanked();
     }
 
@@ -3242,7 +3298,9 @@ impl BuntState {
             .get_pointer()
             .map(|pointer| pointer.current_location())
             .unwrap_or_default();
-        if self.input_devices.cursor_shown() && output_geo.to_f64().contains(pointer_pos) {
+        // A pen that is near shows the cursor too (pen.rs)
+        let cursor_shown = self.input_devices.cursor_shown() || self.pen.is_near();
+        if cursor_shown && output_geo.to_f64().contains(pointer_pos) {
             let local = pointer_pos - output_geo.loc.to_f64();
             match &self.cursor_status {
                 CursorImageStatus::Hidden => {}

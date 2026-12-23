@@ -47,6 +47,7 @@ buntOS에서 잘 도는 앱을 만들 때 알아 둘 것을 모았다. buntOS는
 | `wp_viewporter`, `wp_fractional_scale_manager_v1` | 분수 배율. 배율은 화면의 물리 크기와 해상도로 정한다 |
 | `wp_presentation` | 프레임이 화면에 나간 시각과 화면 주사율. Chromium은 이것으로 60Hz보다 빠른 화면에 맞춘다 |
 | `wp_cursor_shape_manager_v1` | 커서 모양을 이름으로 고른다 |
+| `zwp_tablet_manager_v2` | 펜의 위치, 필압, 거리, 기울기, 단추(7장) |
 | `zwp_text_input_manager_v3` | 글 입력(한글 입력기, 화면 키보드) |
 | `zwp_keyboard_shortcuts_inhibit_manager_v1` | 단축키를 막고 키를 그대로 받는다(5.4절) |
 | `wl_data_device_manager` | 복사·붙여넣기와 끌어 놓기 |
@@ -65,7 +66,6 @@ buntOS에서 잘 도는 앱을 만들 때 알아 둘 것을 모았다. buntOS는
 | `zwp_primary_selection_device_manager_v1` | 가운데 단추로 붙여넣는 기본 선택(primary selection)이 없다. 일부러 열지 않는다 |
 | `zwp_pointer_constraints_v1`, `zwp_relative_pointer_manager_v1` | 포인터를 가두거나 상대 움직임을 받을 수 없다. 1인칭 게임과 3D 도구의 시점 돌리기가 어렵다 |
 | `zwp_pointer_gestures_v1` | 트랙패드의 두 손가락 확대·밀기 제스처가 앱에 가지 않는다(스크롤과 탭은 간다) |
-| `zwp_tablet_manager_v2` | 펜 입력이 앱에 가지 않는다(7장) |
 | `wp_presentation`, `xdg_toplevel_icon_manager_v1`, `xdg_system_bell_v1`, `zwp_idle_inhibit_manager_v1` | 화면 표시 시각, 창별 아이콘, 시스템 경고음 요청, 화면 꺼짐 막기를 프로토콜로 할 수 없다 |
 | 화면 캡처(screencopy, image-capture) | 앱이 화면을 찍을 수 없다. 화면 캡처·화면 공유 포털도 없다(9장) |
 
@@ -169,7 +169,10 @@ buntOS에서 잘 도는 앱을 만들 때 알아 둘 것을 모았다. buntOS는
 - 터치 모드에서는 커서가 보이지 않고 호버가 없다. 누를 곳은 44 논리 픽셀 이상(메뉴의 줄은 36), 손가락으로 칠 단추 사이는 띄운다(Apple HIG와 같다).
 - 터치는 손가락 아래의 표면이 받고, 누른 창이 키보드 포커스를 받는다.
 - 메뉴 막대나 Dock을 숨긴 동안 화면 위 가장자리 24픽셀에서 아래로, 아래 가장자리 20픽셀에서 위로 미는 것은 셸이 가져간다.
-- **펜**: 아직 앱에 가지 않는다. 컴포지터가 펜(태블릿) 프로토콜을 열지 않는다. TB375FC의 펜은 기기에서 위치, 필압, 기울기를 내지만 데스크톱에서는 쓰지 못한다.
+- **펜**: `zwp_tablet_manager_v2`를 쓰는 앱(GTK 4, Chromium)은 펜의 위치, 필압, 거리, 기울기, 단추를 받는다. 포인터 이벤트는 함께 가지 않는다.
+  - 그 프로토콜을 쓰지 않는 앱에서는 펜이 포인터가 된다: 펜촉은 왼쪽 단추, 펜의 첫 단추는 오른쪽 단추, 둘째 단추는 가운데 단추다.
+  - 펜으로 누른 serial로 창 옮기기·크기 조절, 메뉴, 끌어 놓기를 시작할 수 있다. 시작하면 펜은 앱을 떠난다(`proximity_out`).
+  - TB375FC의 펜은 화면 주사율이 144Hz면 아무것도 보내지 않는다. 기본값인 120Hz에서 쓴다.
 - 트랙패드: 탭으로 클릭과 두 손가락 스크롤은 된다. 확대·밀기 제스처는 앱에 가지 않는다(2.2절).
 
 ## 8. 클립보드

@@ -10,7 +10,8 @@ use smithay::{
         input::{
             AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event,
             InputBackend, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent,
-            PointerButtonEvent, PointerMotionEvent,
+            PointerButtonEvent, PointerMotionEvent, ProximityState, TabletToolButtonEvent,
+            TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
         },
         session::Session,
     },
@@ -30,6 +31,7 @@ use crate::{
     caps_lock::{self, Step},
     dbus::Command,
     keyboard_kind::EVDEV_OFFSET,
+    pen::{BTN_TOUCH, Step as PenStep},
     prefs::KeyRepeat,
     screenshot::AreaSelection,
     session_lock,
@@ -153,6 +155,39 @@ impl BuntState {
                 self.on_touch_cancel::<I>(event)
             }
             InputEvent::TouchFrame { event } => self.on_touch_frame::<I>(event),
+            // The pen (pen.rs)
+            InputEvent::TabletToolAxis { event } => self.on_pen::<I, _>(&event, PenStep::Moved),
+            InputEvent::TabletToolProximity { event } => {
+                let step = match event.state() {
+                    ProximityState::In => PenStep::Moved,
+                    ProximityState::Out => PenStep::Left,
+                };
+                self.on_pen::<I, _>(&event, step)
+            }
+            InputEvent::TabletToolTip { event } => {
+                let step = match event.tip_state() {
+                    TabletToolTipState::Down => PenStep::Pressed(BTN_TOUCH),
+                    TabletToolTipState::Up => PenStep::Released(BTN_TOUCH),
+                };
+                self.on_pen::<I, _>(&event, step)
+            }
+            InputEvent::TabletToolButton { event } => {
+                let step = match event.button_state() {
+                    ButtonState::Pressed => PenStep::Pressed(event.button()),
+                    ButtonState::Released => PenStep::Released(event.button()),
+                };
+                self.on_pen::<I, _>(&event, step)
+            }
+            InputEvent::DeviceAdded { device }
+                if device.has_capability(DeviceCapability::TabletTool) =>
+            {
+                self.pen_device_added(&device)
+            }
+            InputEvent::DeviceRemoved { device }
+                if device.has_capability(DeviceCapability::TabletTool) =>
+            {
+                self.pen_device_removed(&device)
+            }
             // 터치 화면이 붙고 빠지면 seat의 터치를 열고 닫는다. 빠지면 닿아 있던 손가락의 떼기가 오지 않는다
             InputEvent::DeviceAdded { device }
                 if device.has_capability(DeviceCapability::Touch) =>

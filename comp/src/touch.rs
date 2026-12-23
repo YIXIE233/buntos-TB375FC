@@ -276,6 +276,11 @@ impl Touch {
         self.stop_following();
     }
 
+    /// The pointer lies still where the pen left it or draws (pen.rs). Its place does not bring out or hold the bars
+    pub fn pointer_rests(&mut self) {
+        self.pointer_idle = true;
+    }
+
     /// 포인터를 손가락에 맞춰 둔 것을 그만둔다: 포인터 장치를 썼으니 손가락을 뗀 뒤 포인터를 앱에서 빼내지 않는다
     pub fn stop_following(&mut self) {
         self.follow = None;
@@ -778,7 +783,7 @@ impl BuntState {
     }
 
     /// 터치 장치의 자리를 터치 화면의 전역 논리 좌표로 바꾼다
-    fn touch_location<I: InputBackend, E: AbsolutePositionEvent<I>>(
+    pub(crate) fn touch_location<I: InputBackend, E: AbsolutePositionEvent<I>>(
         &self,
         event: &E,
     ) -> Option<Point<f64, Logical>> {
@@ -820,6 +825,15 @@ impl BuntState {
         let x = (on_source.x * f64::from(source_geo.size.w)).clamp(0.0, last(source_geo.size.w));
         let y = (on_source.y * f64::from(source_geo.size.h)).clamp(0.0, last(source_geo.size.h));
         Some(Point::from((x, y)) + source_geo.loc.to_f64())
+    }
+
+    /// How the screen that touch_location uses is turned
+    pub(crate) fn touch_transform(&self) -> Transform {
+        self.builtin_replica()
+            .map(|(replica, _)| replica)
+            .or_else(|| self.touch_output())
+            .map(|output| output.current_transform())
+            .unwrap_or_default()
     }
 
     /// 터치 화면이 붙은 화면: 기기에 붙은 화면이 먼저고, 없으면(QEMU) 첫 화면이다(smithay anvil과 같다). 장치마다 화면을
@@ -1244,7 +1258,7 @@ impl BuntState {
     }
 
     /// 그 표면(이나 그 팝업)이 속한 셸 막대
-    fn bar_of_surface(&self, surface: &WlSurface) -> Option<Bar> {
+    pub(crate) fn bar_of_surface(&self, surface: &WlSurface) -> Option<Bar> {
         let root = self.root_surface(surface);
         self.space.outputs().find_map(|output| {
             let map = layer_map_for_output(output);
