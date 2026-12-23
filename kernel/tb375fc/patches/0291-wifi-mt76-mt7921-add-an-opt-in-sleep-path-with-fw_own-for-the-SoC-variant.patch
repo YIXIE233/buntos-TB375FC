@@ -1,0 +1,227 @@
+From: buntOS contributors
+Subject: [PATCH] wifi: mt76: mt7921: add an opt-in sleep path with fw_own for the SoC variant
+
+The SoC Wi-Fi driver keeps host ownership across system sleep, which leaves
+CONN2AP_SPM_WAKEUP_B asserted and immediately wakes MT6897 from the deep
+suspend state (0x020180ff) unless the radio drivers are unloaded.
+
+Add system suspend and resume callbacks behind an opt-in module parameter
+(sleep_fw_own=1, default off). On suspend, quiesce work, timers, NAPI, TX
+worker, WFDMA and the GIC line before handing ownership to firmware via
+mt792xe_mcu_fw_pmctrl(). On resume, reclaim driver ownership via
+mt7921_soc_force_host_csr_irq() and __mt792xe_mcu_drv_pmctrl(), restore
+DMASHDL if WFDMA lost its retention bit and needed reinit, and restart
+interrupts and NAPI.
+
+Compiled with W=1 offline; not tested on hardware yet.
+---
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+index f249415e3..bde4aafd1 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+@@ -17,6 +17,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/soc/mediatek/mtk-connsys.h>
+ 
+ #include "mt7921.h"
+@@ -1723,6 +1724,177 @@ static void mt7921_soc_remove(struct platform_device *pdev)
+ 	mt76_free_device(&dev->mt76);
+ }
+ 
++static bool sleep_fw_own;
++module_param(sleep_fw_own, bool, 0644);
++MODULE_PARM_DESC(sleep_fw_own, "Hand WF MCU ownership to firmware in system sleep (default: off)");
++
++static void mt7921_soc_irq_enable_all(struct mt792x_dev *dev)
++{
++	mt76_connac_irq_enable(&dev->mt76,
++			       dev->irq_map->tx.all_complete_mask |
++			       dev->irq_map->rx.data_complete_mask |
++			       dev->irq_map->rx.wm2_complete_mask |
++			       dev->irq_map->rx.wm_complete_mask |
++			       MT_INT_MCU_CMD);
++	mt76_set(dev, MT_MCU2HOST_SW_INT_ENA, MT_MCU_CMD_WAKE_RX_PCIE);
++}
++
++static int mt7921_soc_suspend(struct device *d)
++{
++	struct mt76_dev *mdev = dev_get_drvdata(d);
++	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	struct mt76_connac_pm *pm = &dev->pm;
++	int i, err;
++
++	if (!READ_ONCE(sleep_fw_own))
++		return 0;
++
++	pm->suspended = true;
++	flush_work(&dev->reset_work);
++	cancel_delayed_work_sync(&pm->ps_work);
++	cancel_work_sync(&pm->wake_work);
++	timer_delete_sync(&soc->rx_retry);
++	mt7921_roc_abort_sync(dev);
++
++	if (!READ_ONCE(soc->wf_on)) {
++		soc->fw_owned_sleep = false;
++		return 0;
++	}
++
++	napi_disable(&mdev->tx_napi);
++	mt76_worker_disable(&mdev->tx_worker);
++	mt76_for_each_q_rx(mdev, i)
++		napi_disable(&mdev->napi[i]);
++
++	/* Drain WFDMA and stop TX/RX DMA without setting DMASHDL bypass */
++	if (!mt76_poll_msec_tick(dev, MT_WFDMA0_GLO_CFG,
++				 MT_WFDMA0_GLO_CFG_TX_DMA_BUSY |
++				 MT_WFDMA0_GLO_CFG_RX_DMA_BUSY, 0, 100, 1))
++		dev_warn(d, "WF: WFDMA still busy before sleep\n");
++
++	mt76_clear(dev, MT_WFDMA0_GLO_CFG,
++		   MT_WFDMA0_GLO_CFG_TX_DMA_EN | MT_WFDMA0_GLO_CFG_RX_DMA_EN);
++
++	/*
++	 * Disable the GIC line before handing ownership to firmware:
++	 * mt7921_soc_irq_handler() reads WFDMA registers directly, which is
++	 * unsafe once the host no longer owns the WF side.
++	 */
++	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
++	if (soc->irq_requested && !soc->irq_off) {
++		disable_irq(soc->irq);
++		soc->irq_off = true;
++	}
++	tasklet_kill(&mdev->irq_tasklet);
++
++	err = mt792xe_mcu_fw_pmctrl(dev);
++	if (err) {
++		dev_warn(d, "WF: firmware own for sleep failed: %d\n", err);
++		mt7921_soc_irq_enable_all(dev);
++		mt76_set(dev, MT_WFDMA0_GLO_CFG,
++			 MT_WFDMA0_GLO_CFG_TX_DMA_EN |
++			 MT_WFDMA0_GLO_CFG_RX_DMA_EN);
++		if (soc->irq_off) {
++			soc->irq_off = false;
++			enable_irq(soc->irq);
++		}
++		mt76_worker_enable(&mdev->tx_worker);
++		mt76_for_each_q_rx(mdev, i)
++			napi_enable(&mdev->napi[i]);
++		napi_enable(&mdev->tx_napi);
++		pm->suspended = false;
++		return 0;
++	}
++
++	soc->fw_owned_sleep = true;
++	dev_info(d, "WF: firmware own for sleep\n");
++
++	return 0;
++}
++
++static int mt7921_soc_resume(struct device *d)
++{
++	struct mt76_dev *mdev = dev_get_drvdata(d);
++	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	struct mt76_connac_pm *pm = &dev->pm;
++	bool reinit = false;
++	int i, err;
++
++	if (!soc->fw_owned_sleep) {
++		pm->suspended = false;
++		return 0;
++	}
++	soc->fw_owned_sleep = false;
++
++	err = mt7921_soc_force_host_csr_irq(dev);
++	if (!err)
++		err = __mt792xe_mcu_drv_pmctrl(dev);
++	if (err) {
++		dev_err(d, "WF: driver own after sleep failed: %d\n", err);
++		if (soc->irq_off) {
++			soc->irq_off = false;
++			enable_irq(soc->irq);
++		}
++		mt76_worker_enable(&mdev->tx_worker);
++		mt76_for_each_q_rx(mdev, i)
++			napi_enable(&mdev->napi[i]);
++		napi_enable(&mdev->tx_napi);
++		pm->suspended = false;
++		mt792x_reset(&dev->mt76);
++		return 0;
++	}
++
++	reinit = mt792x_dma_need_reinit(dev);
++	if (reinit) {
++		err = mt792x_wpdma_reinit_cond(dev);
++		if (!err) {
++			mt76_clear(dev, MT_DMASHDL_SW_CONTROL,
++				   MT_DMASHDL_DMASHDL_BYPASS);
++			mt7921_soc_dmashdl_init(dev);
++		}
++	} else {
++		mt7921_soc_irq_enable_all(dev);
++		mt76_set(dev, MT_WFDMA0_GLO_CFG,
++			 MT_WFDMA0_GLO_CFG_TX_DMA_EN |
++			 MT_WFDMA0_GLO_CFG_RX_DMA_EN);
++	}
++
++	clear_bit(MT76_STATE_PM, &dev->mphy.state);
++
++	if (soc->irq_off) {
++		soc->irq_off = false;
++		enable_irq(soc->irq);
++	}
++
++	mt76_worker_enable(&mdev->tx_worker);
++	mt76_for_each_q_rx(mdev, i)
++		napi_enable(&mdev->napi[i]);
++	napi_enable(&mdev->tx_napi);
++
++	local_bh_disable();
++	mt76_for_each_q_rx(mdev, i)
++		napi_schedule(&mdev->napi[i]);
++	napi_schedule(&mdev->tx_napi);
++	local_bh_enable();
++
++	pm->suspended = false;
++
++	if (err) {
++		dev_err(d, "WF: WFDMA reinit after sleep failed: %d\n", err);
++		mt792x_reset(&dev->mt76);
++		return 0;
++	}
++
++	dev_info(d, "WF: driver own after sleep (reinit=%d)\n", reinit);
++
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(mt7921_soc_pm_ops, mt7921_soc_suspend,
++				mt7921_soc_resume);
++
+ static const struct of_device_id mt7921_soc_of_match[] = {
+ 	{ .compatible = "mediatek,mt6897-wifi" },
+ 	{ /* sentinel */ }
+@@ -1735,6 +1907,7 @@ static struct platform_driver mt7921_soc_driver = {
+ 	.driver = {
+ 		.name = KBUILD_MODNAME,
+ 		.of_match_table = mt7921_soc_of_match,
++		.pm = pm_sleep_ptr(&mt7921_soc_pm_ops),
+ 	},
+ };
+ module_platform_driver(mt7921_soc_driver);
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+index 03cd14de4..9a5bef153 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+@@ -78,6 +78,7 @@ struct mt7921_soc {
+ 	int irq;
+ 	bool irq_requested;
+ 	bool irq_off;
++	bool fw_owned_sleep;
+ 	void __iomem *infra;
+ 	void __iomem *emi;
+ 	u32 emi_size;

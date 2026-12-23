@@ -1,0 +1,123 @@
+From: buntOS contributors
+Subject: [PATCH] soc: mediatek: mtk-connsys: add an opt-in low-power mode switch for the radio rails
+
+mtk-connsys currently keeps all five connectivity LDOs (VRFIO18, VCN13,
+VCN33_1, VCN33_2, VANT18) in REGULATOR_MODE_NORMAL while a radio is on.
+All five already allow REGULATOR_MODE_IDLE (LP) in the TB375FC device tree
+(regulator-allowed-modes = <0 2>) and in the MT6363/MT6368 regulator drivers.
+
+Add an opt-in lp_mode module parameter (default off) that switches active
+radio rails between REGULATOR_MODE_NORMAL and REGULATOR_MODE_IDLE at runtime
+and on subsequent power-on, without touching dev_pm_syscore_device().
+
+Compiled with W=1 offline; not tested on hardware yet.
+---
+diff --git a/drivers/soc/mediatek/mtk-connsys.c b/drivers/soc/mediatek/mtk-connsys.c
+index 6f536c4ae..1a377f387 100644
+--- a/drivers/soc/mediatek/mtk-connsys.c
++++ b/drivers/soc/mediatek/mtk-connsys.c
+@@ -20,7 +20,9 @@
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/io.h>
++#include <linux/kstrtox.h>
+ #include <linux/module.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+@@ -144,9 +146,71 @@ static int mtk_connsys_clock_type(struct mtk_connsys *cs)
+ 
+ /*
+  * The stock kernel gives these LDOs to the SRCLKEN hardware request and to the
+- * low power mode at the end of power on. Here they are simply on, in the normal
+- * mode, while a radio is on: that costs idle power but can't get a mode wrong.
++ * low power mode at the end of power on. By default they stay in normal mode
++ * while a radio is on; lp_mode=1 switches active rails to REGULATOR_MODE_IDLE
++ * so LP mode can be tested awake and across system sleep without risking boot.
+  */
++static bool lp_mode;
++static struct mtk_connsys *mtk_connsys_dev;
++
++static void mtk_connsys_clear_dev(void *data)
++{
++	if (READ_ONCE(mtk_connsys_dev) == data)
++		WRITE_ONCE(mtk_connsys_dev, NULL);
++}
++
++static void mtk_connsys_ldo_set_mode(struct mtk_connsys *cs, const char *name,
++				     struct regulator *reg, bool lp)
++{
++	unsigned int mode = lp ? REGULATOR_MODE_IDLE : REGULATOR_MODE_NORMAL;
++	int ret;
++
++	ret = regulator_set_mode(reg, mode);
++	if (ret)
++		dev_warn(cs->dev, "can't set %s mode of %s: %d\n",
++			 lp ? "LP" : "normal", name, ret);
++}
++
++static void mtk_connsys_apply_lp_mode(struct mtk_connsys *cs, bool lp)
++{
++	mutex_lock(&cs->lock);
++	if (cs->radios) {
++		mtk_connsys_ldo_set_mode(cs, "VRFIO18", cs->vrfio18, lp);
++		mtk_connsys_ldo_set_mode(cs, "VCN13", cs->vcn13, lp);
++		mtk_connsys_ldo_set_mode(cs, "VCN33_1", cs->vcn33_1, lp);
++		mtk_connsys_ldo_set_mode(cs, "VCN33_2", cs->vcn33_2, lp);
++		mtk_connsys_ldo_set_mode(cs, "VANT18", cs->vant18, lp);
++		dev_info(cs->dev, "radio rails set to %s mode\n",
++			 lp ? "LP" : "normal");
++	}
++	mutex_unlock(&cs->lock);
++}
++
++static int lp_mode_set(const char *val, const struct kernel_param *kp)
++{
++	struct mtk_connsys *cs;
++	bool lp;
++	int ret;
++
++	ret = kstrtobool(val, &lp);
++	if (ret)
++		return ret;
++
++	WRITE_ONCE(lp_mode, lp);
++	cs = READ_ONCE(mtk_connsys_dev);
++	if (cs)
++		mtk_connsys_apply_lp_mode(cs, lp);
++
++	return 0;
++}
++
++static const struct kernel_param_ops lp_mode_ops = {
++	.set = lp_mode_set,
++	.get = param_get_bool,
++};
++module_param_cb(lp_mode, &lp_mode_ops, &lp_mode, 0644);
++MODULE_PARM_DESC(lp_mode, "Put active connsys radio LDOs into REGULATOR_MODE_IDLE (default: off)");
++
+ static int mtk_connsys_ldo_on(struct mtk_connsys *cs, const char *name,
+ 			      struct regulator *reg, unsigned int sw_op_en)
+ {
+@@ -165,7 +229,8 @@ static int mtk_connsys_ldo_on(struct mtk_connsys *cs, const char *name,
+ 	}
+ 
+ 	/* Not every LDO has a software mode to change: this is only a wish */
+-	if (regulator_set_mode(reg, REGULATOR_MODE_NORMAL))
++	if (regulator_set_mode(reg, READ_ONCE(lp_mode) ? REGULATOR_MODE_IDLE :
++							 REGULATOR_MODE_NORMAL))
+ 		dev_dbg(cs->dev, "can't set the mode of %s\n", name);
+ 
+ 	return 0;
+@@ -632,6 +697,10 @@ static int mtk_connsys_probe(struct platform_device *pdev)
+ 	dev_pm_syscore_device(dev, true);
+ 
+ 	platform_set_drvdata(pdev, cs);
++	WRITE_ONCE(mtk_connsys_dev, cs);
++	ret = devm_add_action_or_reset(dev, mtk_connsys_clear_dev, cs);
++	if (ret)
++		return ret;
+ 
+ 	return 0;
+ }

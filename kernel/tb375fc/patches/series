@@ -406,3 +406,7 @@
 0289-memory-mtk-smi-mt6897-clear-the-request-of-the-command-queue-in-a-sleep.patch
 # 0290: a sound stream that is open at the entry of a sleep kept the audio domain and its clocks on
 0290-ASoC-mediatek-mt6897-let-the-audio-domain-go-off-in-a-system-sleep.patch
+# 0291: Wi-Fi keeps CONN2AP_SPM_WAKEUP_B asserted in 0x020180ff sleep without fw_own. Off by default (sleep_fw_own)
+0291-wifi-mt76-mt7921-add-an-opt-in-sleep-path-with-fw_own-for-the-SoC-variant.patch
+# 0292: test switch to put active connsys radio LDOs into REGULATOR_MODE_IDLE (LP). Off by default (lp_mode)
+0292-soc-mediatek-mtk-connsys-add-an-opt-in-low-power-mode-switch-for-the-radio-rails.patch
