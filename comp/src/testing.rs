@@ -37,7 +37,7 @@ use smithay::{
             utils::on_commit_buffer_handler,
         },
     },
-    delegate_compositor, delegate_dmabuf, delegate_shm, delegate_xdg_shell,
+    delegate_compositor, delegate_dmabuf, delegate_shm, delegate_viewporter, delegate_xdg_shell,
     input::{SeatHandler, SeatState},
     output::{Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -57,25 +57,33 @@ use smithay::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
         },
         shm::{ShmHandler, ShmState},
+        viewporter::ViewporterState,
     },
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum,
     backend::WaylandError,
     delegate_noop, event_created_child,
-    protocol::{wl_buffer, wl_compositor, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface},
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_region, wl_registry, wl_shm, wl_shm_pool,
+        wl_subcompositor, wl_subsurface, wl_surface,
+    },
 };
 use wayland_protocols::{
     ext::background_effect::v1::client::{
         ext_background_effect_manager_v1, ext_background_effect_surface_v1,
     },
-    wp::linux_dmabuf::zv1::client::{
-        zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_v1,
+    wp::{
+        linux_dmabuf::zv1::client::{
+            zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_v1,
+        },
+        viewporter::client::{wp_viewport, wp_viewporter},
     },
 };
 
 use crate::{
     background_effect::{self, BackgroundEffectHandler, BackgroundEffectState},
+    cursor,
     dmabuf::{self, Dmabufs},
     render::OutputRenderElements,
     shmdiff,
@@ -176,6 +184,7 @@ impl CompositorHandler for ServerState {
     fn commit(&mut self, surface: &WlSurface) {
         shmdiff::narrow_damage(surface);
         on_commit_buffer_handler::<Self>(surface);
+        cursor::commit(surface);
         if let Some(toplevel) = self
             .xdg_shell
             .toplevel_surfaces()
@@ -260,6 +269,7 @@ impl BackgroundEffectHandler for ServerState {
 delegate_compositor!(ServerState);
 delegate_xdg_shell!(ServerState);
 delegate_shm!(ServerState);
+delegate_viewporter!(ServerState);
 delegate_dmabuf!(ServerState);
 background_effect::delegate_background_effect!(ServerState);
 
@@ -284,6 +294,7 @@ impl Server {
             Some(formats) => Dmabufs::open::<ServerState>(&dh, MAIN_DEVICE, None, formats),
             None => Dmabufs::new::<ServerState>(&dh, None),
         };
+        ViewporterState::new::<ServerState>(&dh);
         let state = ServerState {
             compositor: CompositorState::new::<ServerState>(&dh),
             xdg_shell: XdgShellState::new::<ServerState>(&dh),
@@ -633,6 +644,11 @@ impl Dispatch<ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1, ()
 
 delegate_noop!(ClientEvents: ignore wl_compositor::WlCompositor);
 delegate_noop!(ClientEvents: ignore wl_surface::WlSurface);
+delegate_noop!(ClientEvents: ignore wl_callback::WlCallback);
+delegate_noop!(ClientEvents: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(ClientEvents: ignore wl_subsurface::WlSubsurface);
+delegate_noop!(ClientEvents: ignore wp_viewporter::WpViewporter);
+delegate_noop!(ClientEvents: ignore wp_viewport::WpViewport);
 delegate_noop!(ClientEvents: ignore wl_region::WlRegion);
 delegate_noop!(ClientEvents: ignore wl_shm::WlShm);
 delegate_noop!(ClientEvents: ignore wl_shm_pool::WlShmPool);

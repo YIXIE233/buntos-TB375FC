@@ -97,7 +97,7 @@ use crate::{
     background_effect::BackgroundEffectState,
     blur::{Blur, BlurTarget},
     config::{Config, parse_hex_color},
-    cursor::Cursor,
+    cursor::{self, Cursor},
     dbus::{Command, OutputInfo, PointerDevice},
     dmabuf::{self, Dmabufs},
     frame_floor::{GpuFloor, IDLE_RELEASE, INTERACTIVE_FOR},
@@ -3212,6 +3212,7 @@ impl BuntState {
 
         let UdevData {
             renderer,
+            cards,
             outputs,
             cursor,
             blur,
@@ -3233,6 +3234,8 @@ impl BuntState {
 
         // 앞(위)에 그릴 요소부터 넣는다: 커서, 레이어와 창, 배경화면
         let mut elements: Vec<Elements> = Vec::new();
+        // The surface of an app cursor and the image that is drawn in its place (cursor.rs)
+        let mut drawn_cursor: Option<(WlSurface, Id)> = None;
 
         let pointer_pos = self
             .seat
@@ -3252,18 +3255,41 @@ impl BuntState {
                             .unwrap_or_default()
                     });
                     let location = (local - hotspot.to_f64()).to_physical(scale).to_i32_round();
-                    elements.extend(
-                        render_elements_from_surface_tree(
-                            renderer,
-                            cursor_surface,
-                            location,
-                            scale,
-                            1.0,
-                            Kind::Cursor,
-                        )
-                        .into_iter()
-                        .map(OutputRenderElements::Surface),
-                    );
+                    // Only the main card has a cursor plane (connector_connected), and only an output that is not
+                    // rotated can use it. Elsewhere the GPU draws the surface
+                    let image = cards
+                        .get(&crtc.card)
+                        .filter(|_| {
+                            crtc.card == primary_card
+                                && output.current_transform() == Transform::Normal
+                        })
+                        .and_then(|card| {
+                            let plane = card.drm.cursor_size();
+                            cursor::surface_element(
+                                renderer,
+                                cursor_surface,
+                                scale.x,
+                                location,
+                                plane,
+                            )
+                        });
+                    if let Some(element) = image {
+                        drawn_cursor = Some((cursor_surface.clone(), element.id().clone()));
+                        elements.push(OutputRenderElements::Cursor(element));
+                    } else {
+                        elements.extend(
+                            render_elements_from_surface_tree(
+                                renderer,
+                                cursor_surface,
+                                location,
+                                scale,
+                                1.0,
+                                Kind::Cursor,
+                            )
+                            .into_iter()
+                            .map(OutputRenderElements::Surface),
+                        );
+                    }
                 }
                 CursorImageStatus::Named(icon) => {
                     match cursor.element(renderer, *icon, scale.x, local.to_physical(scale)) {
@@ -3472,7 +3498,11 @@ impl BuntState {
                             false
                         }
                     };
-                (queued, Some(frame.states))
+                let mut states = frame.states;
+                if let Some((surface, element)) = &drawn_cursor {
+                    cursor::note_surface(&mut states, surface, element);
+                }
+                (queued, Some(states))
             }
             Err(err) => {
                 tracing::warn!("failed to render frame: {err:?}");

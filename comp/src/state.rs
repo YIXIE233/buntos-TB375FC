@@ -108,6 +108,7 @@ use smithay::{
 use crate::{
     clipboard::ClipboardAccess,
     config::Config,
+    cursor,
     dbus::{self, Request},
     grabs::{MoveSurfaceGrab, ResizeSurfaceGrab, handle_resize_commit},
     ime::{InputMethodProcess, Preedit},
@@ -1737,6 +1738,7 @@ impl CompositorHandler for BuntState {
         // 버퍼 전체를 손상으로 알리는 앱(GTK의 cairo 렌더러)은 실제로 바뀐 곳만 다시 그린다
         shmdiff::narrow_damage(surface);
         on_commit_buffer_handler::<Self>(surface);
+        cursor::commit(surface);
         // 끌기 아이콘: 앱이 옮긴 만큼 자리를 고치고 다시 그린다 (space 밖의 표면이라 따로 본다)
         if let Some(icon) = self
             .dnd_icon
