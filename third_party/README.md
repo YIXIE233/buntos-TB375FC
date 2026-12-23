@@ -10,7 +10,7 @@
 ## smithay 0.7.0
 
 - 사본: `smithay/`는 crates.io의 smithay 0.7.0 그대로다(업스트림 커밋 a166cf4c94b5, `smithay/.cargo_vcs_info.json`). 레지스트리 표시 파일 `.cargo-ok`는 뺐고, 저장소의 무시 규칙에 걸리는 `Cargo.toml.orig`(`*.orig`)와 `Cargo.lock`(smithay의 `.gitignore`)은 커밋되지 않는다. 둘 다 빌드에 쓰이지 않는다. 라이선스는 MIT(`smithay/LICENSE.txt`)다.
-- 고침: `smithay-layer-ceil.patch`, `smithay-drm-damage-transform.patch`, `smithay-tablet-removed.patch` 셋이다. 고칠 때는 사본에 바로 고치고 패치를 다시 만든다(레지스트리의 원본과 `diff -u`). 업스트림에서 가져온 고침은 업스트림 커밋의 패치 그대로 둔다.
+- 고침: `smithay-layer-ceil.patch`, `smithay-drm-damage-transform.patch`, `smithay-tablet-removed.patch`, `smithay-fence-shared-only.patch` 넷이다. 고칠 때는 사본에 바로 고치고 패치를 다시 만든다(레지스트리의 원본과 `diff -u`). 업스트림에서 가져온 고침은 업스트림 커밋의 패치 그대로 둔다.
 - 까닭: layer-shell 표면을 놓는 `LayerMap`은 출력의 논리 크기를 반올림하고, 창을 놓는 `Space::output_geometry`는 올림한다. 물리 너비를 배율로 나눈 값이 정수가 아니면 layer 표면이 마지막 물리 픽셀 한 줄을 덮지 못한다. 업스트림 이슈 [Smithay/smithay#1650](https://github.com/Smithay/smithay/issues/1650)(2025-01-27, 고침 없음)과 같다.
   - 2026-11-30 TB375FC(2944×1840, 225%): 2944 ÷ 2.25 = 1308.4다. 배경화면과 메뉴 막대가 논리 1308(물리 2943)로 놓여, 오른쪽 끝 한 줄에 컴포지터의 그라데이션(위쪽이 파랑)이 보였다. 최대화한 창은 1309로 놓여 덮었다. 시험 VM(2944×1840, 225%, 그림 배경화면)에서 같게 재현했다.
 - 고친 뒤: `LayerMap`도 올림해 1309로 놓는다. 출력 밖으로 넘치는 1.25 물리 픽셀(1309 × 2.25 = 2945.25)은 잘려 보이지 않는다.
@@ -28,6 +28,13 @@
 - 까닭: `TabletSeatHandle::remove_tablet`은 앱에 `zwp_tablet_v2.removed`를 보내지 않는다. `remove_tool`은 핸들이 없어질 때(`Drop`) 보내려 하지만, 앱마다의 객체가 핸들의 사본을 쥐고 있어 그때가 오지 않는다. 가상 터미널을 오가면 장치가 빠졌다 다시 붙으므로, 앱에 없는 펜이 쌓인다.
 - 고친 뒤: 뺄 때 모든 앱에 `removed`를 보낸다. 앱이 펜을 받을 수 있는지 묻는 `TabletToolHandle::accepted_by`도 더했다. 받지 못하는 앱에는 컴포지터가 포인터로 보낸다(`comp/src/pen.rs`).
 - 업그레이드: 0.7.0 뒤의 업스트림은 이 모듈을 새로 썼고 `removed`를 보낸다. smithay를 올리면 이 고침을 지우고 `pen.rs`를 새 API에 맞춘다.
+
+### 컨텍스트를 나눌 때만 펜스 두기 (`smithay-fence-shared-only.patch`)
+
+- 까닭: `GlesRenderer`는 텍스처를 하나 그릴 때마다 `glFenceSync`를 부르고 앞의 펜스를 기다린다. 펜스는 다른 EGL 컨텍스트가 같은 텍스처를 쓸 때만 필요하다. 한 컨텍스트의 명령은 차례대로 실행된다. 타일 방식 GPU(panfrost)에서는 펜스마다 그리던 일을 커널에 제출하므로, 창이 많으면 프레임 시간의 많은 부분이 된다.
+  - 2026-12-23 TB375FC: 앱을 스크롤할 때 컴포지터 CPU 시간의 39%가 `update_read`였다.
+- 고친 뒤: `EGLContext::is_shared()`일 때만 펜스를 둔다. 컴포지터는 컨텍스트를 하나만 만든다. 나누는 컨텍스트에서는 전과 같다.
+- 업그레이드: smithay를 올릴 때 업스트림의 `gles/mod.rs`가 펜스를 늘 두는지 보고, 그렇다면 다시 얹는다.
 
 ## EVDI (DisplayLink 화면의 커널 모듈)
 

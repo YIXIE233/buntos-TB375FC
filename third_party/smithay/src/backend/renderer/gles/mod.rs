@@ -899,10 +899,12 @@ impl ImportMemWl for GlesRenderer {
                 self.gl.PixelStorei(ffi::UNPACK_ROW_LENGTH, 0);
                 self.gl.BindTexture(ffi::TEXTURE_2D, 0);
 
-                if self.capabilities.contains(&Capability::Fencing) {
-                    sync_lock.update_write(&self.gl);
-                } else if self.egl.is_shared() {
-                    self.gl.Finish();
+                if self.egl.is_shared() {
+                    if self.capabilities.contains(&Capability::Fencing) {
+                        sync_lock.update_write(&self.gl);
+                    } else {
+                        self.gl.Finish();
+                    }
                 }
             }
             std::mem::drop(sync_lock);
@@ -993,11 +995,13 @@ impl ImportMem for GlesRenderer {
             }
 
             let mut sync = RwLock::<TextureSync>::default();
-            if self.capabilities.contains(&Capability::Fencing) {
-                sync.get_mut().unwrap().update_write(&self.gl);
-            } else if self.egl.is_shared() {
-                unsafe {
-                    self.gl.Finish();
+            if self.egl.is_shared() {
+                if self.capabilities.contains(&Capability::Fencing) {
+                    sync.get_mut().unwrap().update_write(&self.gl);
+                } else {
+                    unsafe {
+                        self.gl.Finish();
+                    }
                 }
             };
 
@@ -1070,10 +1074,12 @@ impl ImportMem for GlesRenderer {
             self.gl.PixelStorei(ffi::UNPACK_SKIP_ROWS, 0);
             self.gl.BindTexture(ffi::TEXTURE_2D, 0);
 
-            if self.capabilities.contains(&Capability::Fencing) {
-                sync_lock.update_write(&self.gl);
-            } else if self.egl.is_shared() {
-                self.gl.Finish();
+            if self.egl.is_shared() {
+                if self.capabilities.contains(&Capability::Fencing) {
+                    sync_lock.update_write(&self.gl);
+                } else {
+                    self.gl.Finish();
+                }
             }
         }
 
@@ -2318,8 +2324,10 @@ impl GlesFrame<'_, '_> {
             self.renderer.gl.Disable(ffi::BLEND);
         }
 
-        if let GlesTargetInternal::Texture { sync_lock, .. } = &mut self.target.0 {
-            sync_lock.update_write(&self.renderer.gl);
+        if self.renderer.egl.is_shared() {
+            if let GlesTargetInternal::Texture { sync_lock, .. } = &mut self.target.0 {
+                sync_lock.update_write(&self.renderer.gl);
+            }
         }
 
         // delayed destruction until the next frame rendering.
@@ -2781,10 +2789,14 @@ impl GlesFrame<'_, '_> {
             gl.DisableVertexAttribArray(program.attrib_vert as u32);
             gl.DisableVertexAttribArray(program.attrib_vert_position as u32);
 
-            if self.renderer.capabilities.contains(&Capability::Fencing) {
-                sync_lock.update_read(gl);
-            } else if self.renderer.egl.is_shared() {
-                gl.Finish();
+            // Commands of one context run in order, so only another context has to wait. On a tiling
+            // GPU each fence ends the render pass: with many windows most of the frame time
+            if self.renderer.egl.is_shared() {
+                if self.renderer.capabilities.contains(&Capability::Fencing) {
+                    sync_lock.update_read(gl);
+                } else {
+                    gl.Finish();
+                }
             };
         }
 
