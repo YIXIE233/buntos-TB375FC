@@ -12,8 +12,8 @@ VA_LIBS ?= $(shell pkg-config --libs libva libva-drm)
 
 all: mt6897_vdec_drv_video.so va-vp9-test ps-test
 
-mt6897_vdec_drv_video.so: mt6897_va.c
-	$(CC) $(CFLAGS) $(WARN) $(VA_CFLAGS) -fPIC -fvisibility=hidden -shared -o $@ $< -lpthread
+mt6897_vdec_drv_video.so: mt6897_va.c mt6897_ps.c mt6897_ps.h
+	$(CC) $(CFLAGS) $(WARN) $(VA_CFLAGS) -fPIC -fvisibility=hidden -shared -o $@ mt6897_va.c mt6897_ps.c -lpthread
 
 va-vp9-test: va-vp9-test.c
 	$(CC) $(CFLAGS) $(WARN) $(VA_CFLAGS) -o $@ $< $(VA_LIBS)
