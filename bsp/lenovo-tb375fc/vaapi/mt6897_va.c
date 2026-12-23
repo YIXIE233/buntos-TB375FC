@@ -27,6 +27,12 @@
  * none. Any other fails with an error, as does what mt6897_ps.c refuses, and it
  * is up to the application to go on in software.
  *
+ * AV1 comes as bare tiles, and its headers are written again (mt6897_av1.c).
+ * Every picture goes out as a shown one, so the frame of a hidden one is there
+ * when the application shows it. VA-API does not tell which reference slot a
+ * picture goes to. Where that matters, the picture waits here for the next one,
+ * which shows it, or until somebody asks for its frame.
+ *
  * MT6897_VA_DEBUG=1 writes messages, MT6897_VA_NODE names the video device and
  * MT6897_VA_REORDER the reorder depth in the parameter sets (0).
  *
@@ -54,6 +60,7 @@
 #include <va/va_backend.h>
 #include <va/va_drmcommon.h>
 
+#include "mt6897_av1.h"
 #include "mt6897_ps.h"
 
 #define DECODER_NAME	"mt6897-vdec"
@@ -86,6 +93,8 @@
 
 enum { S_EMPTY, S_PENDING, S_READY, S_FAILED };
 enum { D_NO, D_SENT, D_DONE };
+/* The last AV1 picture: in its slot, not sent yet, or sent without being kept */
+enum { L_NONE, L_HELD, L_UNKEPT };
 
 static const struct {
 	VAProfile profile;
@@ -96,6 +105,7 @@ static const struct {
 	{ VAProfileH264Main, V4L2_PIX_FMT_H264 },
 	{ VAProfileH264High, V4L2_PIX_FMT_H264 },
 	{ VAProfileHEVCMain, V4L2_PIX_FMT_HEVC },
+	{ VAProfileAV1Profile0, V4L2_PIX_FMT_AV1 },
 };
 #define N_CODEC	(int)(sizeof(codecs) / sizeof(codecs[0]))
 
@@ -114,6 +124,7 @@ struct surface {
 	int fd;			/* the frame as a dma-buf, or -1 */
 	uint32_t stride, lines, size;
 	uint64_t cookie;
+	uint64_t av1_id;	/* the AV1 picture that names this surface as its reference, or 0 */
 };
 
 struct buffer {
@@ -128,9 +139,10 @@ struct image {
 	VAImage va;
 };
 
-/* A slice of H.264 or HEVC in the bytes of the picture */
+/* A slice of H.264 or HEVC, or a tile of AV1, in the bytes of the picture */
 struct slice {
 	size_t offset, len;
+	unsigned int row, col;	/* of the tile */
 	VASliceParameterBufferH264 h264;
 };
 
@@ -158,10 +170,11 @@ struct context {
 	uint64_t news;		/* when something last went to the decoder or came from it */
 	int drain;
 
-	/* H.264 and HEVC: the picture being put together, and what the decoder was told */
+	/* The picture being put together, and what the decoder was told (not VP9) */
 	union {
 		VAPictureParameterBufferH264 h264;
 		VAPictureParameterBufferHEVC hevc;
+		VADecPictureParameterBufferAV1 av1;
 	} pic;
 	union {
 		VAIQMatrixBufferH264 h264;
@@ -175,6 +188,14 @@ struct context {
 	uint8_t sps[PS_MAX], pps[PS_MAX];
 	size_t sps_len, pps_len;
 	unsigned int l0_default, l1_default;
+
+	struct av1_slot slots[AV1_SLOTS];
+	struct av1_pic av1, last;
+	int last_state;
+	uint64_t last_cookie;	/* of the frame of a held picture */
+	uint8_t *again;		/* the last picture once more, to go in front of the next one */
+	size_t again_len, again_cap;
+	unsigned int num_pics, num_held, num_again;
 };
 
 struct driver {
@@ -271,6 +292,12 @@ static uint32_t profile_fourcc(VAProfile profile)
 		if (codecs[i].profile == profile)
 			return codecs[i].fourcc;
 	return 0;
+}
+
+/* Codecs whose frames come in the order of decoding, whatever the stream says */
+static bool in_order(const struct context *c)
+{
+	return c->fourcc == V4L2_PIX_FMT_VP9 || c->fourcc == V4L2_PIX_FMT_AV1;
 }
 
 /* Handles */
@@ -435,7 +462,7 @@ static void frame_done(struct driver *d, struct context *c, int ci, int i, uint6
 			continue;
 		if (s->cookie == cookie)
 			hit = s;
-		else if (s->cookie < cookie && c->fourcc == V4L2_PIX_FMT_VP9)
+		else if (s->cookie < cookie && in_order(c))
 			s->state = S_FAILED;	/* frames come in order: this one was skipped */
 	}
 	if (!hit || bad) {
@@ -633,14 +660,14 @@ static void feed_frames(struct driver *d, struct context *c, int extra)
 }
 
 /*
- * Have an H.264 or HEVC decoder put out what it holds back. VP9 has nothing
- * like that: its frames come in the order of decoding.
+ * Have an H.264 or HEVC decoder put out what it holds back. VP9 and AV1 have
+ * nothing like that: their frames come in the order of decoding.
  */
 static void drain(struct driver *d, struct context *c)
 {
 	struct v4l2_decoder_cmd cmd = { .cmd = V4L2_DEC_CMD_STOP };
 
-	if (c->fourcc == V4L2_PIX_FMT_VP9 || c->drain != D_NO || !c->capturing || c->failed)
+	if (in_order(c) || c->drain != D_NO || !c->capturing || c->failed)
 		return;
 	feed_frames(d, c, 1);	/* one more for the empty buffer at the end */
 	if (xioctl(c->fd, VIDIOC_DECODER_CMD, &cmd) < 0) {
@@ -653,12 +680,78 @@ static void drain(struct driver *d, struct context *c)
 	c->news = now_ms();
 }
 
+static bool grow(uint8_t **p, size_t *cap, size_t want)
+{
+	uint8_t *q;
+
+	if (want <= *cap)
+		return true;
+	q = realloc(*p, want * 2);
+	if (!q)
+		return false;
+	*p = q;
+	*cap = want * 2;
+	return true;
+}
+
+/*
+ * An AV1 picture as a temporal unit in c->es, behind the last picture if that
+ * has to be decoded again. Returns its length, or 0.
+ */
+static size_t av1_unit(struct context *c, const struct av1_pic *a, unsigned int refresh, const char **why)
+{
+	size_t len = 0, n;
+
+	*why = "no memory";
+	if (!grow(&c->es, &c->es_cap, 2 * AV1_HEAD_MAX + c->again_len + a->len))
+		return 0;
+	if (refresh == 0xff && av1_starts(a)) {
+		memcpy(c->es, c->sps, c->sps_len);	/* the delimiter is in it */
+		len = c->sps_len;
+	} else {
+		memcpy(c->es, "\x12", 2);
+		len = 2;
+	}
+	if (c->again_len)
+		memcpy(c->es + len, c->again, c->again_len);
+	len += c->again_len;
+	c->again_len = 0;
+	n = av1_frame(a, c->slots, refresh, true, c->es + len, c->es_cap - len, why);
+	if (!n)
+		return 0;
+	av1_store(a, c->slots, refresh);
+	return len + n;
+}
+
+/* Send the picture that was held back, now that it is known where it goes (@refresh), or without keeping it */
+static void av1_send_held(struct driver *d, struct context *c, unsigned int refresh, int state)
+{
+	const char *why;
+	size_t len;
+
+	if (c->last_state != L_HELD)
+		return;
+	c->last_state = state;
+	if (c->failed)
+		return;
+	len = av1_unit(c, &c->last, refresh, &why);
+	if (!len) {
+		dbg("refused: %s", why);
+		c->failed = true;	/* the pictures after it may refer to it */
+		return;
+	}
+	feed_frames(d, c, 0);
+	if (submit(d, c, c->es, len, c->last_cookie) < 0)
+		c->failed = true;
+}
+
 /* Wait for the frames of the pictures already sent */
 static void context_settle(struct driver *d, struct context *c, int timeout_ms)
 {
 	uint64_t end = now_ms() + timeout_ms;
 	int r, i;
 
+	av1_send_held(d, c, 0, L_NONE);
 	while (count_pending(d, c) && c->capturing && !c->failed && now_ms() < end) {
 		bool busy = false;
 
@@ -679,6 +772,8 @@ static void context_close(struct driver *d, struct context *c)
 
 	/* Pictures already sent may be shown after the context is gone */
 	context_settle(d, c, CLOSE_WAIT_MS);
+	if (c->fourcc == V4L2_PIX_FMT_AV1)
+		dbg("%u pictures, %u held back, %u decoded twice", c->num_pics, c->num_held, c->num_again);
 
 	for (i = 0; i < N_SURFACE; i++) {
 		struct surface *s = &d->surfaces[i];
@@ -705,6 +800,9 @@ static void context_close(struct driver *d, struct context *c)
 	free(c->au);
 	free(c->slices);
 	free(c->es);
+	free(c->av1.tiles);
+	free(c->last.tiles);
+	free(c->again);
 	memset(c, 0, sizeof(*c));
 }
 
@@ -777,7 +875,8 @@ static int context_restart(struct driver *d, struct context *c)
 	dbg("the decoder starts anew");
 	context_settle(d, c, SUBMIT_WAIT_MS);
 	old = *c;
-	c->au = c->es = NULL;
+	c->au = c->es = c->again = NULL;
+	c->av1.tiles = c->last.tiles = NULL;
 	c->slices = NULL;
 	context_close(d, c);
 
@@ -826,6 +925,8 @@ static VAStatus surface_wait(struct driver *d, struct surface *s, uint64_t timeo
 		uint64_t now;
 		int r;
 
+		if (c && s->cookie == c->last_cookie)
+			av1_send_held(d, c, 0, L_UNKEPT);
 		if (!c || c->failed) {
 			s->state = S_FAILED;
 			break;
@@ -1438,6 +1539,7 @@ static VAStatus va_BeginPicture(VADriverContextP ctx, VAContextID context, VASur
 		surface_release(d, s);
 		s->ctx = c - d->contexts;
 		s->ctx_gen = c->gen;
+		s->av1_id = 0;
 		c->target = s - d->surfaces;
 		c->au_len = 0;
 		c->have_pic = c->have_iq = false;
@@ -1447,27 +1549,14 @@ static VAStatus va_BeginPicture(VADriverContextP ctx, VAContextID context, VASur
 	return st;
 }
 
-static bool grow(uint8_t **p, size_t *cap, size_t want)
-{
-	uint8_t *q;
-
-	if (want <= *cap)
-		return true;
-	q = realloc(*p, want * 2);
-	if (!q)
-		return false;
-	*p = q;
-	*cap = want * 2;
-	return true;
-}
-
-/* The parameters of the slices of H.264 or HEVC, before their bytes */
+/* The parameters of the slices of H.264 or HEVC, or of the tiles of AV1, before their bytes */
 static VAStatus take_slice_params(struct context *c, const struct buffer *b)
 {
-	bool h264 = c->fourcc == V4L2_PIX_FMT_H264;
+	bool h264 = c->fourcc == V4L2_PIX_FMT_H264, av1 = c->fourcc == V4L2_PIX_FMT_AV1;
 	unsigned int i;
 
-	if (b->size < (h264 ? sizeof(VASliceParameterBufferH264) : sizeof(VASliceParameterBufferHEVC)) ||
+	if (b->size < (h264 ? sizeof(VASliceParameterBufferH264) :
+		       av1 ? sizeof(VASliceParameterBufferAV1) : sizeof(VASliceParameterBufferHEVC)) ||
 	    b->count > (unsigned int)(MAX_SLICES - c->nslices))
 		return VA_STATUS_ERROR_INVALID_PARAMETER;
 	if (c->nslices + (int)b->count > c->slices_cap) {
@@ -1491,6 +1580,13 @@ static VAStatus take_slice_params(struct context *c, const struct buffer *b)
 		s->len = base.slice_data_size;
 		if (h264)
 			memcpy(&s->h264, data, sizeof(s->h264));
+		if (av1) {
+			VASliceParameterBufferAV1 tile;
+
+			memcpy(&tile, data, sizeof(tile));
+			s->row = tile.tile_row;
+			s->col = tile.tile_column;
+		}
 		c->nslices++;
 	}
 	return VA_STATUS_SUCCESS;
@@ -1518,20 +1614,22 @@ static VAStatus take_slice_data(struct context *c, size_t len)
 static VAStatus take_buffer(struct context *c, const struct buffer *b)
 {
 	bool vp9 = c->fourcc == V4L2_PIX_FMT_VP9, h264 = c->fourcc == V4L2_PIX_FMT_H264;
-	size_t len = (size_t)b->size * b->count;
+	bool av1 = c->fourcc == V4L2_PIX_FMT_AV1;
+	size_t len = (size_t)b->size * b->count, want;
 	VAStatus st;
 
 	switch (b->type) {
 	case VAPictureParameterBufferType:
 		if (vp9)
 			return VA_STATUS_SUCCESS;
-		if (len < (h264 ? sizeof(c->pic.h264) : sizeof(c->pic.hevc)))
+		want = h264 ? sizeof(c->pic.h264) : av1 ? sizeof(c->pic.av1) : sizeof(c->pic.hevc);
+		if (len < want)
 			return VA_STATUS_ERROR_INVALID_PARAMETER;
-		memcpy(&c->pic, b->data, h264 ? sizeof(c->pic.h264) : sizeof(c->pic.hevc));
+		memcpy(&c->pic, b->data, want);
 		c->have_pic = true;
 		return VA_STATUS_SUCCESS;
 	case VAIQMatrixBufferType:
-		if (vp9)
+		if (vp9 || av1)
 			return VA_STATUS_SUCCESS;
 		if (len < (h264 ? sizeof(c->iq.h264) : sizeof(c->iq.hevc)))
 			return VA_STATUS_ERROR_INVALID_PARAMETER;
@@ -1584,6 +1682,8 @@ struct picture {
 	bool other;		/* it begins another sequence */
 	bool shown;		/* a frame comes out for it */
 	uint8_t again;		/* VP9: the frame that shows a hidden one, or 0 */
+	bool hold;		/* AV1: do not send it yet */
+	struct surface *s;	/* AV1: where the frame goes, if not into the target */
 	VAStatus st;		/* if it cannot be used */
 };
 
@@ -1764,6 +1864,150 @@ refuse:
 	return false;
 }
 
+/* The tiles of a picture in their order, each but the last behind its size */
+static bool av1_tiles(struct context *c, const char **why)
+{
+	unsigned int cols = c->pic.av1.tile_cols, n = cols * c->pic.av1.tile_rows, k;
+	struct av1_pic *a = &c->av1;
+	size_t total = 0;
+	int i;
+
+	*why = "a picture with a part missing";
+	if (!c->have_pic || !n || c->nslices != (int)n || c->slices_filled != c->nslices)
+		return false;
+	for (i = 0; i < c->nslices; i++) {
+		if (!c->slices[i].len)
+			return false;
+		total += c->slices[i].len + AV1_TILE_SIZE;
+		if (total > c->out_len) {
+			*why = "tiles that do not fit in a stream buffer";
+			return false;
+		}
+	}
+	if (!grow(&a->tiles, &a->cap, total)) {
+		*why = "no memory";
+		return false;
+	}
+	a->len = 0;
+	for (k = 0; k < n; k++) {
+		const struct slice *s = &c->slices[k];
+
+		if (s->row != k / cols || s->col != k % cols) {
+			*why = "tiles that are not in their order";
+			return false;
+		}
+		for (i = 0; i < AV1_TILE_SIZE && k + 1 < n; i++)
+			a->tiles[a->len++] = (s->len - 1) >> (8 * i);
+		memcpy(a->tiles + a->len, c->au + s->offset, s->len);
+		a->len += s->len;
+	}
+	return true;
+}
+
+/*
+ * An AV1 picture. First comes what its reference map says about the picture
+ * before it, then a slot for the picture itself (see mt6897_av1.c).
+ */
+static bool av1_picture(struct driver *d, struct context *c, struct picture *p)
+{
+	struct surface *ref, *out;
+	struct av1_pic *a = &c->av1, swap;
+	uint8_t seq[AV1_HEAD_MAX];
+	unsigned int refresh;
+	size_t seq_len, len;
+	const char *why;
+	uint64_t id;
+	int i;
+
+	if (!av1_tiles(c, &why))
+		goto refuse;
+	a->va = c->pic.av1;
+	why = "a picture without a surface";
+	ref = get_surface(d, a->va.current_frame);
+	out = a->va.film_grain_info.film_grain_info_fields.bits.apply_grain ?
+	      get_surface(d, a->va.current_display_picture) : ref;
+	if (!ref || !out)
+		goto refuse;
+	p->s = out;
+	if (out != ref)
+		surface_release(d, out);
+	ref->av1_id = out->av1_id = 0;
+	for (i = 0; i < AV1_SLOTS; i++) {
+		struct surface *s = get_surface(d, a->va.ref_frame_map[i]);
+
+		/* A shown key frame ends all references, and its map says nothing */
+		a->map[i] = s && !(a->va.pic_info_fields.bits.show_frame && !a->va.pic_info_fields.bits.frame_type) ?
+			    s->av1_id : 0;
+	}
+	p->start = av1_starts(a);
+	p->shown = true;
+	if (!c->capturing && !p->start)
+		return true;		/* it is going to be dropped */
+	seq_len = av1_sequence(&a->va, seq, sizeof(seq), &why);
+	if (!seq_len)
+		goto refuse;
+	why = "a picture larger than its context";
+	if (a->va.frame_width_minus1 >= (c->width + 63) / 64 * 64 ||
+	    a->va.frame_height_minus1 >= (c->height + 63) / 64 * 64)
+		goto refuse;
+	p->other = c->sps_len && (seq_len != c->sps_len || memcmp(seq, c->sps, seq_len));
+	why = "another sequence or size in the middle of one";
+	if (p->other && !p->start)
+		goto refuse;
+
+	/* The picture before this one */
+	refresh = av1_kept(&c->last, a, c->slots);
+	if (c->last_state == L_HELD) {
+		av1_send_held(d, c, refresh, L_NONE);
+	} else if (c->last_state == L_UNKEPT && refresh) {
+		if (!grow(&c->again, &c->again_cap, AV1_HEAD_MAX + 16 + c->last.len)) {
+			p->st = VA_STATUS_ERROR_ALLOCATION_FAILED;
+			return false;
+		}
+		c->again_len = av1_frame(&c->last, c->slots, refresh, false, c->again, c->again_cap, &why);
+		if (!c->again_len)
+			goto refuse;
+		av1_store(&c->last, c->slots, refresh);
+		c->num_again++;
+	}
+	c->last_state = L_NONE;
+	c->num_pics++;
+	if (c->failed)
+		return false;
+
+	a->id = id = ++c->seq;
+	if (p->start) {
+		memcpy(c->sps, seq, seq_len);
+		c->sps_len = seq_len;
+		c->again_len = 0;
+	}
+	refresh = av1_room(a, c->slots);
+	if (refresh) {
+		len = av1_unit(c, a, refresh, &why);
+		if (!len)
+			goto refuse;
+		p->data = c->es;
+		p->len = len;
+	} else {
+		/* Look at the headers now: later there is nobody to tell */
+		len = AV1_HEAD_MAX + 16 + a->len;
+		if (!grow(&c->es, &c->es_cap, len) ||
+		    !av1_frame(a, c->slots, 0, true, c->es, c->es_cap, &why))
+			goto refuse;
+		swap = c->last;
+		c->last = c->av1;
+		c->av1 = swap;
+		p->hold = true;
+		c->num_held++;
+	}
+	ref->av1_id = id;
+	return true;
+refuse:
+	dbg("refused: %s", why);
+	p->st = VA_STATUS_ERROR_UNSUPPORTED_PROFILE;
+	return false;
+}
+
 static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 {
 	struct driver *d = drv(ctx);
@@ -1773,7 +2017,7 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 	struct surface *s;
 	uint64_t cookie, end;
 	int ci, k;
-	bool vp9;
+	bool vp9, ok;
 
 	pthread_mutex_lock(&d->lock);
 	c = get_context(d, context);
@@ -1790,7 +2034,13 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 			s->state = S_FAILED;
 		goto out;
 	}
-	if (!(vp9 ? vp9_picture(c, &p) : nal_picture(c, &p))) {
+	if (c->fourcc == V4L2_PIX_FMT_AV1)
+		ok = av1_picture(d, c, &p);
+	else
+		ok = vp9 ? vp9_picture(c, &p) : nal_picture(c, &p);
+	if (p.s)
+		s = p.s;
+	if (!ok) {
 		if (!vp9)
 			s->state = S_FAILED;
 		st = p.st;
@@ -1817,6 +2067,13 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 	s->ctx_gen = c->gen;
 
 	cookie = ++c->seq;
+	if (p.hold) {
+		s->state = S_PENDING;
+		s->cookie = c->last_cookie = cookie;
+		c->last_state = L_HELD;
+		st = VA_STATUS_SUCCESS;
+		goto out;
+	}
 	if (p.shown) {
 		s->state = S_PENDING;
 		s->cookie = cookie;

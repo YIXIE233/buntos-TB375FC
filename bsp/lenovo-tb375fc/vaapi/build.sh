@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 buntOS contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# 비디오 디코더(mt6897-vdec)를 VA-API로 내는 libva 드라이버를 꾸러미로 만든다(mt6897_va.c, mt6897_ps.c, MIT).
+# 비디오 디코더(mt6897-vdec)를 VA-API로 내는 libva 드라이버를 꾸러미로 만든다(mt6897_va.c, mt6897_ps.c, mt6897_av1.c, MIT).
 # libva는 드라이버를 DRM 드라이버의 이름으로 찾는다. 이 기기의 GPU 드라이버는 panthor라서, 같은 파일을
 # panthor_drv_video.so라는 이름으로도 둔다. 그러면 환경 변수 없이 잡힌다. 디코더 드라이버가 올라와 있지 않으면
 # 초기화에서 물러나므로, 그때 응용 프로그램은 소프트웨어로 푼다.
@@ -13,7 +13,7 @@
 # 출력: ~/buntos-build/tb375fc/vaapi-deb/buntos-tb375fc-vaapi_<판>_arm64.deb (mkosi.conf의 PackageDirectories)
 set -euo pipefail
 
-package_version=0.2+buntos1
+package_version=0.3+buntos1
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
@@ -72,7 +72,7 @@ apt-get -q -y --no-install-recommends install ca-certificates build-essential dp
 	docker rm "$name" >/dev/null
 fi
 
-cp "$here/mt6897_va.c" "$here/mt6897_ps.c" "$here/mt6897_ps.h" "$here/Makefile" "$repo/LICENSES/MIT.txt" "$work/"
+cp "$here/mt6897_va.c" "$here/mt6897_ps.c" "$here/mt6897_ps.h" "$here/mt6897_av1.c" "$here/mt6897_av1.h" "$here/Makefile" "$repo/LICENSES/MIT.txt" "$work/"
 
 # shellcheck disable=SC2016 # 컨테이너 안의 bash가 펼친다
 docker run --rm --volume "$work:/work" --volume "$out:/out" --workdir /work \
@@ -103,9 +103,9 @@ Installed-Size: $size
 Depends: libva2, $depends
 Description: VA-API driver for the MT6897 video decoder
  A libva driver on top of the stateful V4L2 decoder mt6897-vdec (VP9
- profile 0, H.264 up to High and HEVC Main, 8-bit and progressive). Also
- installed under the name of the GPU driver, panthor, so that libva finds it
- without configuration.
+ profile 0, H.264 up to High, HEVC Main and AV1 Main, 8-bit and progressive).
+ Also installed under the name of the GPU driver, panthor, so that libva finds
+ it without configuration.
 CONTROL
 rm -f /out/buntos-tb375fc-vaapi_*.deb
 dpkg-deb --root-owner-group --build "$pkg" "/out/buntos-tb375fc-vaapi_${PACKAGE_VERSION}_arm64.deb" >/dev/null

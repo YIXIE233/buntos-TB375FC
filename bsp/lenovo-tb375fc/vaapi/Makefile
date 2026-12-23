@@ -10,10 +10,12 @@ WARN = -Wall -Wextra -Werror
 VA_CFLAGS ?= $(shell pkg-config --cflags libva)
 VA_LIBS ?= $(shell pkg-config --libs libva libva-drm)
 
-all: mt6897_vdec_drv_video.so va-vp9-test ps-test
+all: mt6897_vdec_drv_video.so va-vp9-test ps-test av1-test
 
-mt6897_vdec_drv_video.so: mt6897_va.c mt6897_ps.c mt6897_ps.h
-	$(CC) $(CFLAGS) $(WARN) $(VA_CFLAGS) -fPIC -fvisibility=hidden -shared -o $@ mt6897_va.c mt6897_ps.c -lpthread
+SRC = mt6897_va.c mt6897_ps.c mt6897_av1.c
+
+mt6897_vdec_drv_video.so: $(SRC) mt6897_ps.h mt6897_av1.h
+	$(CC) $(CFLAGS) $(WARN) $(VA_CFLAGS) -fPIC -fvisibility=hidden -shared -o $@ $(SRC) -lpthread
 
 va-vp9-test: va-vp9-test.c
 	$(CC) $(CFLAGS) $(WARN) $(VA_CFLAGS) -o $@ $< $(VA_LIBS)
@@ -22,10 +24,15 @@ va-vp9-test: va-vp9-test.c
 ps-test: ps-test.c mt6897_ps.c mt6897_ps.h
 	$(CC) $(CFLAGS) $(WARN) $(VA_CFLAGS) -o $@ $<
 
-test: ps-test
+# The headers of AV1 and the reference slots; needs no decoder
+av1-test: av1-test.c mt6897_av1.c mt6897_av1.h
+	$(CC) $(CFLAGS) $(WARN) $(VA_CFLAGS) -o $@ $<
+
+test: ps-test av1-test
 	./ps-test
+	./av1-test
 
 clean:
-	rm -f mt6897_vdec_drv_video.so va-vp9-test ps-test
+	rm -f mt6897_vdec_drv_video.so va-vp9-test ps-test av1-test
 
 .PHONY: all test clean

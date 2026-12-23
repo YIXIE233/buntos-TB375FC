@@ -21,7 +21,7 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `firmware/` | 기기에서 받은 원천(파티션 백업, vendor 파일)에서 펌웨어와 보정값을 고른다(`manifest.tsv`). 뽑은 파일은 저장소에 넣지 않는다 |
 | `mesa/build.sh` | Mesa 26.3을 이미지와 같은 Debian 스냅숏의 컨테이너에서 빌드해 꾸러미로 만든다 |
 | `upower/` | 직충전 중에도 남은 시간이 나오도록 고친 UPower 데몬을 같은 방식으로 꾸러미로 만든다(패치와 `build.sh`) |
-| `vaapi/` | 비디오 디코더(`mt6897-vdec`)를 VA-API로 내는 libva 드라이버(`mt6897_va.c`, VP9 Profile 0. H.264와 HEVC Main은 코드만 있고 기기에서 아직 돌리지 않았다)와 시험 프로그램(`va-vp9-test.c`, 디코더 없이 도는 `ps-test.c`). `build.sh`가 꾸러미 `buntos-tb375fc-vaapi`로 만든다 |
+| `vaapi/` | 비디오 디코더(`mt6897-vdec`)를 VA-API로 내는 libva 드라이버(`mt6897_va.c`, VP9 Profile 0. H.264, HEVC Main, AV1은 코드만 있고 기기에서 아직 돌리지 않았다)와 시험 프로그램(`va-vp9-test.c`, 디코더 없이 도는 `ps-test.c`와 `av1-test.c`). `build.sh`가 꾸러미 `buntos-tb375fc-vaapi`로 만든다 |
 | `libcamera/` | 앞 카메라를 아는 libcamera를 꾸러미 `buntos-libcamera`로 만든다(패치 둘과 `build.sh`). Debian의 libcamera 소스에 simple 파이프라인 항목(`mt6897-camsv`, 소프트 ISP)과 SC820CS 센서 도우미를 얹어 `/opt/libcamera`에 넣고, ld.so.conf로 Debian의 것보다 먼저 찾게 한다. 소프트 ISP의 출력 버퍼는 `modules-load.d`가 부팅 때 올리는 `system_heap`에서 받고, udev 규칙이 그 heap을 video 그룹에 연다 |
 | `mkosi.conf` | mkosi 보드 프로필(`tools/image/build.sh lenovo-tb375fc`). Debian 커널 대신 `kernel/tb375fc/build.sh image`가 만든 커널 .deb를 넣고, 루트 파티션 파일과 UKI에서 꺼낸 커널·initrd를 따로 낸다 |
 
@@ -59,7 +59,7 @@ GPU의 클럭은 평소 542 MHz까지만 쓴다(`mkosi.extra/usr/lib/modprobe.d/
 
 GPU에는 Mesa 26.3이 있어야 한다(G615는 26.3부터 돈다. 이미지의 Debian 스냅숏은 26.1이다). `mesa/build.sh`가 꾸러미 `buntos-mesa`로 만들어 `/opt/mesa`에 넣고 `/etc/ld.so.conf.d/00-opt-mesa.conf`로 Debian의 Mesa보다 먼저 찾게 한다. GPU 펌웨어(`arm/mali/arch11.8/mali_csffw.bin`)는 Debian의 `firmware-misc-nonfree`에 있다.
 
-비디오 디코더: 칩의 디코더는 순정 비디오 펌웨어가 돌리고, 커널 드라이버(패치 0222)가 V4L2 디코더로 낸다. `vaapi/build.sh`가 그것을 VA-API로 내는 드라이버를 꾸러미 `buntos-tb375fc-vaapi`로 만들어 libva의 드라이버 폴더에 넣는다. libva가 GPU 드라이버 이름(`panthor`)으로 찾으므로 그 이름으로도 둔다. Firefox(arm64)는 내장 VA-API가 없어 시스템 `libavcodec63`의 VA-API로 이 드라이버를 쓴다. 지금은 VP9뿐이고, YouTube가 VP9를 주려면 Firefox에서 AV1을 꺼야 한다(`media.av1.enabled`, 기본값은 건드리지 않는다). 전압 요청 블록을 켜 두는 동안 VCORE가 0.05 V 높다. 끄려면 `systemctl disable buntos-video.service` 뒤 재부팅한다([비디오 디코딩 조사](../../docs/tb375fc/video-decode.md) 7.4절).
+비디오 디코더: 칩의 디코더는 순정 비디오 펌웨어가 돌리고, 커널 드라이버(패치 0222)가 V4L2 디코더로 낸다. `vaapi/build.sh`가 그것을 VA-API로 내는 드라이버를 꾸러미 `buntos-tb375fc-vaapi`로 만들어 libva의 드라이버 폴더에 넣는다. libva가 GPU 드라이버 이름(`panthor`)으로 찾으므로 그 이름으로도 둔다. Firefox(arm64)는 내장 VA-API가 없어 시스템 `libavcodec63`의 VA-API로 이 드라이버를 쓴다. 기기에서 확인한 것은 VP9뿐이고, YouTube가 VP9를 주려면 Firefox에서 AV1을 꺼야 한다(`media.av1.enabled`, 기본값은 건드리지 않는다). 전압 요청 블록을 켜 두는 동안 VCORE가 0.05 V 높다. 끄려면 `systemctl disable buntos-video.service` 뒤 재부팅한다([비디오 디코딩 조사](../../docs/tb375fc/video-decode.md) 7.4절).
 
 UPower 1.91.5는 PPS 충전기를 쓰는 동안 USB 포트의 `online` 값 2를 받지 못해 충전 속도를 0으로 둔다. 그래서 직충전 중에는 남은 시간이 나오지 않는다. `upower/build.sh`가 고친 데몬을 꾸러미 `buntos-upower`로 만들어 `/opt/upower`에 넣고, systemd drop-in이 그 데몬을 띄운다. Debian의 `upower`는 그대로 둔다. 꾸러미를 지우면 Debian의 데몬으로 돌아가고, UPower에 이 고침이 들어오면 폴더와 `mkosi.conf`의 항목을 지운다.
 
