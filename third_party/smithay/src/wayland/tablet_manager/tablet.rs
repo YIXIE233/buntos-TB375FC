@@ -83,6 +83,24 @@ impl TabletHandle {
         self.inner.lock().unwrap().instances.push(wl_tablet.downgrade());
     }
 
+    /// Tell every client that the tablet is gone. The resources keep a clone of this handle, so
+    /// dropping the handle of the seat alone never tells them
+    pub(super) fn removed(&self) {
+        for instance in std::mem::take(&mut self.inner.lock().unwrap().instances) {
+            if let Ok(tablet) = instance.upgrade() {
+                tablet.removed();
+            }
+        }
+    }
+
+    pub(super) fn has_client_of(&self, surface: &WlSurface) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .instances
+            .iter()
+            .any(|i| i.id().same_client_as(&surface.id()) && i.upgrade().is_ok())
+    }
+
     pub(super) fn with_focused_tablet<F>(&self, focus: &WlSurface, cb: F)
     where
         F: Fn(&ZwpTabletV2),

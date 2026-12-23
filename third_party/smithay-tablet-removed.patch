@@ -1,0 +1,113 @@
+--- a/src/wayland/tablet_manager/tablet.rs
++++ b/src/wayland/tablet_manager/tablet.rs
+@@ -83,6 +83,24 @@ impl TabletHandle {
+         self.inner.lock().unwrap().instances.push(wl_tablet.downgrade());
+     }
+ 
++    /// Tell every client that the tablet is gone. The resources keep a clone of this handle, so
++    /// dropping the handle of the seat alone never tells them
++    pub(super) fn removed(&self) {
++        for instance in std::mem::take(&mut self.inner.lock().unwrap().instances) {
++            if let Ok(tablet) = instance.upgrade() {
++                tablet.removed();
++            }
++        }
++    }
++
++    pub(super) fn has_client_of(&self, surface: &WlSurface) -> bool {
++        let inner = self.inner.lock().unwrap();
++        inner
++            .instances
++            .iter()
++            .any(|i| i.id().same_client_as(&surface.id()) && i.upgrade().is_ok())
++    }
++
+     pub(super) fn with_focused_tablet<F>(&self, focus: &WlSurface, cb: F)
+     where
+         F: Fn(&ZwpTabletV2),
+--- a/src/wayland/tablet_manager/tablet_seat.rs
++++ b/src/wayland/tablet_manager/tablet_seat.rs
+@@ -134,12 +134,16 @@ impl TabletSeatHandle {
+     /// Called when tablet is no longer available
+     /// For example on [input::Event::DeviceRemoved](crate::backend::input::InputEvent::DeviceRemoved) event.
+     pub fn remove_tablet(&self, tablet_desc: &TabletDescriptor) {
+-        self.inner.lock().unwrap().tablets.remove(tablet_desc);
++        if let Some(tablet) = self.inner.lock().unwrap().tablets.remove(tablet_desc) {
++            tablet.removed();
++        }
+     }
+ 
+     /// Remove all tablet devices
+     pub fn clear_tablets(&self) {
+-        self.inner.lock().unwrap().tablets.clear();
++        for (_, tablet) in self.inner.lock().unwrap().tablets.drain() {
++            tablet.removed();
++        }
+     }
+ 
+     /// Add a new tool to a seat.
+@@ -198,12 +202,16 @@ impl TabletSeatHandle {
+     ///
+     /// One possible policy would be to remove a tool when all tablets the tool was used on are removed.
+     pub fn remove_tool(&self, tool_desc: &TabletToolDescriptor) {
+-        self.inner.lock().unwrap().tools.remove(tool_desc);
++        if let Some(tool) = self.inner.lock().unwrap().tools.remove(tool_desc) {
++            tool.removed();
++        }
+     }
+ 
+     /// Remove all tablet tool devices
+     pub fn clear_tools(&self) {
+-        self.inner.lock().unwrap().tools.clear();
++        for (_, tool) in self.inner.lock().unwrap().tools.drain() {
++            tool.removed();
++        }
+     }
+ }
+ 
+--- a/src/wayland/tablet_manager/tablet_tool.rs
++++ b/src/wayland/tablet_manager/tablet_tool.rs
+@@ -228,7 +228,16 @@ impl TabletTool {
+ 
+ impl Drop for TabletTool {
+     fn drop(&mut self) {
+-        for instance in self.instances.iter().filter_map(|tool| tool.upgrade().ok()) {
++        self.removed();
++    }
++}
++
++impl TabletTool {
++    fn removed(&mut self) {
++        for instance in std::mem::take(&mut self.instances)
++            .iter()
++            .filter_map(|tool| tool.upgrade().ok())
++        {
+             // This event is sent when the tool is removed from the system and will send no further events.
+             instance.removed();
+         }
+@@ -314,6 +323,25 @@ impl TabletToolHandle {
+         self.inner.lock().unwrap().instances.push(wl_tool.downgrade());
+     }
+ 
++    /// Tell every client that the tool is gone. The resources keep a clone of this handle, so
++    /// dropping the handle of the seat alone never tells them
++    pub(super) fn removed(&self) {
++        self.inner.lock().unwrap().removed();
++    }
++
++    /// Whether the client of `surface` has objects for this tool and for `tablet`, so that it can
++    /// receive the events of the tool
++    pub fn accepted_by(&self, surface: &WlSurface, tablet: &TabletHandle) -> bool {
++        let has_tool = self
++            .inner
++            .lock()
++            .unwrap()
++            .instances
++            .iter()
++            .any(|i| i.id().same_client_as(&surface.id()) && i.upgrade().is_ok());
++        has_tool && tablet.has_client_of(surface)
++    }
++
+     /// Notify that this tool is focused on a certain surface.
+     ///
+     /// You provide the location of the tool, in the form of:

@@ -228,7 +228,16 @@ impl TabletTool {
 
 impl Drop for TabletTool {
     fn drop(&mut self) {
-        for instance in self.instances.iter().filter_map(|tool| tool.upgrade().ok()) {
+        self.removed();
+    }
+}
+
+impl TabletTool {
+    fn removed(&mut self) {
+        for instance in std::mem::take(&mut self.instances)
+            .iter()
+            .filter_map(|tool| tool.upgrade().ok())
+        {
             // This event is sent when the tool is removed from the system and will send no further events.
             instance.removed();
         }
@@ -312,6 +321,25 @@ impl TabletToolHandle {
 
         wl_tool.done();
         self.inner.lock().unwrap().instances.push(wl_tool.downgrade());
+    }
+
+    /// Tell every client that the tool is gone. The resources keep a clone of this handle, so
+    /// dropping the handle of the seat alone never tells them
+    pub(super) fn removed(&self) {
+        self.inner.lock().unwrap().removed();
+    }
+
+    /// Whether the client of `surface` has objects for this tool and for `tablet`, so that it can
+    /// receive the events of the tool
+    pub fn accepted_by(&self, surface: &WlSurface, tablet: &TabletHandle) -> bool {
+        let has_tool = self
+            .inner
+            .lock()
+            .unwrap()
+            .instances
+            .iter()
+            .any(|i| i.id().same_client_as(&surface.id()) && i.upgrade().is_ok());
+        has_tool && tablet.has_client_of(surface)
     }
 
     /// Notify that this tool is focused on a certain surface.

@@ -190,7 +190,7 @@ SPDX-License-Identifier = "MIT"
 
 # 그 사본에 얹은 고침도 MIT다. 업스트림에 그대로 낼 수 있게 한다
 [[annotations]]
-path = ["third_party/smithay-layer-ceil.patch"]
+path = ["third_party/smithay-layer-ceil.patch", "third_party/smithay-tablet-removed.patch"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 buntOS contributors"
 SPDX-License-Identifier = "MIT"
