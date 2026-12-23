@@ -1,0 +1,30 @@
+From: buntOS contributors
+Subject: [PATCH] kbuild, btf: let each module carry its base types
+
+The BTF of a module in the tree refers to the types of vmlinux by number.
+The numbers fit only the vmlinux of the module build. Our start-up image is
+another one: test-kernel/builtin-dtb.py adds code to setup.c after the
+modules are built, and that adds types. The kernel then refused every module
+with BTF, on a Lenovo TB375FC:
+
+  BPF: [153405] ENUM (anon)
+  BPF: Invalid name
+  failed to validate module [zstd_compress] BTF: -22
+
+Modules from outside the tree have an answer to this: .BTF.base, a small copy
+of the vmlinux types that the module uses. The kernel finds them by name when
+it loads the module. Make it for the modules in the tree too. For vmlinux
+itself the flag has no effect, as it has no base.
+---
+--- a/scripts/Makefile.btf
++++ b/scripts/Makefile.btf
+@@ -29,7 +29,8 @@ export PAHOLE_FLAGS := $(pahole-flags-y)
+ 
+ resolve-btfids-flags-y :=
+ resolve-btfids-flags-$(CONFIG_WERROR) += --fatal_warnings
+-resolve-btfids-flags-$(if $(KBUILD_EXTMOD),y) += --distill_base
++# For modules in the tree too: they must also fit a vmlinux that is linked again with more code
++resolve-btfids-flags-y += --distill_base
+ resolve-btfids-flags-$(if $(KBUILD_VERBOSE),y) += --verbose
+ 
+ export RESOLVE_BTFIDS_FLAGS := $(resolve-btfids-flags-y)

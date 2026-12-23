@@ -390,3 +390,5 @@
 0281-usb-typec-tcpm-add-a-hard-reset-for-a-partner-that-kept-the-other-data-role.patch
 # 0282: keep the UFS supply on over a restart. Without it the tablet stays at a black screen
 0282-scsi-ufs-host-mediatek-keep-VCC-on-over-a-restart.patch
+# 0283: the start-up image adds code to vmlinux after the modules are built. Without its own base types each module is refused
+0283-kbuild-btf-let-each-module-carry-its-base-types.patch
