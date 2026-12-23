@@ -8,6 +8,7 @@ use std::{ffi::OsStr, path::Path};
 use gio::{glib, prelude::*};
 
 use crate::{
+    changes::Changes,
     devices::{self, Kind},
     mixer::{self, Channel, Target, Volume},
     theme,
@@ -204,5 +205,59 @@ impl Meter {
 impl Drop for Meter {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Follows changes of the output volume and the default device with a long-lived `pw-dump --monitor`
+pub struct Monitor {
+    process: gio::Subprocess,
+    input: gio::InputStream,
+    changes: Changes,
+}
+
+/// The size of a pipe
+const MONITOR_CHUNK: usize = 65536;
+
+impl Monitor {
+    /// Call this on the main thread: the process ends together with the thread that started it
+    pub fn start() -> Option<Monitor> {
+        // pw-dump notices a closed pipe only at its next output. setpriv (util-linux) makes the kernel end it when
+        // the shell crashes, so that a restarted shell does not leave one behind each time
+        let argv = ["setpriv", "--pdeathsig", "KILL", "pw-dump", "--monitor"];
+        let argv: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
+        let process = gio::Subprocess::newv(
+            &argv,
+            gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+        )
+        .ok()?;
+        let input = process.stdout_pipe()?;
+        Some(Monitor {
+            process,
+            input,
+            changes: Changes::default(),
+        })
+    }
+
+    /// Waits for the next change. None when pw-dump ended, for example because PipeWire stopped
+    pub async fn next(&mut self) -> Option<()> {
+        loop {
+            let bytes = self
+                .input
+                .read_bytes_future(MONITOR_CHUNK, glib::Priority::DEFAULT)
+                .await
+                .ok()?;
+            if bytes.is_empty() {
+                return None;
+            }
+            if self.changes.feed(&bytes) {
+                return Some(());
+            }
+        }
+    }
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.process.force_exit();
     }
 }

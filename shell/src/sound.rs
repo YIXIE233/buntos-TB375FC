@@ -5,11 +5,12 @@
 //! 출력 장치가 없으면(소리 장치가 없는 VM) 항목을 숨긴다. 누르면 음량 막대와 출력 장치가 나온다.
 //! wpctl 출력 읽기와 채널 음량은 시스템 설정의 사운드 페이지와 함께 쓰는 bunt-sound 크레이트에 있다. 시스템
 //! 설정에서 균형을 둔 장치는 음량을 바꿔도 균형이 그대로다(wpctl set-volume은 모든 채널을 같게 둔다).
+//! Changes from elsewhere (apps, headset buttons, a new device) come from one long-lived pw-dump --monitor.
 
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bunt_i18n::Translations;
@@ -24,8 +25,11 @@ use crate::{
     menubar::open_settings,
 };
 
-/// 다른 곳(앱, 키)에서 바꾼 음량을 따라가는 간격
-const POLL_INTERVAL: Duration = Duration::from_secs(3);
+/// One action makes several PipeWire events. Collect them for this long before reading the volume
+const SETTLE: Duration = Duration::from_millis(150);
+/// The wait before the monitor is started again. It doubles up to the maximum while the monitor keeps ending
+const RESTART_MIN: Duration = Duration::from_secs(1);
+const RESTART_MAX: Duration = Duration::from_secs(30);
 /// 막대를 끄는 동안 wpctl을 너무 자주 부르지 않게 모으는 시간
 const SET_DELAY: Duration = Duration::from_millis(60);
 /// 음량이 바뀔 때 막대가 따라가는 시간 (--duration-fast)
@@ -38,6 +42,14 @@ const KEY_STEPS: f64 = 16.0;
 fn stepped(volume: f64, up: bool) -> f64 {
     let step = (volume * KEY_STEPS).round() + if up { 1.0 } else { -1.0 };
     (step / KEY_STEPS).clamp(0.0, 1.0)
+}
+
+/// The wait before the next start of a monitor that ran for `ran`, after a wait of `previous`
+fn restart_delay(previous: Option<Duration>, ran: Duration) -> Duration {
+    match previous {
+        Some(previous) if ran < RESTART_MAX => (previous * 2).min(RESTART_MAX),
+        _ => RESTART_MIN,
+    }
 }
 
 /// 음량 아이콘
@@ -62,6 +74,12 @@ struct Inner {
     pending: Cell<Option<f64>>,
     /// 음량을 바꾸는 명령이 도는 중이다. 앞뒤가 바뀌지 않게 한 번에 하나만 돌린다
     applying: Cell<bool>,
+    /// The volume is being read
+    reading: Cell<bool>,
+    /// Something changed during the read, so read once more
+    read_again: Cell<bool>,
+    /// A read is planned at the end of SETTLE
+    settling: Cell<bool>,
     listeners: Listeners<Sound>,
 }
 
@@ -72,40 +90,99 @@ impl Sound {
             mixer: RefCell::default(),
             pending: Cell::new(None),
             applying: Cell::new(false),
+            reading: Cell::new(false),
+            read_again: Cell::new(false),
+            settling: Cell::new(false),
             listeners: RefCell::default(),
         }));
         sound.refresh();
-        let weak = Rc::downgrade(&sound.0);
-        glib::timeout_add_local(POLL_INTERVAL, move || match weak.upgrade() {
-            Some(inner) => {
-                Sound(inner).refresh();
-                glib::ControlFlow::Continue
-            }
-            None => glib::ControlFlow::Break,
-        });
+        sound.watch();
         sound
     }
 
-    pub fn refresh(&self) {
+    /// Reads the volume again after each change in PipeWire, as long as the shell runs
+    fn watch(&self) {
         let weak = Rc::downgrade(&self.0);
         glib::spawn_future_local(async move {
-            // wpctl get-volume은 첫 채널의 음량을 준다. 균형을 둔 장치에서도 가장 큰 채널을 보이려고 채널 음량을 읽는다
-            let mixer = run::volume(DEFAULT_SINK).await;
-            let volume = mixer.as_ref().map(|mixer| (mixer.level(), mixer.muted));
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            // 바꾸는 중이면 그 값이 먼저다. 읽은 값은 이미 지난 값일 수 있다
-            if inner.pending.get().is_some() || inner.applying.get() {
-                return;
+            let mut delay = None;
+            loop {
+                let started = Instant::now();
+                if let Some(mut monitor) = run::Monitor::start() {
+                    while monitor.next().await.is_some() {
+                        let Some(inner) = weak.upgrade() else {
+                            return;
+                        };
+                        Sound(inner).refresh_soon();
+                    }
+                }
+                // PipeWire stopped, or there is no monitor. Without one, this is still a slow poll
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                Sound(inner).refresh();
+                let wait = restart_delay(delay, started.elapsed());
+                delay = Some(wait);
+                glib::timeout_future(wait).await;
             }
-            inner.mixer.replace(mixer);
-            if inner.volume.get() == volume {
-                return;
-            }
-            inner.volume.set(volume);
-            Sound(inner).notify();
         });
+    }
+
+    fn refresh_soon(&self) {
+        if self.0.settling.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(&self.0);
+        glib::timeout_add_local_once(SETTLE, move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.settling.set(false);
+                Sound(inner).refresh();
+            }
+        });
+    }
+
+    pub fn refresh(&self) {
+        // apply_later reads again when the change is done
+        if self.changing() {
+            return;
+        }
+        // One read at a time. No later poll would correct an old value that comes in last
+        if self.0.reading.replace(true) {
+            self.0.read_again.set(true);
+            return;
+        }
+        let weak = Rc::downgrade(&self.0);
+        glib::spawn_future_local(async move {
+            loop {
+                // wpctl get-volume은 첫 채널의 음량을 준다. 균형을 둔 장치에서도 가장 큰 채널을 보이려고 채널 음량을 읽는다
+                let mixer = run::volume(DEFAULT_SINK).await;
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let sound = Sound(inner);
+                sound.show(mixer);
+                if !sound.0.read_again.take() {
+                    sound.0.reading.set(false);
+                    return;
+                }
+            }
+        });
+    }
+
+    /// 읽은 음량을 알린다
+    fn show(&self, mixer: Option<mixer::Volume>) {
+        // 바꾸는 중이면 그 값이 먼저다. 읽은 값은 이미 지난 값일 수 있다
+        if self.changing() {
+            return;
+        }
+        let volume = mixer.as_ref().map(|mixer| (mixer.level(), mixer.muted));
+        self.0.mixer.replace(mixer);
+        if self.0.volume.replace(volume) != volume {
+            self.notify();
+        }
+    }
+
+    fn changing(&self) -> bool {
+        self.0.pending.get().is_some() || self.0.applying.get()
     }
 
     fn notify(&self) {
@@ -373,6 +450,20 @@ mod tests {
         assert_eq!(stepped(0.4, false), 0.3125);
         assert_eq!(stepped(1.0, true), 1.0);
         assert_eq!(stepped(0.0, false), 0.0);
+    }
+
+    #[test]
+    fn the_monitor_restarts_less_often_while_it_keeps_ending() {
+        let (short, long) = (Duration::from_millis(20), Duration::from_secs(60));
+        let mut delay = None;
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            delay = Some(restart_delay(delay, short));
+            waits.push(delay.unwrap().as_secs());
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+        // It worked for a while, so this is a new problem (a restart of PipeWire)
+        assert_eq!(restart_delay(delay, long), RESTART_MIN);
     }
 
     #[test]

@@ -174,7 +174,7 @@ toolbar)
 	shell_window bunt-screenshot
 	;;
 volume-prepare)
-	# 소리 장치가 없는 VM에 출력 장치를 둔다. 셸은 음량을 3초마다 읽는다
+	# 소리 장치가 없는 VM에 출력 장치를 둔다. 셸은 PipeWire의 변화를 따라 음량을 읽는다
 	audio pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=e2e-sink media.class=Audio/Sink object.linger=true audio.position=[FL FR] }' >/dev/null
 	sleep 1
 	audio wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.5
