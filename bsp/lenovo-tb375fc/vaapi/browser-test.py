@@ -9,6 +9,7 @@ browser-test.py [options] <file or folder or URL>... -- <browser> [browser optio
   --shot DIR     stop in the middle of the video and save what the page shows, one PNG for each video: to compare
                  hardware with software (--disable-accelerated-video-decode)
   --size WxH     size of the video on the page (960x540)
+  --sound        the video is not muted, so the browser shows up as a media player (MPRIS)
   --need-panel   stop the browser at once when the built-in screen is off (needed on the tablet)
 
 The browser gets a new profile in a temporary folder. One line for each video: decoder, whether it is hardware, frames
@@ -84,12 +85,12 @@ class CDP:
 
 
 PAGE = """<!doctype html><title>video test</title><style>body{margin:0;background:#444}video{display:block}</style>
-<video id=v muted autoplay loop width=%s height=%s src="/f/%s"></video>"""
+<video id=v %s autoplay loop width=%s height=%s src="/f/%s"></video>"""
 
 
 class Files(http.server.BaseHTTPRequestHandler):
     """The page and the videos, with byte ranges, which seeking needs"""
-    files, size, protocol_version = {}, ("960", "540"), "HTTP/1.1"
+    files, size, sound, protocol_version = {}, ("960", "540"), "muted", "HTTP/1.1"
 
     def log_message(s, *a):
         pass
@@ -97,7 +98,7 @@ class Files(http.server.BaseHTTPRequestHandler):
     def do_GET(s):
         kind, _, name = s.path[1:].partition("/")
         if kind == "p" and name in s.files:
-            b = (PAGE % (*s.size, name)).encode()
+            b = (PAGE % (s.sound, *s.size, name)).encode()
             s.send_response(200)
             s.send_header("Content-Type", "text/html")
             s.send_header("Content-Length", str(len(b)))
@@ -157,7 +158,7 @@ def panel_on():
 
 
 def main():
-    opt = {"seconds": 6.0, "seek": False, "shot": None, "size": "960x540", "need-panel": False}
+    opt = {"seconds": 6.0, "seek": False, "shot": None, "size": "960x540", "sound": False, "need-panel": False}
     args = sys.argv[1:]
     if "--" not in args:
         sys.exit(__doc__)
@@ -177,8 +178,10 @@ def main():
     Files.files = {os.path.basename(f): f for f in names if "://" not in f}
     Files.size = opt["size"].split("x")
     http.server.ThreadingHTTPServer.handle_error = lambda *a: None     # a browser drops connections when it seeks
+    Files.sound = "" if opt["sound"] else "muted"
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Files)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit("stopped"))     # and take the browser along
     prof = tempfile.mkdtemp(prefix="browser-test-")
     log = open(os.environ.get("BROWSER_LOG", os.devnull), "w")
     b = subprocess.Popen(browser + [f"--user-data-dir={prof}", "--remote-debugging-port=0", "--no-first-run",
