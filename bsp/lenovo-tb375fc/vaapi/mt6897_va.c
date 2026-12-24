@@ -88,8 +88,13 @@
 #define N_CAP_FIRST	4	/* more are made when pictures wait for one */
 #define MAX_SLICES	8192	/* in a picture */
 
-/* The decoder's frames are laid out in units of this many pixels, across and down */
-#define FRAME_ALIGN	64
+/*
+ * How the decoder lays out its frames, measured: widths go up to a multiple of
+ * this (H.264: 16, but the GPU takes only 64), heights to one of these.
+ */
+#define FRAME_STRIDE	64
+#define FRAME_LINES	64
+#define FRAME_LINES_H264	32
 
 #define ID_CONFIG	0x01000000u
 #define ID_CONTEXT	0x02000000u
@@ -399,9 +404,9 @@ static struct context *surface_context(struct driver *d, struct surface *s)
 
 /* Surfaces that own their memory */
 
-static uint32_t frame_align(uint32_t v)
+static uint32_t up(uint32_t v, uint32_t to)
 {
-	return (v + FRAME_ALIGN - 1) / FRAME_ALIGN * FRAME_ALIGN;
+	return (v + to - 1) / to * to;
 }
 
 /* Memory for @s, laid out as the decoder is expected to write its frames */
@@ -411,12 +416,17 @@ static int surface_own(VADriverContextP ctx, struct driver *d, struct surface *s
 	struct drm_panthor_bo_create bo = { .flags = DRM_PANTHOR_BO_WB_MMAP };
 	struct drm_prime_handle prime = { .flags = DRM_CLOEXEC | DRM_RDWR, .fd = -1 };
 	struct drm_gem_close gem = { 0 };
-	int r;
+	uint32_t lines = FRAME_LINES;
+	int r, i;
 
 	if (!drm || drm->fd < 0)
 		return -1;
-	s->stride = frame_align(s->width);
-	s->lines = frame_align(s->height);
+	/* Nothing names the codec of a surface, but an application makes the configuration first */
+	for (i = 0; i < N_CONFIG; i++)
+		if (d->configs[i].used && profile_fourcc(d->configs[i].profile) == V4L2_PIX_FMT_H264)
+			lines = FRAME_LINES_H264;
+	s->stride = up(s->width, FRAME_STRIDE);
+	s->lines = up(s->height, lines);
 	s->size = s->stride * s->lines * 3 / 2;
 	bo.size = s->size;
 	if (xioctl(drm->fd, DRM_IOCTL_PANTHOR_BO_CREATE, &bo) < 0) {

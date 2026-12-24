@@ -6,7 +6,8 @@
 browser-test.py [options] <file or folder or URL>... -- <browser> [browser options...]
   --seconds N    how long each video plays (6)
   --seek         jump around in the video while it plays
-  --shot DIR     save what the page shows at the end, one PNG for each video
+  --shot DIR     stop in the middle of the video and save what the page shows, one PNG for each video: to compare
+                 hardware with software (--disable-accelerated-video-decode)
   --size WxH     size of the video on the page (960x540)
   --need-panel   stop the browser at once when the built-in screen is off (needed on the tablet)
 
@@ -175,6 +176,7 @@ def main():
         sys.exit("the built-in screen is off: no test, a decoder that starts now can reset the tablet")
     Files.files = {os.path.basename(f): f for f in names if "://" not in f}
     Files.size = opt["size"].split("x")
+    http.server.ThreadingHTTPServer.handle_error = lambda *a: None     # a browser drops connections when it seeks
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Files)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     prof = tempfile.mkdtemp(prefix="browser-test-")
@@ -235,6 +237,10 @@ def main():
                 return {t:v.currentTime,n:q.totalVideoFrames,d:q.droppedVideoFrames,w:v.videoWidth,h:v.videoHeight,
                     e:v.error&&v.error.message,p:v.paused}})()""")
             if opt["shot"]:
+                c.js('''new Promise(d=>{const v=document.querySelector('video');if(!v||!v.duration)return d();v.pause();
+                    v.onseeked=()=>requestAnimationFrame(()=>requestAnimationFrame(d));setTimeout(d,5000);
+                    v.currentTime=(Math.floor(v.duration*15)+.5)/30})''')
+                time.sleep(0.3)
                 with open(f"{opt['shot']}/{name}.png", "wb") as o:
                     o.write(base64.b64decode(c.call("Page.captureScreenshot", format="png")["data"]))
             prop, err = {}, []
@@ -266,4 +272,5 @@ def main():
     sys.exit(1 if bad else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

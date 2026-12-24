@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 buntOS contributors
 /*
- * Makes any VA-API program do what Chromium does: export each surface as soon as
- * it is made, and expect the frame there when vaEndPicture() comes back. Loaded
+ * Makes any VA-API program do what Chromium does: export each surface before the
+ * first picture, as soon as there is a context, and expect the frame there when vaEndPicture() comes back. Loaded
  * with LD_PRELOAD. Works with the real decoder and with mock-vdec.c.
  * After each picture the surface must still be the memory exported at the start,
  * and nothing may be written to it any more. AV1 tiles come behind their bytes.
@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -26,7 +27,8 @@
 #define REAL(name) ({ static __typeof__(name) *p_; if (!p_) p_ = dlsym(RTLD_NEXT, #name); p_; })
 #define MAXS 256
 
-static struct { VASurfaceID id; VADRMPRIMESurfaceDescriptor d; } made[MAXS];
+static struct { VASurfaceID id; bool out; VADRMPRIMESurfaceDescriptor d; } made[MAXS];
+static int contexts;
 static VASurfaceID target;
 static unsigned char type_of[65536];	/* of a buffer, by the end of its number */
 static int av1;
@@ -39,6 +41,67 @@ __attribute__((destructor)) static void at_end(void)
 			pictures, late, moved, errors);
 }
 
+/* A surface that is gone, as a new one from its memory */
+static VAStatus again(VADisplay dpy, VASurfaceID *id, const VADRMPRIMESurfaceDescriptor *d)
+{
+	uintptr_t fd = d->objects[0].fd;
+	VASurfaceAttribExternalBuffers e = {
+		.pixel_format = VA_FOURCC_NV12, .width = d->width, .height = d->height,
+		.data_size = d->objects[0].size, .num_planes = 2, .num_buffers = 1, .buffers = &fd,
+		.pitches = { d->layers[0].pitch[0], d->layers[1].pitch[0] },
+		.offsets = { d->layers[0].offset[0], d->layers[1].offset[0] },
+	};
+	VASurfaceAttrib a[2] = {
+		{ .type = VASurfaceAttribMemoryType, .flags = VA_SURFACE_ATTRIB_SETTABLE,
+		  .value = { VAGenericValueTypeInteger, { .i = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME } } },
+		{ .type = VASurfaceAttribExternalBufferDescriptor, .flags = VA_SURFACE_ATTRIB_SETTABLE,
+		  .value = { VAGenericValueTypePointer, { .p = &e } } },
+	};
+	VASurfaceID old = *id;
+	VAStatus st;
+
+	REAL(vaDestroySurfaces)(dpy, id, 1);
+	st = REAL(vaCreateSurfaces)(dpy, VA_RT_FORMAT_YUV420, d->width, d->height, id, 1, a, 2);
+	if (st == VA_STATUS_SUCCESS && *id != old)
+		abort();	/* the program knows it by the old number */
+	return st;
+}
+
+static VAStatus export(VADisplay dpy, int k)
+{
+	VADRMPRIMESurfaceDescriptor *d = &made[k].d;
+	VAStatus st;
+
+	vaSyncSurface(dpy, made[k].id);
+	st = vaExportSurfaceHandle(dpy, made[k].id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+				   VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS, d);
+	if (st == VA_STATUS_SUCCESS && getenv("EXPORT_AGAIN"))
+		st = again(dpy, &made[k].id, d);
+	made[k].out = st == VA_STATUS_SUCCESS;
+	if (!made[k].out)
+		fprintf(stderr, "export-first: %s\n", vaErrorStr(st));
+	return st;
+}
+
+VAStatus vaCreateContext(VADisplay dpy, VAConfigID config, int w, int h, int flag, VASurfaceID *ids, int num,
+			 VAContextID *ctx)
+{
+	VAStatus st = REAL(vaCreateContext)(dpy, config, w, h, flag, ids, num, ctx);
+	int k;
+
+	contexts++;
+	for (k = 0; st == VA_STATUS_SUCCESS && k < MAXS; k++)
+		if (made[k].id && !made[k].out)
+			st = export(dpy, k);
+	return st;
+}
+
+VAStatus vaDestroyContext(VADisplay dpy, VAContextID ctx)
+{
+	contexts--;
+	return REAL(vaDestroyContext)(dpy, ctx);
+}
+
 VAStatus vaCreateSurfaces(VADisplay dpy, unsigned int format, unsigned int w, unsigned int h, VASurfaceID *ids,
 			  unsigned int num, VASurfaceAttrib *attribs, unsigned int n)
 {
@@ -46,43 +109,15 @@ VAStatus vaCreateSurfaces(VADisplay dpy, unsigned int format, unsigned int w, un
 	unsigned int i, k;
 
 	for (i = 0; st == VA_STATUS_SUCCESS && i < num; i++) {
-		VADRMPRIMESurfaceDescriptor d;
-
-		vaSyncSurface(dpy, ids[i]);
-		st = vaExportSurfaceHandle(dpy, ids[i], VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-					   VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS, &d);
-		if (st != VA_STATUS_SUCCESS) {
-			fprintf(stderr, "export-first: %s\n", vaErrorStr(st));
-			break;
-		}
 		for (k = 0; k < MAXS && made[k].id; k++)
 			;
 		if (k == MAXS)
 			abort();
-		if (getenv("EXPORT_AGAIN")) {
-			uintptr_t fd = d.objects[0].fd;
-			VASurfaceAttribExternalBuffers e = {
-				.pixel_format = VA_FOURCC_NV12, .width = w, .height = h, .data_size = d.objects[0].size,
-				.num_planes = 2, .num_buffers = 1, .buffers = &fd,
-				.pitches = { d.layers[0].pitch[0], d.layers[1].pitch[0] },
-				.offsets = { d.layers[0].offset[0], d.layers[1].offset[0] },
-			};
-			VASurfaceAttrib a[2] = {
-				{ .type = VASurfaceAttribMemoryType, .flags = VA_SURFACE_ATTRIB_SETTABLE,
-				  .value = { VAGenericValueTypeInteger, { .i = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME } } },
-				{ .type = VASurfaceAttribExternalBufferDescriptor, .flags = VA_SURFACE_ATTRIB_SETTABLE,
-				  .value = { VAGenericValueTypePointer, { .p = &e } } },
-			};
-
-			REAL(vaDestroySurfaces)(dpy, &ids[i], 1);
-			st = REAL(vaCreateSurfaces)(dpy, format, w, h, &ids[i], 1, a, 2);
-			if (st != VA_STATUS_SUCCESS) {
-				fprintf(stderr, "export-first: import: %s\n", vaErrorStr(st));
-				break;
-			}
-		}
 		made[k].id = ids[i];
-		made[k].d = d;
+		made[k].out = false;
+		if (contexts)
+			st = export(dpy, k);
+		ids[i] = made[k].id;
 	}
 	return st;
 }
@@ -94,7 +129,8 @@ VAStatus vaDestroySurfaces(VADisplay dpy, VASurfaceID *ids, int num)
 	for (i = 0; i < num; i++)
 		for (k = 0; k < MAXS; k++)
 			if (made[k].id == ids[i]) {
-				close(made[k].d.objects[0].fd);
+				if (made[k].out)
+					close(made[k].d.objects[0].fd);
 				made[k].id = 0;
 			}
 	return REAL(vaDestroySurfaces)(dpy, ids, num);
@@ -151,7 +187,7 @@ static uint64_t sum(VASurfaceID id)
 	size_t i, n;
 	int k, fd;
 
-	for (k = 0; k < MAXS && made[k].id != id; k++)
+	for (k = 0; k < MAXS && (made[k].id != id || !made[k].out); k++)
 		;
 	if (k == MAXS)
 		return 0;
@@ -175,7 +211,7 @@ static int same(VADisplay dpy, VASurfaceID id)
 	struct stat a, b;
 	int k, r;
 
-	for (k = 0; k < MAXS && made[k].id != id; k++)
+	for (k = 0; k < MAXS && (made[k].id != id || !made[k].out); k++)
 		;
 	if (k == MAXS || vaExportSurfaceHandle(dpy, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
 					       VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS,

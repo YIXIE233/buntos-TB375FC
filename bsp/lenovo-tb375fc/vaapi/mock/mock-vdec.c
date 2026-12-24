@@ -10,7 +10,7 @@
  * open file at a time, frames taken in the order of the buffers queued for them,
  * and no word about a picture that cannot be decoded.
  *
- * MOCK_ALIGN=<w>,<h> sets the layout of the frames (64,64), MOCK_LOG=1 counts at the end.
+ * MOCK_ALIGN=<w>,<h> sets the layout of the frames (as measured: 16,32 for H.264, else 64,64), MOCK_LOG=1 counts at the end.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -212,6 +212,10 @@ static uint32_t up(uint32_t v, int which)
 	const char *e = getenv("MOCK_ALIGN");
 	unsigned int a[2] = { 64, 64 };
 
+	if (s.fourcc == V4L2_PIX_FMT_H264) {
+		a[0] = 16;
+		a[1] = 32;
+	}
 	if (e)
 		sscanf(e, "%u,%u", &a[0], &a[1]);
 	return (v + a[which] - 1) / a[which] * a[which];
