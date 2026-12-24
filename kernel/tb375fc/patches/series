@@ -456,3 +456,5 @@
 0355-wifi-mt76-mt7921-mask-and-report-the-wake-up-sources-of-the-SoC-variant.patch
 # 0356: does the Wi-Fi part of a sleep without a system sleep (/sys/kernel/debug/mt7921soc/sleep_test)
 0356-wifi-mt76-mt7921-test-the-sleep-of-the-SoC-firmware-in-an-awake-system.patch
+# 0360: spmlog, clkoff, apuboot and usbback as modules of the kernel. Nothing loads them by itself. The deep-sleep service does
+0360-soc-mediatek-add-the-helpers-for-the-deepest-sleep-of-the-TB375FC.patch
