@@ -435,3 +435,5 @@
 # 0326, 0327: focus motor of the rear camera (GT9772). Only used with TB375FC_REAR_LENS
 0326-dt-bindings-media-i2c-add-Giantec-GT9772.patch
 0327-media-i2c-add-a-driver-for-the-Giantec-GT9772-lens-motor.patch
+# 0330: a hang at a normal restart is permanent, because Linux stops the watchdog first. Off by default (mtk_wdt.restart_timeout)
+0330-watchdog-mtk_wdt-keep-the-watchdog-on-through-a-restart.patch
