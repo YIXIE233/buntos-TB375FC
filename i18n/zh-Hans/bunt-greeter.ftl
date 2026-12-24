@@ -88,3 +88,8 @@ lock-face-password-failures = 面部识别失败次数过多，需要输入密�
 # 符号按钮和右上角相机指示的无障碍名称
 lock-face-retry = 再次尝试面部识别
 lock-face-camera = 相机正在使用
+# 锁定屏幕上的音乐按钮 (greeter/src/lock/media.rs)
+lock-media-play = 播放
+lock-media-pause = 暂停
+lock-media-next = 下一首
+lock-media-previous = 上一首

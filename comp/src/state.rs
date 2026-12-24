@@ -194,6 +194,8 @@ pub struct BuntState {
     pub lid: crate::lid::Lid,
     /// 쓰지 않을 때 화면 끄기 (idle.rs)
     pub idle: crate::idle::Idle,
+    /// Media players that keep the device awake (media.rs)
+    pub media: crate::media::Media,
     /// 수정 키만 누르는 중 (⌃⇧ 같은 조합 단축키)
     pub modifier_chord: Option<ModifierChord>,
     /// 키 처리가 끝난 뒤 할 수정 키 조합 단축키
@@ -422,6 +424,7 @@ impl BuntState {
             keyboard_kinds: crate::keyboard_kind::KeyboardKinds::default(),
             lid: crate::lid::Lid::default(),
             idle: crate::idle::Idle::with_stay_awake(prefs.stay_awake.unwrap_or(false)),
+            media: crate::media::Media::start(),
             modifier_chord: None,
             chord_hit: None,
             keyboard_shortcuts_inhibit_state,

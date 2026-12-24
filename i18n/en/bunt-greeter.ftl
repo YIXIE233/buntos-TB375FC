@@ -94,3 +94,8 @@ lock-face-password-failures = Your password is required after too many face reco
 # Accessible names of the symbol button and the camera indicator at the top right
 lock-face-retry = Try Face Recognition Again
 lock-face-camera = Camera in use
+# Buttons for the music on the lock screen (greeter/src/lock/media.rs)
+lock-media-play = Play
+lock-media-pause = Pause
+lock-media-next = Next
+lock-media-previous = Previous

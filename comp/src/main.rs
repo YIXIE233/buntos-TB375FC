@@ -52,6 +52,7 @@ mod udev;
 mod windows;
 // 세션: 화면 잠금, 로그아웃, 강제 종료, logind
 mod logind;
+mod media;
 mod session;
 mod session_lock;
 // ⇧⌘5의 고칠 수 있는 선택 영역과 화면 기록, 창 최소화 효과

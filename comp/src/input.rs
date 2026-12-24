@@ -31,6 +31,7 @@ use crate::{
     caps_lock::{self, Step},
     dbus::Command,
     keyboard_kind::EVDEV_OFFSET,
+    media::MediaKey,
     pen::{BTN_TOUCH, Step as PenStep},
     prefs::KeyRepeat,
     screenshot::AreaSelection,
@@ -448,6 +449,11 @@ impl BuntState {
         if let Some(key) = VolumeKey::of(sym) {
             return Some(Hit::Run(Builtin::Volume(key)));
         }
+        if let Some(key) = MediaKey::of(sym)
+            && self.media.has_player()
+        {
+            return Some(Hit::Run(Builtin::Media(key)));
+        }
         // 배열과 Shift에 상관없이 그 키의 첫 단계 라틴 기호로 맞춘다 (⇧⌘3은 #이 아니라 3)
         let key = shortcuts::normalize(handle.raw_latin_sym_or_raw_current_sym().unwrap_or(sym));
         if key.is_modifier_key() {
@@ -579,6 +585,7 @@ impl BuntState {
                 .send(Command::ShortcutActivated("session.log-out")),
             Builtin::LogOut { confirm: false } => self.log_out(),
             Builtin::Volume(key) => self.dbus.send(Command::ShortcutActivated(key.id())),
+            Builtin::Media(key) => self.media.control(key),
             Builtin::ForceQuit => self
                 .dbus
                 .send(Command::ShortcutActivated("windows.force-quit")),

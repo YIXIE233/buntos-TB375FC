@@ -217,6 +217,8 @@ pub enum Builtin {
     ForceQuit,
     /// 음량 키 (표에 없는 고정 키). 셸이 음량을 바꾸고 표시를 띄운다
     Volume(VolumeKey),
+    /// Media keys of a keyboard or a headset, while there is a media player (media.rs)
+    Media(crate::media::MediaKey),
     /// AI 제어를 멈추거나 다시 한다 (agent_guard.rs). 에이전트의 키는 단축키를 거치지 않으므로 사람만 누른다
     ToggleAgentPause,
 }

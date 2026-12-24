@@ -2291,6 +2291,11 @@ impl BuntState {
                         if self.idle.stay_awake {
                             tracing::info!("power key: screen off, staying awake");
                             self.idle_blank();
+                        } else if self.media.keeps_awake(Instant::now()) {
+                            // The device sleeps when the music has ended (idle check)
+                            tracing::info!("power key: screen off, a media player plays");
+                            self.idle.sleep_by_key = true;
+                            self.idle_blank();
                         } else {
                             tracing::info!("power key: sleep");
                             self.idle.sleep_by_key = true;
@@ -2304,6 +2309,14 @@ impl BuntState {
                     return true;
                 }
             }
+        }
+        // Volume and media keys of a dark tablet or a headset change the music, not the screen
+        if let InputEvent::Keyboard { event } = event
+            && self.idle.blanked
+            && self.media.holds()
+            && crate::media::works_in_the_dark(event.key_code().raw().saturating_sub(8))
+        {
+            return false;
         }
         // 활동이면 Some(누름인가). 누름만 버린다: 놓음은 눌린 채 남지 않게 보낸다
         let press = match event {
@@ -2596,15 +2609,32 @@ impl BuntState {
             && self
                 .lid
                 .sleep_due(self.idle.last_input, self.idle.resumed_at, now)
+            && !self.media.keeps_awake(now)
         {
             tracing::info!("lid: closed, asking logind to sleep");
             self.ask_for_sleep();
+        }
+        // Somebody looked at the lock screen during music, or paused it there, and went away. Dark again, or asleep
+        if self.idle.peek {
+            if !self.session_lock.is_locked() || self.idle.stay_awake {
+                self.idle.peek = false;
+            } else if !self.idle.blanked
+                && !self.lid.closed
+                && now.saturating_duration_since(self.idle.last_input) >= crate::media::PEEK
+            {
+                tracing::info!("idle: the lock screen is not used any more");
+                self.idle.peek = false;
+                self.idle.sleep_by_key = true;
+                self.idle_blank();
+            }
         }
         if self.idle.blanked && !self.idle.sleep_requested {
             let env = std::env::var(crate::idle::SLEEP_ENV).ok();
             let limit = crate::idle::sleep_timeout(self.prefs.idle_sleep_secs, env.as_deref());
             if self.idle.sleep_by_key {
-                self.ask_for_sleep();
+                if !self.media.keeps_awake(now) {
+                    self.ask_for_sleep();
+                }
             } else if crate::idle::should_sleep(
                 self.idle.last_input,
                 now,
@@ -2612,7 +2642,8 @@ impl BuntState {
                 crate::idle::on_battery(),
                 inhibited,
                 false,
-            ) {
+            ) && !self.media.keeps_awake(now)
+            {
                 tracing::info!("idle: on battery and unused, asking logind to sleep");
                 self.ask_for_sleep();
             }
@@ -2663,6 +2694,8 @@ impl BuntState {
         self.idle.sleep_requested = false;
         self.idle.sleep_refused_at = None;
         self.idle.sleep_by_key = false;
+        self.idle.peek = self.media.holds();
+        self.media.reset();
         if let Some(token) = self.idle.lock_timer.take() {
             self.loop_handle.remove(token);
         }

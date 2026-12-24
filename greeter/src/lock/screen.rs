@@ -28,6 +28,7 @@ use crate::{
     clock::clock,
     face::{self, Face},
     fingerprint::{self, Fingerprint},
+    media::Media,
     pam::{self, Outcome, Secret},
     session_lock::SessionLock,
 };
@@ -101,6 +102,8 @@ pub struct LockScreen {
     /// 얼굴 인식 (얼굴 확인 서비스에 묻는다)
     face: Rc<Face>,
     fingerprint: RefCell<Option<Rc<Fingerprint>>>,
+    /// What plays, with its buttons (media.rs)
+    media: Rc<Media>,
 }
 
 /// 화면 하나의 창
@@ -137,6 +140,7 @@ impl LockScreen {
         };
         let preview = lock.is_none();
         let tr_for_face = tr.clone();
+        let media = Media::new(&tr);
         let screen = Rc::new(Self {
             app: app.clone(),
             tr,
@@ -153,6 +157,7 @@ impl LockScreen {
             announced: Cell::new(false),
             face: Face::new(tr_for_face),
             fingerprint: RefCell::default(),
+            media,
         });
         let weak = Rc::downgrade(&screen);
         screen.face.on_match(move || {
@@ -329,6 +334,19 @@ impl LockScreen {
             .css_classes(["greeter-login"])
             .build();
         view.append(&clock(tr));
+        // Under the clock, as on a phone. After a screen went away, the card moves to the new one
+        let media = self.media.widget();
+        if let Some(parent) = media.parent().and_downcast::<gtk::Box>() {
+            parent.remove(media);
+        }
+        view.append(media);
+        // There is no room for it above the screen keyboard
+        let media = Rc::downgrade(&self.media);
+        window.connect_css_classes_notify(move |window| {
+            if let Some(media) = media.upgrade() {
+                media.set_covered(window.has_css_class("keyboard-shown"));
+            }
+        });
         view.append(&gtk::Box::builder().vexpand(true).build());
 
         let (name, icon) = self.details.borrow().clone();

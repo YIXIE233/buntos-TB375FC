@@ -255,12 +255,17 @@ fn lock_size(size: Size<i32, Logical>) -> Size<u32, Logical> {
 }
 
 /// 잠긴 동안에도 컴포지터가 하는 일: 입력 소스 전환, 가상 터미널 전환, 세션 끝내기(Ctrl+Alt+Backspace).
+/// Volume and media keys work too, as on a phone.
 /// 세션 끝내기는 잠금을 푸는 것이 아니라 저장하지 않은 앱과 함께 세션을 끝내고 로그인 화면으로 가는 것이다.
 /// 잠금 화면이 멈추거나 거듭 죽을 때 사람이 빠져나갈 길로 남긴다
 pub fn runs_while_locked(builtin: Builtin) -> bool {
     matches!(
         builtin,
-        Builtin::SwitchInputSource | Builtin::SwitchVt(_) | Builtin::Quit | Builtin::Volume(_)
+        Builtin::SwitchInputSource
+            | Builtin::SwitchVt(_)
+            | Builtin::Quit
+            | Builtin::Volume(_)
+            | Builtin::Media(_)
     )
 }
 

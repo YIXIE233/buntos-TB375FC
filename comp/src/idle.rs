@@ -298,6 +298,8 @@ pub struct Idle {
     pub sleep_refused_at: Option<Instant>,
     /// The power key asked for sleep, so the time without input and the charger do not matter
     pub sleep_by_key: bool,
+    /// The screen came on during music (media.rs). While it stays locked and nobody touches it, it goes off again
+    pub peek: bool,
     /// 전원 키를 logind에 돌려줄 타이머
     pub power_key_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     /// logind의 전원 키 처리를 막는 잠금. 닫으면 풀린다
@@ -351,6 +353,7 @@ impl Default for Idle {
             sleep_requested: false,
             sleep_refused_at: None,
             sleep_by_key: false,
+            peek: false,
             power_key_timer: None,
             power_key: None,
             stay_awake: false,

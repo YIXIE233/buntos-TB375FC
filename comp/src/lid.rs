@@ -13,7 +13,8 @@
 //! Changed on 2026-12-24 (user's decision, on the TB375FC): a closed lid without an external screen also puts the
 //! device to sleep ([`Lid::sleep_due`]), and opening it wakes the device. The kernel wakes only for the opening, and
 //! the keys of the cover stay off as a wake-up source, so a closed cover in a bag does not wake it. With an external
-//! screen nothing changes: clamshell, or locked. "Stay awake" and a program that blocks sleep keep the device awake.
+//! screen nothing changes: clamshell, or locked. "Stay awake", a program that blocks sleep, and a media player that plays
+//! ([`crate::media`]) keep the device awake.
 //!
 //! 덮개 상태는 libinput의 스위치 이벤트로 받는다. 기기의 BSP가 덮개 스위치를 믿을 만하다고 알리면(libinput
 //! quirks의 `AttrLidSwitchReliability`) libinput이 시작할 때의 닫힌 상태도 알린다. 내장 입력 장치는 BSP가

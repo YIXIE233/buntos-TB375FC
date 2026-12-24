@@ -23,6 +23,7 @@ mod clock;
 mod face;
 #[path = "../fingerprint.rs"]
 mod fingerprint;
+mod media;
 mod pam;
 mod screen;
 mod session_lock;
@@ -226,6 +227,10 @@ mod tests {
                 "lock-face-no-match",
                 "fingerprint-no-match",
                 "fingerprint-blocked",
+                "lock-media-play",
+                "lock-media-pause",
+                "lock-media-next",
+                "lock-media-previous",
             ] {
                 assert_ne!(tr.get(id), id, "{language} has no {id}");
             }

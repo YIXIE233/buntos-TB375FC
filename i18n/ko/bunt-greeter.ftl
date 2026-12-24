@@ -88,3 +88,8 @@ lock-face-password-failures = 얼굴 인식에 여러 번 실패해 암호를 �
 # 기호 단추와 오른쪽 위 카메라 표시의 접근성 이름
 lock-face-retry = 얼굴 인식 다시 시도
 lock-face-camera = 카메라 사용 중
+# 잠금 화면의 음악 단추 (greeter/src/lock/media.rs)
+lock-media-play = 재생
+lock-media-pause = 일시 정지
+lock-media-next = 다음
+lock-media-previous = 이전
