@@ -10,6 +10,11 @@
 //! - 덮개가 닫힌 동안 내장 터치와 덮개 키보드·트랙패드의 입력은 버린다. 닫힌 덮개 밑에서 눌린 것이 바깥 화면을
 //!   누르거나, 에이전트가 사람의 입력으로 보고 멈추지 않게 사람 입력을 세기(agent_guard) 전에 거른다
 //!
+//! Changed on 2026-12-24 (user's decision, on the TB375FC): a closed lid without an external screen also puts the
+//! device to sleep ([`Lid::sleep_due`]), and opening it wakes the device. The kernel wakes only for the opening, and
+//! the keys of the cover stay off as a wake-up source, so a closed cover in a bag does not wake it. With an external
+//! screen nothing changes: clamshell, or locked. "Stay awake" and a program that blocks sleep keep the device awake.
+//!
 //! 덮개 상태는 libinput의 스위치 이벤트로 받는다. 기기의 BSP가 덮개 스위치를 믿을 만하다고 알리면(libinput
 //! quirks의 `AttrLidSwitchReliability`) libinput이 시작할 때의 닫힌 상태도 알린다. 내장 입력 장치는 BSP가
 //! udev 속성 [`INTERNAL_PROPERTY`]로 단다.
@@ -29,6 +34,13 @@ pub const INTERNAL_PROPERTY: &str = "BUNTOS_INPUT_INTERNAL";
 /// 덮개 스위치가 붙은 뒤 다른 입력 장치가 다 붙기를 기다리는 시간. 그동안은 잠그지 않는다. libinput은 세션이 뜰 때와
 /// 세션이 돌아올 때 장치를 한꺼번에 알리므로 넉넉하다(TB375FC에서 마지막 장치까지 20ms 안팎)
 pub const SETTLE: Duration = Duration::from_secs(1);
+
+/// How long the lid must be closed without input before the device sleeps: a lid that opens again only locks
+pub const SLEEP_AFTER: Duration = Duration::from_secs(2);
+
+/// The same after a wake-up with the lid closed. A dock that woke the device needs about 4 seconds until its screen
+/// and its keyboard are there, and they can make it a clamshell
+pub const SLEEP_AFTER_WAKE: Duration = Duration::from_secs(10);
 
 /// 정할 때 보는 것
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,6 +62,8 @@ pub struct Outcome {
     pub builtin_on: bool,
     /// 잠근다 (덮개를 닫은 순간에만 쓴다: 닫힌 채 화면이 빠져도 다시 잠그지 않는다)
     pub lock: bool,
+    /// The device sleeps while this holds, not only at the moment the lid closes
+    pub sleep: bool,
 }
 
 impl Outcome {
@@ -65,12 +79,14 @@ pub fn decide(inputs: Inputs) -> Outcome {
         return Outcome {
             builtin_on: true,
             lock: false,
+            sleep: false,
         };
     }
     let clamshell = inputs.clamshell && inputs.external_display && inputs.external_input;
     Outcome {
         builtin_on: false,
         lock: !clamshell,
+        sleep: !inputs.external_display,
     }
 }
 
@@ -121,6 +137,19 @@ impl Lid {
         (outcome.lock && now < until && self.applied != Some(outcome)).then_some(until)
     }
 
+    /// The closed lid asks for sleep now. `last_input` also counts the lid itself and a wake-up (idle_wake)
+    pub fn sleep_due(
+        &self,
+        last_input: Instant,
+        resumed_at: Option<Instant>,
+        now: Instant,
+    ) -> bool {
+        self.closed
+            && self.applied.is_some_and(|outcome| outcome.sleep)
+            && now.saturating_duration_since(last_input) >= SLEEP_AFTER
+            && resumed_at.is_none_or(|at| now.saturating_duration_since(at) >= SLEEP_AFTER_WAKE)
+    }
+
     /// 덮개가 닫혀 내장 입력을 버려야 한다
     pub fn blocks_internal_input(&self) -> bool {
         self.closed
@@ -150,14 +179,24 @@ mod tests {
     const ON: Outcome = Outcome {
         builtin_on: true,
         lock: false,
+        sleep: false,
     };
     const CLAMSHELL: Outcome = Outcome {
         builtin_on: false,
         lock: false,
+        sleep: false,
     };
+    /// No external screen
     const LOCKED_OFF: Outcome = Outcome {
         builtin_on: false,
         lock: true,
+        sleep: true,
+    };
+    /// An external screen shows the lock screen
+    const LOCKED_BESIDE: Outcome = Outcome {
+        builtin_on: false,
+        lock: true,
+        sleep: false,
     };
 
     /// 설계의 표 (외장 디스플레이 2차 2.1절, 잠자기 대신 잠그기)
@@ -177,9 +216,9 @@ mod tests {
         // 닫힘 + 바깥 화면 없음 → 잠그고 내장 화면만 끈다
         assert_eq!(decide(inputs(true, false, true, true)), LOCKED_OFF);
         // 닫힘 + 바깥 입력 없음 → 쓸 입력이 없다
-        assert_eq!(decide(inputs(true, true, false, true)), LOCKED_OFF);
+        assert_eq!(decide(inputs(true, true, false, true)), LOCKED_BESIDE);
         // 닫힘 + 클램쉘 끔
-        assert_eq!(decide(inputs(true, true, true, false)), LOCKED_OFF);
+        assert_eq!(decide(inputs(true, true, true, false)), LOCKED_BESIDE);
         assert_eq!(decide(inputs(true, false, false, false)), LOCKED_OFF);
     }
 
@@ -306,5 +345,47 @@ mod tests {
         assert!(!lid.blocks_internal_input());
         lid.closed = true;
         assert!(lid.blocks_internal_input());
+    }
+
+    #[test]
+    fn a_closed_lid_asks_for_sleep_after_a_moment_without_input() {
+        let start = Instant::now();
+        let mut lid = Lid::default();
+        let later = start + SLEEP_AFTER;
+        assert!(!lid.sleep_due(start, None, later), "open");
+        lid.closed = true;
+        assert!(!lid.sleep_due(start, None, later), "nothing decided yet");
+        lid.update(LOCKED_OFF);
+        assert!(!lid.sleep_due(start, None, start + Duration::from_secs(1)));
+        assert!(lid.sleep_due(start, None, later));
+        assert!(!lid.sleep_due(later, None, later), "input just now");
+    }
+
+    #[test]
+    fn a_wake_up_with_the_lid_closed_sleeps_again_but_leaves_a_dock_time() {
+        let start = Instant::now();
+        let mut lid = Lid {
+            closed: true,
+            ..Lid::default()
+        };
+        lid.update(LOCKED_OFF);
+        assert!(!lid.sleep_due(start, Some(start), start + Duration::from_secs(9)));
+        assert!(lid.sleep_due(start, Some(start), start + SLEEP_AFTER_WAKE));
+        // The screen of the dock came: it stays awake
+        lid.update(LOCKED_BESIDE);
+        assert!(!lid.sleep_due(start, Some(start), start + SLEEP_AFTER_WAKE));
+    }
+
+    #[test]
+    fn a_clamshell_that_loses_its_screen_locks_and_sleeps() {
+        let start = Instant::now();
+        let mut lid = Lid {
+            closed: true,
+            ..Lid::default()
+        };
+        lid.update(CLAMSHELL);
+        assert!(!lid.sleep_due(start, None, start + SLEEP_AFTER));
+        assert_eq!(lid.update(LOCKED_OFF).map(|change| change.lock), Some(true));
+        assert!(lid.sleep_due(start, None, start + SLEEP_AFTER));
     }
 }

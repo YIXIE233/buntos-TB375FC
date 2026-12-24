@@ -2588,6 +2588,18 @@ impl BuntState {
             self.idle.sleep_refused_at = None;
             self.idle.sleep_requested = false;
         }
+        // A closed lid without an external screen sleeps, also with a charger, and again after a wake-up that did not
+        // open it (lid.rs). A refusal asks again after a minute, as for the power key
+        if !self.idle.sleep_requested
+            && !self.idle.sleeping
+            && !self.idle.stay_awake
+            && self
+                .lid
+                .sleep_due(self.idle.last_input, self.idle.resumed_at, now)
+        {
+            tracing::info!("lid: closed, asking logind to sleep");
+            self.ask_for_sleep();
+        }
         if self.idle.blanked && !self.idle.sleep_requested {
             let env = std::env::var(crate::idle::SLEEP_ENV).ok();
             let limit = crate::idle::sleep_timeout(self.prefs.idle_sleep_secs, env.as_deref());

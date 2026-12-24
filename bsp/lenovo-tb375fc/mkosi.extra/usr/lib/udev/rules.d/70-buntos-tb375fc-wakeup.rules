@@ -17,5 +17,7 @@
 # - power/wakeup은 드라이버가 붙은 뒤에 생긴다. udev가 뜨기 전에 붙은 장치는 add(DRIVER가 이미 있다)에서, 뒤에 붙는
 #   장치는 bind에서 걸린다.
 # 바뀐 곳(2026-12-10): 기기에는 2026-11-19부터 손으로 넣어 두었던 이 규칙을 이미지에도 넣는다(내용은 그때와 같다).
+# Changed on 2026-12-24 (user's decision): opening the lid wakes the tablet, and closing it sleeps (comp/src/lid.rs).
+# The device tree lets the lid switch wake only when it opens (wakeup-event-action), so closing it after the power key
+# does not wake. The keys of the cover stay off: pressed in a bag, they were the reason for this rule.
 ACTION=="add|bind", SUBSYSTEM=="serial", DRIVER=="oneplus-pogo-kbd", ATTR{power/wakeup}="disabled"
-ACTION=="add|bind", SUBSYSTEM=="platform", DRIVER=="gpio-keys", ATTR{power/wakeup}="disabled"
