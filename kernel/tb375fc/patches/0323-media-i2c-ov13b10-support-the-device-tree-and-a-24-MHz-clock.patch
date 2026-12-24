@@ -1,0 +1,181 @@
+From: buntOS contributors
+Subject: [PATCH] media: i2c: ov13b10: support the device tree and a 24 MHz clock
+
+Match "ovti,ov13b10" in the device tree. Keep the reset active there until
+the supplies and the clock are on; with ACPI the reset stays as it was.
+
+The register tables are for a clock of 19.2 MHz. For 24 MHz write three
+PLL registers after them, which gives the same rates. The driver in
+Lenovo's kernel source has the same three values for its 24 MHz clock.
+
+Add get_selection, which libcamera needs to know the pixel array.
+
+Compile-tested only.
+---
+diff --git a/drivers/media/i2c/ov13b10.c b/drivers/media/i2c/ov13b10.c
+index b0d3414..98d9f33 100644
+--- a/drivers/media/i2c/ov13b10.c
++++ b/drivers/media/i2c/ov13b10.c
+@@ -6,6 +6,7 @@
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
++#include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+@@ -81,6 +82,9 @@
+ /* Vertical Window Offset */
+ #define OV13B10_REG_V_WIN_OFFSET	0x3813
+ 
++#define OV13B10_NATIVE_WIDTH		4208
++#define OV13B10_NATIVE_HEIGHT		3120
++
+ struct ov13b10_reg {
+ 	u16 address;
+ 	u8 val;
+@@ -574,6 +578,7 @@ static const char * const ov13b10_test_pattern_menu[] = {
+ #define OV13B10_LINK_FREQ_INDEX_0	0
+ 
+ #define OV13B10_EXT_CLK			19200000
++#define OV13B10_EXT_CLK_24MHZ		24000000
+ #define OV13B10_4_DATA_LANES		4
+ #define OV13B10_2_DATA_LANES		2
+ 
+@@ -700,6 +705,17 @@ static const struct ov13b10_mode supported_2_lanes_modes[] = {
+ 	},
+ };
+ 
++/*
++ * The tables above are for a clock of 19.2 MHz. With these values the PLLs give
++ * the same rates from 24 MHz: 24 / 1.5 * 70 = 19.2 / 3 * 175 and
++ * 24 / 3 * 336 = 19.2 / 3 * 420.
++ */
++static const struct ov13b10_reg pll_24mhz_regs[] = {
++	{0x0303, 0x01},
++	{0x0305, 0x46},
++	{0x0325, 0x50},
++};
++
+ static const char * const ov13b10_supply_names[] = {
+ 	"dovdd",        /* Digital I/O power */
+ 	"avdd",         /* Analog power */
+@@ -741,6 +757,9 @@ struct ov13b10 {
+ 
+ 	/* True if the device has been identified */
+ 	bool identified;
++
++	/* True if the external clock runs at 24 MHz */
++	bool clk_24mhz;
+ };
+ 
+ #define to_ov13b10(_sd)	container_of(_sd, struct ov13b10, sd)
+@@ -1170,6 +1189,43 @@ ov13b10_set_pad_format(struct v4l2_subdev *sd,
+ 	return 0;
+ }
+ 
++static int ov13b10_get_selection(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *sd_state,
++				 struct v4l2_subdev_selection *sel)
++{
++	struct v4l2_subdev_format fmt = {
++		.which = sel->which,
++		.pad = sel->pad,
++	};
++	unsigned int binning;
++	int ret;
++
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++		ret = ov13b10_get_pad_format(sd, sd_state, &fmt);
++		if (ret)
++			return ret;
++
++		/* Each mode takes the middle of the pixel array */
++		binning = fmt.format.width > OV13B10_NATIVE_WIDTH / 2 ? 1 : 2;
++		sel->r.width = fmt.format.width * binning;
++		sel->r.height = fmt.format.height * binning;
++		sel->r.left = (OV13B10_NATIVE_WIDTH - sel->r.width) / 2;
++		sel->r.top = (OV13B10_NATIVE_HEIGHT - sel->r.height) / 2;
++		return 0;
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = OV13B10_NATIVE_WIDTH;
++		sel->r.height = OV13B10_NATIVE_HEIGHT;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
+ /* Verify chip ID */
+ static int ov13b10_identify_module(struct ov13b10 *ov13b)
+ {
+@@ -1269,6 +1325,15 @@ static int ov13b10_start_streaming(struct ov13b10 *ov13b)
+ 		return ret;
+ 	}
+ 
++	if (ov13b->clk_24mhz) {
++		ret = ov13b10_write_regs(ov13b, pll_24mhz_regs,
++					 ARRAY_SIZE(pll_24mhz_regs));
++		if (ret) {
++			dev_err(ov13b->dev, "%s failed to set plls\n", __func__);
++			return ret;
++		}
++	}
++
+ 	/* Apply customized values from user */
+ 	ret =  __v4l2_ctrl_handler_setup(ov13b->sd.ctrl_handler);
+ 	if (ret)
+@@ -1343,6 +1408,7 @@ static const struct v4l2_subdev_pad_ops ov13b10_pad_ops = {
+ 	.get_fmt = ov13b10_get_pad_format,
+ 	.set_fmt = ov13b10_set_pad_format,
+ 	.enum_frame_size = ov13b10_enum_frame_size,
++	.get_selection = ov13b10_get_selection,
+ };
+ 
+ static const struct v4l2_subdev_ops ov13b10_subdev_ops = {
+@@ -1479,8 +1545,10 @@ static int ov13b10_get_pm_resources(struct ov13b10 *ov13b)
+ 	unsigned long freq;
+ 	int ret;
+ 
++	/* With ACPI the sensor may have its power already */
+ 	ov13b->reset = devm_gpiod_get_optional(ov13b->dev, "reset",
+-					       GPIOD_OUT_LOW);
++					       has_acpi_companion(ov13b->dev) ?
++					       GPIOD_OUT_LOW : GPIOD_OUT_HIGH);
+ 	if (IS_ERR(ov13b->reset))
+ 		return dev_err_probe(ov13b->dev, PTR_ERR(ov13b->reset),
+ 				     "failed to get reset gpio\n");
+@@ -1491,7 +1559,8 @@ static int ov13b10_get_pm_resources(struct ov13b10 *ov13b)
+ 				     "failed to get imaging clock\n");
+ 
+ 	freq = clk_get_rate(ov13b->img_clk);
+-	if (freq != OV13B10_EXT_CLK)
++	ov13b->clk_24mhz = freq == OV13B10_EXT_CLK_24MHZ;
++	if (freq != OV13B10_EXT_CLK && !ov13b->clk_24mhz)
+ 		return dev_err_probe(ov13b->dev, -EINVAL,
+ 				     "external clock %lu is not supported\n",
+ 				     freq);
+@@ -1705,11 +1774,18 @@ static const struct acpi_device_id ov13b10_acpi_ids[] = {
+ MODULE_DEVICE_TABLE(acpi, ov13b10_acpi_ids);
+ #endif
+ 
++static const struct of_device_id ov13b10_of_match[] = {
++	{ .compatible = "ovti,ov13b10" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, ov13b10_of_match);
++
+ static struct i2c_driver ov13b10_i2c_driver = {
+ 	.driver = {
+ 		.name = "ov13b10",
+ 		.pm = pm_ptr(&ov13b10_pm_ops),
+ 		.acpi_match_table = ACPI_PTR(ov13b10_acpi_ids),
++		.of_match_table = ov13b10_of_match,
+ 	},
+ 	.probe = ov13b10_probe,
+ 	.remove = ov13b10_remove,

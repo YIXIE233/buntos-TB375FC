@@ -1,0 +1,286 @@
+From: buntOS contributors
+Subject: [PATCH] media: i2c: add a driver for the Giantec GT9772 lens motor
+
+Add a V4L2 subdevice driver with an absolute focus control from 0 to 1023.
+The position register and the time between the steps come from the GPL
+driver in Lenovo's kernel source (GT9772AF). The lens moves in steps when
+the device opens and closes, so that it does not hit its stop.
+
+The chip has power only while the subdevice is open. Its damping stays at
+the default of the chip, because the vendor sets it from closed user
+space.
+
+Compile-tested only.
+---
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 872d3c8..1bfe1c9 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -946,6 +946,15 @@ config VIDEO_DW9807_VCM
+ 	  capability. This is designed for linear control of
+ 	  voice coil motors, controlled via I2C serial interface.
+ 
++config VIDEO_GT9772
++	tristate "GT9772 lens voice coil support"
++	help
++	  This is a driver for the Giantec GT9772 camera lens voice coil
++	  driver with a 10 bit DAC, controlled via I2C.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called gt9772.
++
+ endif
+ 
+ menu "Flash devices"
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index 497e915..988933b 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -43,6 +43,7 @@ obj-$(CONFIG_VIDEO_GC05A2) += gc05a2.o
+ obj-$(CONFIG_VIDEO_GC08A3) += gc08a3.o
+ obj-$(CONFIG_VIDEO_GC13A0) += gc13a0.o
+ obj-$(CONFIG_VIDEO_GC2145) += gc2145.o
++obj-$(CONFIG_VIDEO_GT9772) += gt9772.o
+ obj-$(CONFIG_VIDEO_HI556) += hi556.o
+ obj-$(CONFIG_VIDEO_HI846) += hi846.o
+ obj-$(CONFIG_VIDEO_HI847) += hi847.o
+diff --git a/drivers/media/i2c/gt9772.c b/drivers/media/i2c/gt9772.c
+new file mode 100644
+index 0000000..843795e
+--- /dev/null
++++ b/drivers/media/i2c/gt9772.c
+@@ -0,0 +1,234 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Driver for the Giantec GT9772 voice coil motor driver
++ *
++ * Copyright (c) 2019 MediaTek Inc.
++ * Copyright (c) 2026 buntOS contributors
++ *
++ * The position register, the wait after power on and the slow way back to the
++ * rest position come from the gt9772b driver in the Lenovo TB375FC kernel
++ * source. The vendor sets up the damping from closed user space, so this
++ * driver leaves it at the power on default.
++ */
++
++#include <linux/container_of.h>
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/i2c.h>
++#include <linux/minmax.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
++
++#include <media/v4l2-async.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-subdev.h>
++
++/* 10 bits, high byte first */
++#define GT9772_REG_POSITION		0x03
++#define GT9772_POSITION_MAX		1023
++
++#define GT9772_POWER_ON_US		5000
++
++/* The lens would hit its stop with a click if it moved in one step */
++#define GT9772_MOVE_STEP		100
++#define GT9772_MOVE_US			5000
++
++struct gt9772 {
++	struct v4l2_subdev sd;
++	struct v4l2_ctrl_handler ctrls;
++	struct v4l2_ctrl *focus;
++	struct regulator *vdd;
++};
++
++static inline struct gt9772 *to_gt9772(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct gt9772, sd);
++}
++
++static int gt9772_set_position(struct gt9772 *lens, u16 position)
++{
++	return i2c_smbus_write_word_swapped(v4l2_get_subdevdata(&lens->sd),
++					    GT9772_REG_POSITION, position);
++}
++
++static int gt9772_runtime_suspend(struct device *dev)
++{
++	struct gt9772 *lens = to_gt9772(dev_get_drvdata(dev));
++	int position = lens->focus->cur.val;
++
++	while (position > 0) {
++		position = max(position - GT9772_MOVE_STEP, 0);
++		if (gt9772_set_position(lens, position))
++			break;
++		fsleep(GT9772_MOVE_US);
++	}
++
++	return regulator_disable(lens->vdd);
++}
++
++static int gt9772_runtime_resume(struct device *dev)
++{
++	struct gt9772 *lens = to_gt9772(dev_get_drvdata(dev));
++	int target = lens->focus->cur.val, position = 0;
++	int ret;
++
++	ret = regulator_enable(lens->vdd);
++	if (ret)
++		return ret;
++	fsleep(GT9772_POWER_ON_US);
++
++	do {
++		position = min(position + GT9772_MOVE_STEP, target);
++		ret = gt9772_set_position(lens, position);
++		if (ret) {
++			dev_err(dev, "failed to move the lens: %d\n", ret);
++			regulator_disable(lens->vdd);
++			return ret;
++		}
++		fsleep(GT9772_MOVE_US);
++	} while (position < target);
++
++	return 0;
++}
++
++static int gt9772_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct gt9772 *lens = container_of(ctrl->handler, struct gt9772, ctrls);
++	struct device *dev = lens->sd.dev;
++	int ret;
++
++	/* Without power the position waits for the next power on */
++	if (pm_runtime_get_if_in_use(dev) <= 0)
++		return 0;
++
++	ret = gt9772_set_position(lens, ctrl->val);
++	pm_runtime_put_autosuspend(dev);
++
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops gt9772_ctrl_ops = {
++	.s_ctrl = gt9772_set_ctrl,
++};
++
++/* The lens holds its position while the subdevice is open */
++static int gt9772_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	return pm_runtime_resume_and_get(sd->dev);
++}
++
++static int gt9772_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	pm_runtime_put_autosuspend(sd->dev);
++
++	return 0;
++}
++
++static const struct v4l2_subdev_internal_ops gt9772_internal_ops = {
++	.open = gt9772_open,
++	.close = gt9772_close,
++};
++
++static const struct v4l2_subdev_ops gt9772_ops = { };
++
++static int gt9772_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct gt9772 *lens;
++	int ret;
++
++	lens = devm_kzalloc(dev, sizeof(*lens), GFP_KERNEL);
++	if (!lens)
++		return -ENOMEM;
++
++	lens->vdd = devm_regulator_get(dev, "vdd");
++	if (IS_ERR(lens->vdd))
++		return dev_err_probe(dev, PTR_ERR(lens->vdd),
++				     "failed to get VDD\n");
++
++	v4l2_i2c_subdev_init(&lens->sd, client, &gt9772_ops);
++	lens->sd.internal_ops = &gt9772_internal_ops;
++	lens->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	lens->sd.entity.function = MEDIA_ENT_F_LENS;
++
++	v4l2_ctrl_handler_init(&lens->ctrls, 1);
++	lens->focus = v4l2_ctrl_new_std(&lens->ctrls, &gt9772_ctrl_ops,
++					V4L2_CID_FOCUS_ABSOLUTE, 0,
++					GT9772_POSITION_MAX, 1, 0);
++	lens->sd.ctrl_handler = &lens->ctrls;
++	if (lens->ctrls.error) {
++		ret = lens->ctrls.error;
++		goto err_ctrls;
++	}
++
++	ret = media_entity_pads_init(&lens->sd.entity, 0, NULL);
++	if (ret)
++		goto err_ctrls;
++
++	pm_runtime_set_autosuspend_delay(dev, 1000);
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_enable(dev);
++
++	/* Does the chip answer? */
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret)
++		goto err_rpm;
++	pm_runtime_put_autosuspend(dev);
++
++	ret = v4l2_async_register_subdev(&lens->sd);
++	if (ret)
++		goto err_rpm;
++
++	return 0;
++
++err_rpm:
++	pm_runtime_dont_use_autosuspend(dev);
++	pm_runtime_disable(dev);
++	if (!pm_runtime_status_suspended(dev))
++		gt9772_runtime_suspend(dev);
++	pm_runtime_set_suspended(dev);
++	media_entity_cleanup(&lens->sd.entity);
++err_ctrls:
++	v4l2_ctrl_handler_free(&lens->ctrls);
++	return ret;
++}
++
++static void gt9772_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct gt9772 *lens = to_gt9772(sd);
++	struct device *dev = &client->dev;
++
++	v4l2_async_unregister_subdev(sd);
++	pm_runtime_dont_use_autosuspend(dev);
++	pm_runtime_disable(dev);
++	if (!pm_runtime_status_suspended(dev))
++		gt9772_runtime_suspend(dev);
++	pm_runtime_set_suspended(dev);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(&lens->ctrls);
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(gt9772_pm_ops, gt9772_runtime_suspend,
++				 gt9772_runtime_resume, NULL);
++
++static const struct of_device_id gt9772_of_match[] = {
++	{ .compatible = "giantec,gt9772" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, gt9772_of_match);
++
++static struct i2c_driver gt9772_driver = {
++	.driver = {
++		.name = "gt9772",
++		.of_match_table = gt9772_of_match,
++		.pm = pm_ptr(&gt9772_pm_ops),
++	},
++	.probe = gt9772_probe,
++	.remove = gt9772_remove,
++};
++module_i2c_driver(gt9772_driver);
++
++MODULE_DESCRIPTION("Giantec GT9772 voice coil motor driver");
++MODULE_LICENSE("GPL");

@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 buntOS contributors
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Rear camera of the TB375FC, included by test-stage.dtsi.
+ *
+ * TB375FC_REAR_CAMERA	0 none (the hog of the board file holds the reset low)
+ *			1 GalaxyCore GC13A0
+ *			2 OmniVision OV13B10 at 0x36
+ *			3 OmniVision OV13B10 at 0x10
+ * TB375FC_REAR_LENS	1 also the focus motor
+ *
+ * scripts/rear-camera in the buntos_tablet repository tells which sensor is
+ * there. Only one sensor node may exist: both would claim the reset and MCLK.
+ *
+ * Sources: cust_mt6897_camera_v4l2.dtsi in the Lenovo kernel source and the
+ * stock device tree of the tablet.
+ */
+
+#if TB375FC_REAR_CAMERA
+
+#if TB375FC_REAR_CAMERA == 1
+#define REAR_COMPATIBLE		"galaxycore,gc13a0"
+#define REAR_ADDR		11
+#define REAR_LINK_FREQ		600000000
+#define REAR_MCLK_MA		4
+#elif TB375FC_REAR_CAMERA == 2
+#define REAR_COMPATIBLE		"ovti,ov13b10"
+#define REAR_ADDR		36
+#define REAR_LINK_FREQ		560000000
+#define REAR_MCLK_MA		6
+#else
+#define REAR_COMPATIBLE		"ovti,ov13b10"
+#define REAR_ADDR		10
+#define REAR_LINK_FREQ		560000000
+#define REAR_MCLK_MA		6
+#endif
+
+#define REAR_NODE_(addr)	camera@addr
+#define REAR_NODE(addr)		REAR_NODE_(addr)
+#define REAR_REG_(addr)		0x##addr
+#define REAR_REG(addr)		REAR_REG_(addr)
+
+/ {
+	aliases {
+		i2c4 = &i2c4;
+	};
+
+	/* A switch: the hardware fixes the voltage, 1.2 V is the usual one */
+	cam2_dvdd: regulator-cam2-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam2_dvdd";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpio = <&pio 38 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+};
+
+&pio {
+	/* The sensor driver holds the reset now */
+	/delete-node/ rear-camera-reset-hog;
+
+	cam2_mclk_pins: cam2-mclk-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO124__FUNC_CMMCLK1>;
+			drive-strength = <REAR_MCLK_MA>;
+		};
+	};
+
+	i2c4_pins: i2c4-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO145__FUNC_SCL4>,
+				 <PINMUX_GPIO146__FUNC_SDA4>;
+		};
+	};
+};
+
+&i2c4 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c4_pins>;
+	status = "okay";
+
+#if TB375FC_REAR_LENS
+	rear_lens: lens@c {
+		compatible = "giantec,gt9772";
+		reg = <0x0c>;
+		vdd-supply = <&mt6368_vibr>;
+	};
+#endif
+
+	rear_camera: REAR_NODE(REAR_ADDR) {
+		compatible = REAR_COMPATIBLE;
+		reg = <REAR_REG(REAR_ADDR)>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam2_mclk_pins>;
+		clocks = <&topckgen CLK_TOP_CAMTG2>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG2>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		assigned-clock-rates = <24000000>;
+		avdd-supply = <&cam_avdd>;
+		dovdd-supply = <&mt6368_vsim2>;
+		dvdd-supply = <&cam2_dvdd>;
+		reset-gpios = <&pio 116 GPIO_ACTIVE_LOW>;
+		orientation = <1>;
+#if TB375FC_REAR_LENS
+		lens-focus = <&rear_lens>;
+#endif
+
+		port {
+			rear_camera_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <REAR_LINK_FREQ>;
+				remote-endpoint = <&seninf_in1>;
+			};
+		};
+	};
+};
+
+&seninf_port2 {
+	seninf_in1: endpoint {
+		data-lanes = <1 2 3 4>;
+		remote-endpoint = <&rear_camera_out>;
+	};
+};
+
+#if TB375FC_REAR_LENS
+&mt6368_regulators {
+	mt6368_vibr: vibr {
+		regulator-name = "mt6368_vibr";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		regulator-enable-ramp-delay = <680>;
+		regulator-allowed-modes = <0 2>;
+	};
+};
+#endif
+
+#endif /* TB375FC_REAR_CAMERA */

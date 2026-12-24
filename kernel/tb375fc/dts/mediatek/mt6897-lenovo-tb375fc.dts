@@ -991,6 +991,7 @@
 	/*
 	 * The rear camera shares AVDD and DOVDD with the front one. Hold its
 	 * reset low, as the stock tree does, while it has no driver.
+	 * rear-camera.dtsi takes this node away when it adds the sensor.
 	 */
 	rear-camera-reset-hog {
 		gpio-hog;
@@ -1325,7 +1326,7 @@
 			status = "disabled";
 		};
 
-		regulators@30 {
+		mt6368_regulators: regulators@30 {
 			compatible = "mediatek,mt6368-regulator";
 			reg = <0x30>;
 

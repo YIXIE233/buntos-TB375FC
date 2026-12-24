@@ -1,0 +1,79 @@
+From: buntOS contributors
+Subject: [PATCH] dt-bindings: media: mt6897-seninf: add CSI port 1
+
+A second sensor can be on CSI port 1. It has its own clock and its own
+termination trims. Both sensors share the output, so one runs at a time.
+
+All three additions are optional: a device tree with CSI port 0 only stays
+valid. The binding wasn't checked with dt_binding_check.
+---
+diff --git a/Documentation/devicetree/bindings/media/mediatek,mt6897-seninf.yaml b/Documentation/devicetree/bindings/media/mediatek,mt6897-seninf.yaml
+index 4deaf71..52e0658 100644
+--- a/Documentation/devicetree/bindings/media/mediatek,mt6897-seninf.yaml
++++ b/Documentation/devicetree/bindings/media/mediatek,mt6897-seninf.yaml
+@@ -38,15 +38,19 @@ properties:
+       - description: camera block clock gate
+       - description: camera timing generator clock gate
+       - description: test model and timestamp clock
+-      - description: CSI receive clock
++      - description: CSI receive clock of port 0
++      - description: CSI receive clock of port 1
++    minItems: 5
+ 
+   clock-names:
++    minItems: 5
+     items:
+       - const: seninf
+       - const: cam
+       - const: camtg
+       - const: camtm
+       - const: csi
++      - const: csi1
+ 
+   power-domains:
+     items:
+@@ -61,10 +65,14 @@ properties:
+   nvmem-cells:
+     items:
+       - description: termination trims of CSI port 0
++      - description: termination trims of CSI port 1
++    minItems: 1
+ 
+   nvmem-cell-names:
++    minItems: 1
+     items:
+       - const: csi0
++      - const: csi1
+ 
+   mediatek,vcp:
+     $ref: /schemas/types.yaml#/definitions/phandle
+@@ -102,6 +110,29 @@ properties:
+         $ref: /schemas/graph.yaml#/properties/port
+         description: Output to the camera DMA engines
+ 
++      port@2:
++        $ref: /schemas/graph.yaml#/$defs/port-base
++        unevaluatedProperties: false
++        description:
++          CSI port 1. It shares the output with CSI port 0, so one of the two
++          sensors runs at a time.
++
++        properties:
++          endpoint:
++            $ref: video-interfaces.yaml#
++            unevaluatedProperties: false
++
++            properties:
++              data-lanes:
++                items:
++                  - const: 1
++                  - const: 2
++                  - const: 3
++                  - const: 4
++
++            required:
++              - data-lanes
++
+     required:
+       - port@0
+ 

@@ -423,3 +423,15 @@
 0298-Bluetooth-btmtkbeif-wake-BGF-up-after-firmware-own.patch
 # 0310: the accelerometer of the sensor hub, for a picture that turns with the tablet. Off by default (tb375fc_scp.accel)
 0310-iio-light-tb375fc-scp-add-the-accelerometer.patch
+# 0320, 0321: rear camera, probable sensor 1 of 2 (GC13A0). Only used with TB375FC_REAR_CAMERA in test-kernel/rear-camera.dtsi
+0320-dt-bindings-media-i2c-add-GalaxyCore-GC13A0.patch
+0321-media-i2c-add-a-driver-for-the-GalaxyCore-GC13A0.patch
+# 0322, 0323: rear camera, probable sensor 2 of 2 (OV13B10): the driver of mainline for the device tree and 24 MHz
+0322-dt-bindings-media-i2c-add-OmniVision-OV13B10.patch
+0323-media-i2c-ov13b10-support-the-device-tree-and-a-24-MHz-clock.patch
+# 0324, 0325: CSI port 1 in seninf. Without a rear camera that answers, the front camera has the same path as before
+0324-dt-bindings-media-mt6897-seninf-add-CSI-port-1.patch
+0325-media-mediatek-mt6897-seninf-add-CSI-port-1.patch
+# 0326, 0327: focus motor of the rear camera (GT9772). Only used with TB375FC_REAR_LENS
+0326-dt-bindings-media-i2c-add-Giantec-GT9772.patch
+0327-media-i2c-add-a-driver-for-the-Giantec-GT9772-lens-motor.patch
