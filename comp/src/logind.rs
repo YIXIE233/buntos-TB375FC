@@ -92,6 +92,14 @@ fn run(events: LoopSender<Event>, requests: mpsc::Receiver<Request>) {
             tracing::warn!("logind does not know this session; its lock signal is off: {err}")
         })
         .ok();
+    // A compositor that ended while the screen was dark leaves it at 0, and nobody else knows the brightness before
+    if let Some(session) = &session
+        && let Some((name, 0)) = backlight()
+        && let Some(level) = level_after_a_dark_end(&name)
+    {
+        tracing::warn!("the backlight is at 0 at the start; turning it on");
+        set_brightness(&connection, session, &name, level);
+    }
     listen(
         &connection,
         MANAGER_PATH,
@@ -171,6 +179,13 @@ fn backlight() -> Option<(String, u32)> {
         device.file_name().into_string().ok()?,
         level.trim().parse().ok()?,
     ))
+}
+
+/// A quarter of the full brightness
+fn level_after_a_dark_end(name: &str) -> Option<u32> {
+    let max =
+        std::fs::read_to_string(format!("/sys/class/backlight/{name}/max_brightness")).ok()?;
+    Some((max.trim().parse::<u32>().ok()? / 4).max(1))
 }
 
 fn set_brightness(

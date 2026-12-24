@@ -11,11 +11,12 @@
 //! for a page that plays sound or video. A game, a notification sound or a call has not, so they do not keep the device
 //! awake. Whether sound really comes out is not checked.
 //!
-//! Not counted:
-//! - [`RELAYS`]: they repeat the state of another player, or of a player on a phone
-//! - a player while the hardware video decoder runs, and [`DECODES_LATER`] on a device that has one: on the TB375FC a
-//!   decoder that starts while the built-in screen is off can reset the device
-//!   (docs/tb375fc/video-decode.md 7.4). The device sleeps then, and the video stops
+//! [`RELAYS`] do not count: they repeat the state of another player, or of a player on a phone.
+//!
+//! On the TB375FC a hardware video decoder that starts while the built-in screen is off can reset the device
+//! (docs/tb375fc/video-decode.md 7.4). While it runs, and while there is a program of [`DECODES_LATER`], a screen that
+//! would go off only gets dark: the backlight is off, the display hardware runs on ([`Media::needs_display`], `set_dark`
+//! in udev.rs). That costs power, so all other players let the screen go off.
 //!
 //! The media keys of a keyboard or a headset go to the player that plays, or to the last one that did, also while the
 //! screen is locked or off ([`Media::control`]). The lock screen has buttons for the same (greeter/src/lock/media.rs).
@@ -108,6 +109,8 @@ struct Known {
     playing: AtomicBool,
     /// There is a player for the media keys
     player: AtomicBool,
+    /// There is a program of [`DECODES_LATER`], playing or not
+    decodes_later: AtomicBool,
 }
 
 /// What the thread is told
@@ -147,9 +150,7 @@ impl Media {
     /// The device is about to sleep by itself or by the power key: whether a player keeps it awake. Ask again until it
     /// is false
     pub fn keeps_awake(&mut self, now: Instant) -> bool {
-        // The decoder is read only when it matters
-        let playing = self.known.playing.load(Ordering::Relaxed)
-            && decoder(Path::new("/sys/class/video4linux")) != Decoder::Running;
+        let playing = self.known.playing.load(Ordering::Relaxed);
         let before = self.hold;
         let awake = self.hold.step(playing, now);
         if awake && before == Hold::Idle {
@@ -163,6 +164,14 @@ impl Media {
     /// A player keeps the device awake since the last [`Self::keeps_awake`]
     pub fn holds(&self) -> bool {
         self.hold != Hold::Idle
+    }
+
+    /// Whether the built-in screen must only get dark and not go off, because the hardware decoder runs or can start
+    pub fn needs_display(&self) -> bool {
+        needs_display(
+            decoder(Path::new("/sys/class/video4linux")),
+            self.known.decodes_later.load(Ordering::Relaxed),
+        )
     }
 
     /// Whether a media key has a player to go to. Without one it goes to the app as any key
@@ -233,6 +242,14 @@ fn decoder(root: &Path) -> Decoder {
         })
 }
 
+fn needs_display(decoder: Decoder, decodes_later: bool) -> bool {
+    match decoder {
+        Decoder::None => false,
+        Decoder::Stopped => decodes_later,
+        Decoder::Running => true,
+    }
+}
+
 /// Whether the bus name `name` belongs to one of the `programs`: "firefox" and "firefox.instance_1", not "firefoxy"
 fn is_one_of(name: &str, programs: &[&str]) -> bool {
     name.strip_prefix(PREFIX).is_some_and(|name| {
@@ -243,14 +260,9 @@ fn is_one_of(name: &str, programs: &[&str]) -> bool {
     })
 }
 
-/// Whether the media keys can go to the program with this bus name
+/// Whether the program with this bus name is a player: it keeps the device awake, and the media keys can go to it
 fn is_player(name: &str) -> bool {
     name.starts_with(PREFIX) && !is_one_of(name, RELAYS)
-}
-
-/// Whether this player keeps the device awake
-fn counts(name: &str, has_decoder: bool) -> bool {
-    is_player(name) && !(has_decoder && is_one_of(name, DECODES_LATER))
 }
 
 /// The player for the media keys: one that plays, else the one before, else one that is paused
@@ -309,11 +321,13 @@ fn watch(known: &Known, tell: mpsc::Sender<Told>, told: &mpsc::Receiver<Told>) {
     let mut keys = Vec::new();
     loop {
         let players = players(&connection);
-        let has_decoder = decoder(Path::new("/sys/class/video4linux")) != Decoder::None;
-        let playing = players
+        let playing = players.iter().any(|(_, status)| status == "Playing");
+        let decodes_later = players
             .iter()
-            .any(|(name, status)| status == "Playing" && counts(name, has_decoder));
+            .any(|(name, _)| is_one_of(name, DECODES_LATER));
         player = chosen(&players, player.as_deref());
+        // First this: who sees the player must also see that it decodes
+        known.decodes_later.store(decodes_later, Ordering::Relaxed);
         known.playing.store(playing, Ordering::Relaxed);
         known.player.store(player.is_some(), Ordering::Relaxed);
         for key in keys.drain(..) {
@@ -452,15 +466,39 @@ mod tests {
 
     #[test]
     fn which_names_are_players() {
-        for name in ["spotify", "vlc", "chromium.instance4711", "firefoxy"] {
-            assert!(counts(&format!("{PREFIX}{name}"), true), "{name}");
+        for name in [
+            "spotify",
+            "vlc",
+            "chromium.instance4711",
+            "firefox.instance_1_9",
+        ] {
+            assert!(is_player(&format!("{PREFIX}{name}")), "{name}");
         }
-        for name in ["playerctld", "kdeconnect.mpris_1", "firefox.instance_1_9"] {
-            assert!(!counts(&format!("{PREFIX}{name}"), true), "{name}");
+        for name in ["playerctld", "kdeconnect.mpris_1"] {
+            assert!(!is_player(&format!("{PREFIX}{name}")), "{name}");
         }
-        assert!(counts(&format!("{PREFIX}firefox.instance_1_9"), false));
-        assert!(!counts("org.mpris.MediaPlayer2", false));
-        assert!(!counts("com.example.Game", false));
+        assert!(!is_player("org.mpris.MediaPlayer2"));
+        assert!(!is_player("com.example.Game"));
+    }
+
+    #[test]
+    fn the_display_runs_on_for_the_decoder() {
+        for (name, later) in [
+            ("firefox.instance_1_9", true),
+            ("firefox", true),
+            ("firefoxy", false),
+            ("spotify", false),
+        ] {
+            assert_eq!(
+                is_one_of(&format!("{PREFIX}{name}"), DECODES_LATER),
+                later,
+                "{name}"
+            );
+        }
+        assert!(!needs_display(Decoder::None, true));
+        assert!(!needs_display(Decoder::Stopped, false));
+        assert!(needs_display(Decoder::Stopped, true));
+        assert!(needs_display(Decoder::Running, false));
     }
 
     #[test]

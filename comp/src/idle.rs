@@ -8,6 +8,8 @@
 //! [`Prefs::lock_after_blank_secs`](crate::prefs::Prefs)초(기본 바로)가 지나도록 꺼져 있으면 잠근다. 「잠그지
 //! 않음」이면 잠들 때도 잠그지 않는다([`lock_delay`]).
 //!
+//! - While the hardware video decoder needs the display hardware (media.rs), the built-in screen only gets dark. It still
+//!   shows the lock screen, and touch and pen do not wake it, as if it were off
 //! - 화면을 깨운 입력은 앱에 보내지 않는다. 꺼진 화면을 아무 데나 눌러 깨울 때 그 밑의 단추가 눌리면 안 된다.
 //!   깨운 손가락의 나머지 이벤트(움직임, 뗌)도 끝까지 버린다. 키와 단추는 누름만 버리고 놓음은 보낸다. 버린 입력도
 //!   사람이 한 일이므로 agent_guard에는 알린다 (udev.rs의 `idle_swallowed_human`)
@@ -288,6 +290,8 @@ pub struct Idle {
     pub last_input: Instant,
     /// 화면을 유휴로 꺼 두었다
     pub blanked: bool,
+    /// The built-in screen is dark, but not off: only its backlight is off (media.rs)
+    pub dark: bool,
     /// 화면을 깨운 손가락. 이 손가락의 이벤트는 앱에 보내지 않는다
     pub swallowed: HashSet<TouchSlot>,
     /// idle-inhibit으로 끄지 말라는 창
@@ -348,6 +352,7 @@ impl Default for Idle {
         Self {
             last_input: Instant::now(),
             blanked: false,
+            dark: false,
             swallowed: HashSet::new(),
             inhibitors: Vec::new(),
             sleep_requested: false,

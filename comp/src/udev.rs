@@ -2020,7 +2020,12 @@ impl BuntState {
                 .iter()
                 .find(|(_, surface)| surface.builtin)
                 .map(|(crtc, _)| *crtc);
-            if let Some(crtc) = builtin {
+            if change.builtin_on {
+                self.set_dark(false);
+            }
+            if !change.builtin_on && outcome.sleep && self.media.needs_display() {
+                self.set_dark(true);
+            } else if let Some(crtc) = builtin {
                 self.set_output_power(crtc, change.builtin_on);
             }
             // 덮개를 닫는 순간 화면에 닿아 있던 손가락은 앱에서 거둔다
@@ -2073,6 +2078,20 @@ impl BuntState {
         if let Err(err) = surface.compositor.clear() {
             tracing::warn!("failed to turn off {name}: {err}");
         }
+    }
+
+    /// Turns only the backlight of the built-in screen off or on. The screen goes on showing its scene, so after the
+    /// lock nothing private can appear when the light comes back
+    fn set_dark(&mut self, dark: bool) {
+        if self.idle.dark == dark {
+            return;
+        }
+        tracing::info!(
+            "the built-in screen gets {} (the video decoder needs the display)",
+            if dark { "dark" } else { "light" }
+        );
+        self.idle.dark = dark;
+        self.session.darken_screen(dark);
     }
 
     /// 덮개로 끈 화면이 Space에 있어야 하는지 다시 맞춘다. 클램쉘로 쓰는 중이면 화면을 뺀 것처럼 Space에서 빼
@@ -2395,6 +2414,26 @@ impl BuntState {
                     }
                     return true;
                 }
+            }
+        }
+        // The touch controller runs on with a screen that is only dark. A hand on it must not wake the device
+        if self.idle.blanked && self.idle.dark {
+            match event {
+                InputEvent::TouchDown { event } => {
+                    self.idle.swallowed.insert(event.slot());
+                    return true;
+                }
+                InputEvent::TouchMotion { .. } | InputEvent::TouchFrame { .. } => return true,
+                InputEvent::TabletToolProximity { .. }
+                | InputEvent::TabletToolAxis { .. }
+                | InputEvent::TabletToolTip { .. }
+                | InputEvent::TabletToolButton { .. } => {
+                    if !pen_leaves {
+                        self.swallow_pen();
+                    }
+                    return true;
+                }
+                _ => {}
             }
         }
         // Volume and media keys of a dark tablet or a headset change the music, not the screen
@@ -2747,17 +2786,26 @@ impl BuntState {
 
     /// 켜진 화면을 모두 끄고, 정한 시간이 지나면 잠근다(lock_when_blanked). 덮개가 끈 화면과 같은 길(set_output_power)이다
     pub(crate) fn idle_blank(&mut self) {
-        let crtcs: Vec<CrtcId> = self
-            .backend
-            .outputs
-            .iter()
-            .filter(|(_, surface)| !surface.off)
-            .map(|(crtc, _)| *crtc)
-            .collect();
-        if crtcs.is_empty() {
+        let needs_display = self.media.needs_display();
+        let mut crtcs = Vec::new();
+        let mut dark = false;
+        for (crtc, surface) in &self.backend.outputs {
+            if surface.off {
+                continue;
+            }
+            if needs_display && surface.builtin {
+                dark = true;
+            } else {
+                crtcs.push(*crtc);
+            }
+        }
+        if crtcs.is_empty() && !dark {
             return;
         }
         tracing::info!("idle: turning {} screen(s) off", crtcs.len());
+        if dark {
+            self.set_dark(true);
+        }
         // 꺼진 동안의 전원 키는 화면만 깨운다: logind가 그 누름으로 재우지 않게 막는다 (logind.rs)
         if let Some(token) = self.idle.power_key_timer.take() {
             self.loop_handle.remove(token);
@@ -2785,6 +2833,12 @@ impl BuntState {
         self.media.reset();
         if let Some(token) = self.idle.lock_timer.take() {
             self.loop_handle.remove(token);
+        }
+        if !self.lid.closed {
+            self.set_dark(false);
+        } else if self.idle.dark {
+            // The end of a sleep turned the backlight on (session.rs)
+            self.session.darken_screen(true);
         }
         if !std::mem::take(&mut self.idle.blanked) {
             return;

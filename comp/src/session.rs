@@ -128,6 +128,11 @@ impl Session {
         self.logind.set_locked_hint(locked);
     }
 
+    /// Turns the backlight off, or back to the brightness before (logind.rs)
+    pub fn darken_screen(&self, dark: bool) {
+        self.logind.darken_screen(dark);
+    }
+
     /// 잠긴 장면을 낸 뒤 잠자기를 놓는다 (session_lock.rs)
     pub fn release_sleep_inhibitor(&self) {
         self.logind.release_sleep_inhibitor();
