@@ -2081,7 +2081,8 @@ impl BuntState {
     }
 
     /// Turns only the backlight of the built-in screen off or on. The screen goes on showing its scene, so after the
-    /// lock nothing private can appear when the light comes back
+    /// lock nothing private can appear when the light comes back. In the dark it runs at its lowest refresh rate: on
+    /// the TB375FC that takes 116 mA more than a screen that is off, and 120 Hz takes 285 mA more
     fn set_dark(&mut self, dark: bool) {
         if self.idle.dark == dark {
             return;
@@ -2092,6 +2093,25 @@ impl BuntState {
         );
         self.idle.dark = dark;
         self.session.darken_screen(dark);
+        let Some((crtc, now, slow)) = self
+            .backend
+            .outputs
+            .iter()
+            .find(|(_, surface)| surface.builtin && !surface.off)
+            .and_then(|(crtc, surface)| {
+                let keys: Vec<_> = surface.modes.iter().map(mode_key).collect();
+                let slow = slowest_mode(&keys, mode_key(&surface.mode))?;
+                Some((*crtc, surface.mode, surface.modes[slow]))
+            })
+        else {
+            return;
+        };
+        // The programs do not learn about the lower rate: it ends before anybody sees the screen again
+        let mode = if dark { slow } else { now };
+        match self.backend.use_mode(crtc, mode) {
+            Ok(()) => self.render_output(crtc),
+            Err(err) => tracing::warn!("failed to change the refresh rate in the dark: {err:?}"),
+        }
     }
 
     /// 덮개로 끈 화면이 Space에 있어야 하는지 다시 맞춘다. 클램쉘로 쓰는 중이면 화면을 뺀 것처럼 Space에서 빼
@@ -3908,6 +3928,16 @@ fn mode_key(mode: &DrmMode) -> (i32, i32, i32) {
     (mode.size.w, mode.size.h, mode.refresh)
 }
 
+/// The mode of the same size with the lowest refresh rate, if it is lower than the one `now`
+fn slowest_mode(modes: &[(i32, i32, i32)], now: (i32, i32, i32)) -> Option<usize> {
+    modes
+        .iter()
+        .enumerate()
+        .filter(|(_, mode)| (mode.0, mode.1) == (now.0, now.1) && mode.2 > 0 && mode.2 < now.2)
+        .min_by_key(|(_, mode)| mode.2)
+        .map(|(index, _)| index)
+}
+
 fn find_mode(modes: &[DrmMode], pin: ModePref) -> Option<DrmMode> {
     modes
         .iter()
@@ -4416,6 +4446,17 @@ mod tests {
         );
         assert_eq!(rotation_transform(180).transform_size(size), size);
         assert_eq!(transform_degrees(Transform::Flipped270), 270);
+    }
+
+    #[test]
+    fn a_dark_screen_takes_the_lowest_rate_of_its_size() {
+        let size = |refresh| (2944, 1840, refresh);
+        let modes = [size(120_000), size(144_000), size(60_000), size(30_000)];
+        assert_eq!(slowest_mode(&modes, size(120_000)), Some(3));
+        assert_eq!(slowest_mode(&modes, size(30_000)), None);
+        assert_eq!(slowest_mode(&[size(60_000)], size(60_000)), None);
+        let other = [size(60_000), (1920, 1080, 24_000)];
+        assert_eq!(slowest_mode(&other, size(60_000)), None);
     }
 
     #[test]
