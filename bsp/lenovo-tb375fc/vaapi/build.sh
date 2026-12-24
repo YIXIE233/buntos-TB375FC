@@ -13,7 +13,7 @@
 # 출력: ~/buntos-build/tb375fc/vaapi-deb/buntos-tb375fc-vaapi_<판>_arm64.deb (mkosi.conf의 PackageDirectories)
 set -euo pipefail
 
-package_version=0.3+buntos1
+package_version=0.4+buntos1
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)

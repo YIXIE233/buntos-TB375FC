@@ -33,8 +33,15 @@
  * picture goes to. Where that matters, the picture waits here for the next one,
  * which shows it, or until somebody asks for its frame.
  *
- * MT6897_VA_DEBUG=1 writes messages, MT6897_VA_NODE names the video device and
- * MT6897_VA_REORDER the reorder depth in the parameter sets (0).
+ * Some applications (Chromium) ask for the dma-buf of a surface before anything
+ * is decoded into it, and use the frame without waiting for it. Such a surface
+ * owns its memory, a buffer object of the GPU, from then on. The decoder writes
+ * the frame straight into it, or it is copied if the decoder lays its frames out
+ * in another way. vaEndPicture() then comes back only when the frame is there.
+ *
+ * MT6897_VA_DEBUG=1 writes messages, MT6897_VA_NODE names the video device,
+ * MT6897_VA_REORDER the reorder depth in the parameter sets (0), and
+ * MT6897_VA_COPY=1 copies every frame of a surface that owns its memory.
  *
  * The structure follows vaapi-mtk-vcp of the MT6895-Mainline project (MIT),
  * which does the same for the sibling SoC and its own kernel driver.
@@ -55,6 +62,8 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <drm/drm_fourcc.h>
+#include <drm/panthor_drm.h>
+#include <linux/dma-buf.h>
 #include <linux/videodev2.h>
 #include <va/va.h>
 #include <va/va_backend.h>
@@ -79,6 +88,9 @@
 #define N_CAP_FIRST	4	/* more are made when pictures wait for one */
 #define MAX_SLICES	8192	/* in a picture */
 
+/* The decoder's frames are laid out in units of this many pixels, across and down */
+#define FRAME_ALIGN	64
+
 #define ID_CONFIG	0x01000000u
 #define ID_CONTEXT	0x02000000u
 #define ID_SURFACE	0x04000000u
@@ -89,6 +101,7 @@
 #define SUBMIT_WAIT_MS	4000
 #define EXPORT_WAIT_MS	2000
 #define CLOSE_WAIT_MS	100
+#define FENCE_WAIT_MS	100
 #define HOLD_MS		500	/* no news from the decoder for this long: it holds a frame back */
 
 enum { S_EMPTY, S_PENDING, S_READY, S_FAILED };
@@ -122,6 +135,9 @@ struct surface {
 	unsigned int ctx_gen;
 	int cap;		/* its capture buffer in that context, or -1 */
 	int fd;			/* the frame as a dma-buf, or -1 */
+	uint64_t own;		/* the memory behind fd is the surface's: a number of its own, or 0 */
+	bool touched;		/* the application has named it for a picture */
+	bool queued;		/* the decoder has its memory */
 	uint32_t stride, lines, size;
 	uint64_t cookie;
 	uint64_t av1_id;	/* the AV1 picture that names this surface as its reference, or 0 */
@@ -161,6 +177,11 @@ struct context {
 	struct v4l2_format cap_fmt;
 	int ncap, queued;
 	int cap_fd[N_CAP];
+	int first;		/* the surface of the first picture, before frames flow */
+	bool import;		/* frames go straight into surfaces that own their memory... */
+	uint64_t slot_own[N_CAP];	/* ...each through the same buffer number every time */
+	uint64_t slot_used[N_CAP];
+	bool slot_busy[N_CAP];
 	uint32_t stride, lines, size;
 	uint64_t seq;
 	int target;		/* the surface of the picture being put together, or -1 */
@@ -183,6 +204,8 @@ struct context {
 	bool have_pic, have_iq;
 	struct slice *slices;
 	int nslices, slices_cap, slices_filled;
+	bool have_loose;	/* bytes that came before the parameters of their slices */
+	size_t loose, loose_len;
 	uint8_t *es;
 	size_t es_cap;
 	uint8_t sps[PS_MAX], pps[PS_MAX];
@@ -202,6 +225,7 @@ struct driver {
 	pthread_mutex_t lock;
 	char node[32];
 	unsigned int gen;
+	uint64_t owns;
 	struct config configs[N_CONFIG];
 	struct context contexts[N_CONTEXT];
 	struct surface surfaces[N_SURFACE];
@@ -253,9 +277,32 @@ static int xioctl(int fd, unsigned long req, void *arg)
 	return r;
 }
 
+static bool env_on(const char *name)
+{
+	const char *e = getenv(name);
+
+	return e && *e && *e != '0';
+}
+
 static struct driver *drv(VADriverContextP ctx)
 {
 	return ctx->pDriverData;
+}
+
+/* Whether a video device that is in use can be the decoder. Its name is not always there to read */
+static bool can_be_decoder(int i)
+{
+	char path[64], name[32] = DECODER_NAME;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "/sys/class/video4linux/video%d/name", i);
+	f = fopen(path, "re");
+	if (f) {
+		if (!fgets(name, sizeof(name), f))
+			name[0] = 0;
+		fclose(f);
+	}
+	return !strncmp(name, DECODER_NAME, strlen(DECODER_NAME));
 }
 
 /* The decoder among the video devices: the number of the node is not fixed */
@@ -274,6 +321,8 @@ static int find_node(char *node, size_t len)
 
 		snprintf(node, len, "/dev/video%d", i);
 		fd = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+		if (fd < 0 && errno == EBUSY && can_be_decoder(i))
+			return 0;	/* it lets in one at a time: somebody plays a video now */
 		if (fd < 0)
 			continue;
 		r = xioctl(fd, VIDIOC_QUERYCAP, &cap);
@@ -348,7 +397,159 @@ static struct context *surface_context(struct driver *d, struct surface *s)
 	return c->used && c->gen == s->ctx_gen ? c : NULL;
 }
 
+/* Surfaces that own their memory */
+
+static uint32_t frame_align(uint32_t v)
+{
+	return (v + FRAME_ALIGN - 1) / FRAME_ALIGN * FRAME_ALIGN;
+}
+
+/* Memory for @s, laid out as the decoder is expected to write its frames */
+static int surface_own(VADriverContextP ctx, struct driver *d, struct surface *s)
+{
+	const struct drm_state *drm = ctx->drm_state;
+	struct drm_panthor_bo_create bo = { .flags = DRM_PANTHOR_BO_WB_MMAP };
+	struct drm_prime_handle prime = { .flags = DRM_CLOEXEC | DRM_RDWR, .fd = -1 };
+	struct drm_gem_close gem = { 0 };
+	int r;
+
+	if (!drm || drm->fd < 0)
+		return -1;
+	s->stride = frame_align(s->width);
+	s->lines = frame_align(s->height);
+	s->size = s->stride * s->lines * 3 / 2;
+	bo.size = s->size;
+	if (xioctl(drm->fd, DRM_IOCTL_PANTHOR_BO_CREATE, &bo) < 0) {
+		dbg("memory for a surface: %s", strerror(errno));
+		return -1;
+	}
+	prime.handle = gem.handle = bo.handle;
+	r = xioctl(drm->fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime);
+	if (r < 0)
+		dbg("memory of a surface as a dma-buf: %s", strerror(errno));
+	xioctl(drm->fd, DRM_IOCTL_GEM_CLOSE, &gem);	/* the dma-buf keeps the memory */
+	if (r < 0)
+		return -1;
+	s->fd = prime.fd;
+	s->own = ++d->owns;
+	return 0;
+}
+
+/*
+ * Memory from outside for @s. Only what vaExportSurfaceHandle() gave away comes
+ * back like this: Chromium keeps its frames when it makes new surfaces.
+ */
+static int surface_import(struct driver *d, struct surface *s, const VASurfaceAttribExternalBuffers *e)
+{
+	uint32_t stride = e->pitches[0], lines = stride ? e->offsets[1] / stride : 0;
+	off_t size;
+	int fd;
+
+	if (e->pixel_format != VA_FOURCC_NV12 || e->num_planes != 2 || e->num_buffers != 1 || !e->buffers ||
+	    e->offsets[0] || !stride || e->pitches[1] != stride || e->offsets[1] % stride ||
+	    stride < (uint32_t)s->width || stride > 2 * MAX_W || lines < (uint32_t)s->height || lines > 2 * MAX_H)
+		return -1;
+	fd = fcntl((int)e->buffers[0], F_DUPFD_CLOEXEC, 0);
+	if (fd < 0)
+		return -1;
+	size = lseek(fd, 0, SEEK_END);
+	if (size < (off_t)(stride * lines * 3 / 2) || size > UINT32_MAX) {
+		close(fd);
+		return -1;
+	}
+	s->stride = stride;
+	s->lines = lines;
+	s->size = size;
+	s->fd = fd;
+	s->own = ++d->owns;
+	return 0;
+}
+
+static int cpu_access(int fd, uint64_t flags)
+{
+	struct dma_buf_sync sync = { .flags = flags };
+	int r, n = 0;
+
+	do {
+		r = xioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+	} while (r < 0 && errno == EAGAIN && n++ < 10);
+	return r;
+}
+
+/* A frame of @c into the memory of @s, whatever the two layouts are */
+static int surface_copy(struct context *c, struct surface *s, int cap_fd)
+{
+	uint32_t w = s->stride < c->stride ? s->stride : c->stride;
+	uint32_t h = s->lines < c->lines ? s->lines : c->lines, y;
+	const uint8_t *src = mmap(NULL, c->size, PROT_READ, MAP_SHARED, cap_fd, 0);
+	uint8_t *dst = mmap(NULL, s->size, PROT_READ | PROT_WRITE, MAP_SHARED, s->fd, 0);
+	int r = -1;
+
+	if (src != MAP_FAILED && dst != MAP_FAILED &&
+	    !cpu_access(cap_fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ) &&
+	    !cpu_access(s->fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE)) {
+		for (y = 0; y < h; y++)
+			memcpy(dst + (size_t)y * s->stride, src + (size_t)y * c->stride, w);
+		for (y = 0; y < h / 2; y++)
+			memcpy(dst + (size_t)(s->lines + y) * s->stride,
+			       src + (size_t)(c->lines + y) * c->stride, w);
+		r = cpu_access(s->fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+		cpu_access(cap_fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+	}
+	if (src != MAP_FAILED)
+		munmap((void *)src, c->size);
+	if (dst != MAP_FAILED)
+		munmap(dst, s->size);
+	return r;
+}
+
 /* The decoder */
+
+/* Give the decoder the memory of @s for a frame */
+static int queue_own(struct context *c, struct surface *s)
+{
+	struct v4l2_plane pl = { 0 };
+	struct v4l2_buffer b = {
+		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, .memory = V4L2_MEMORY_DMABUF,
+		.length = 1, .m.planes = &pl,
+	};
+	struct pollfd gpu = { .fd = s->fd, .events = POLLOUT };
+	int i, slot = -1;
+
+	if (!s->own || s->stride != c->stride || s->lines != c->lines || s->size < c->size) {
+		dbg("a surface with another layout in the middle of the stream");
+		return -1;
+	}
+	/* The number it had before, so that the kernel keeps its mapping, or the one not used for longest */
+	for (i = 0; i < c->ncap; i++) {
+		if (c->slot_busy[i])
+			continue;
+		if (c->slot_own[i] == s->own) {
+			slot = i;
+			break;
+		}
+		if (slot < 0 || c->slot_used[i] < c->slot_used[slot])
+			slot = i;
+	}
+	if (slot < 0)
+		return -1;
+	/* The GPU may still read the last frame in it */
+	if (poll(&gpu, 1, FENCE_WAIT_MS) == 0)
+		dbg("the GPU still uses the memory of a surface");
+	b.index = slot;
+	pl.m.fd = s->fd;
+	pl.length = s->size;
+	if (xioctl(c->fd, VIDIOC_QBUF, &b) < 0) {
+		dbg("queue the memory of a surface: %s", strerror(errno));
+		return -1;
+	}
+	c->slot_own[slot] = s->own;
+	c->slot_used[slot] = c->seq;
+	c->slot_busy[slot] = true;
+	c->queued++;
+	s->queued = true;
+	return 0;
+}
 
 static int queue_cap(struct context *c, int i)
 {
@@ -400,8 +601,9 @@ static int add_cap(struct context *c)
 }
 
 /* The decoder has read the headers: it now says what its frames look like */
-static int start_capture(struct context *c)
+static int start_capture(struct driver *d, struct context *c)
 {
+	struct surface *s = c->first >= 0 ? &d->surfaces[c->first] : NULL;
 	struct v4l2_format *f = &c->cap_fmt;
 	struct v4l2_requestbuffers rb = {
 		.count = N_CAP_FIRST, .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, .memory = V4L2_MEMORY_MMAP,
@@ -426,9 +628,17 @@ static int start_capture(struct context *c)
 		    c->width, c->height);
 		return -1;
 	}
+	c->import = s && s->own && s->stride == c->stride && s->lines == c->lines && s->size >= c->size &&
+		    !env_on("MT6897_VA_COPY");
+	if (c->import) {
+		rb.memory = V4L2_MEMORY_DMABUF;
+		rb.count = N_CAP;
+	}
 	if (xioctl(c->fd, VIDIOC_REQBUFS, &rb) < 0 || rb.count < 1)
 		return -1;
-	for (i = 0; i < rb.count && i < N_CAP; i++) {
+	if (c->import)
+		c->ncap = rb.count < N_CAP ? rb.count : N_CAP;
+	for (i = 0; !c->import && i < rb.count && i < N_CAP; i++) {
 		if (export_cap(c, i) < 0)
 			return -1;
 		c->ncap = i + 1;
@@ -441,8 +651,10 @@ static int start_capture(struct context *c)
 	}
 	c->capturing = true;
 	c->news = now_ms();
-	dbg("frames %ux%u, %u bytes, %d buffers", c->stride, c->lines, c->size, c->ncap);
-	return 0;
+	dbg("frames %ux%u, %u bytes, %d buffers%s", c->stride, c->lines, c->size, c->ncap,
+	    c->import ? " of the application" : s && s->own ? ", copied" : "");
+	/* A first picture that is not shown has no frame: the memory would go to the next one */
+	return c->import && s->state == S_PENDING ? queue_own(c, s) : 0;
 }
 
 static uint64_t tv_to_cookie(const struct timeval *tv)
@@ -465,9 +677,30 @@ static void frame_done(struct driver *d, struct context *c, int ci, int i, uint6
 		else if (s->cookie < cookie && in_order(c))
 			s->state = S_FAILED;	/* frames come in order: this one was skipped */
 	}
+	if (c->import) {
+		/* It has to be the surface whose memory this buffer was: a frame that is missing shifts the rest */
+		c->slot_busy[i] = false;
+		for (k = 0; k < N_SURFACE; k++)
+			if (d->surfaces[k].used && d->surfaces[k].own == c->slot_own[i])
+				d->surfaces[k].queued = false;
+		if (hit && !bad && hit->own == c->slot_own[i]) {
+			hit->state = S_READY;
+			return;
+		}
+		dbg("a frame came in the memory of another surface, or damaged");
+		if (hit)
+			hit->state = S_FAILED;
+		c->failed = true;
+		return;
+	}
 	if (!hit || bad) {
 		if (hit)
 			hit->state = S_FAILED;
+		queue_cap(c, i);
+		return;
+	}
+	if (hit->own) {
+		hit->state = surface_copy(c, hit, c->cap_fd[i]) < 0 ? S_FAILED : S_READY;
 		queue_cap(c, i);
 		return;
 	}
@@ -502,7 +735,8 @@ static void take_frames(struct driver *d, struct context *c, int ci)
 	while (c->capturing) {
 		struct v4l2_plane pl = { 0 };
 		struct v4l2_buffer b = {
-			.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, .memory = V4L2_MEMORY_MMAP,
+			.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+			.memory = c->import ? V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP,
 			.length = 1, .m.planes = &pl,
 		};
 
@@ -512,7 +746,7 @@ static void take_frames(struct driver *d, struct context *c, int ci)
 		c->news = now_ms();
 		if ((int)b.index >= c->ncap)
 			continue;
-		if (!pl.bytesused) {	/* the empty buffer at the end of a stream */
+		if (!pl.bytesused && !c->import) {	/* the empty buffer at the end of a stream */
 			queue_cap(c, b.index);
 			if (c->drain == D_SENT && b.flags & V4L2_BUF_FLAG_LAST) {
 				c->drain = D_DONE;
@@ -542,7 +776,8 @@ static void take_stream_buffers(struct driver *d, struct context *c, int ci)
 			c->out_busy[b.index] = false;
 		if (!(b.flags & V4L2_BUF_FLAG_ERROR))
 			continue;
-		/* The decoder could not read it: no frame will come for it */
+		/* The decoder could not read it: no frame will come for it, and the memory for it stays queued */
+		c->failed |= c->import;
 		for (k = 0; k < N_SURFACE; k++) {
 			struct surface *s = &d->surfaces[k];
 
@@ -553,7 +788,7 @@ static void take_stream_buffers(struct driver *d, struct context *c, int ci)
 	}
 }
 
-static void take_events(struct context *c)
+static void take_events(struct driver *d, struct context *c)
 {
 	struct v4l2_event ev;
 
@@ -564,7 +799,7 @@ static void take_events(struct context *c)
 			/* The application makes a new context for a new size */
 			dbg("the picture changed in the middle of the stream");
 			c->failed = true;
-		} else if (start_capture(c) < 0) {
+		} else if (start_capture(d, c) < 0) {
 			c->failed = true;
 		}
 	}
@@ -587,7 +822,7 @@ static int pump(struct driver *d, struct context *c, int timeout_ms, bool want_o
 		return errno == EINTR ? 1 : -1;
 	if (!r)
 		return 0;
-	take_events(c);
+	take_events(d, c);
 	take_frames(d, c, ci);
 	take_stream_buffers(d, c, ci);
 	if (!(p.revents & (POLLPRI | POLLIN | POLLOUT)))
@@ -653,8 +888,18 @@ static int count_pending(struct driver *d, struct context *c)
 /* Every picture that waits for its frame needs a buffer the decoder can fill */
 static void feed_frames(struct driver *d, struct context *c, int extra)
 {
-	int pending = count_pending(d, c) + extra;
+	int pending = count_pending(d, c) + extra, ci = c - d->contexts, k;
 
+	for (k = 0; c->import && c->capturing && k < N_SURFACE; k++) {
+		struct surface *s = &d->surfaces[k];
+
+		if (!s->used || s->state != S_PENDING || s->ctx != ci || s->ctx_gen != c->gen || s->queued)
+			continue;
+		if (queue_own(c, s) < 0)
+			c->failed = true;
+	}
+	if (c->import)
+		return;
 	while (c->capturing && c->queued < pending && !add_cap(c))
 		;
 }
@@ -669,6 +914,11 @@ static void drain(struct driver *d, struct context *c)
 
 	if (in_order(c) || c->drain != D_NO || !c->capturing || c->failed)
 		return;
+	if (c->import) {	/* the application has the frame already, in its idea: too late */
+		dbg("the decoder holds a frame back");
+		c->failed = true;
+		return;
+	}
 	feed_frames(d, c, 1);	/* one more for the empty buffer at the end */
 	if (xioctl(c->fd, VIDIOC_DECODER_CMD, &cmd) < 0) {
 		dbg("drain: %s", strerror(errno));
@@ -782,6 +1032,7 @@ static void context_close(struct driver *d, struct context *c)
 			continue;
 		if (s->state == S_PENDING)
 			s->state = S_FAILED;
+		s->queued = false;
 		s->cap = -1;	/* the frame lives on in its dma-buf */
 		s->ctx = -1;
 	}
@@ -793,7 +1044,7 @@ static void context_close(struct driver *d, struct context *c)
 		for (i = 0; i < c->nout; i++)
 			if (c->out_map[i])
 				munmap(c->out_map[i], c->out_len);
-		for (i = 0; i < c->ncap; i++)
+		for (i = 0; i < c->ncap && !c->import; i++)
 			close(c->cap_fd[i]);
 		close(c->fd);
 	}
@@ -884,7 +1135,10 @@ static int context_restart(struct driver *d, struct context *c)
 	c->gen = ++d->gen;
 	c->nout = c->ncap = c->queued = 0;
 	memset(c->out_busy, 0, sizeof(c->out_busy));
-	c->capturing = false;
+	c->capturing = c->import = false;
+	memset(c->slot_own, 0, sizeof(c->slot_own));
+	memset(c->slot_used, 0, sizeof(c->slot_used));
+	memset(c->slot_busy, 0, sizeof(c->slot_busy));
 	c->drain = D_NO;
 	if (context_open(d, c) == VA_STATUS_SUCCESS)
 		return 0;
@@ -895,11 +1149,15 @@ static int context_restart(struct driver *d, struct context *c)
 	return -1;
 }
 
-/* What a surface holds goes away, and its frame buffer goes back to the decoder */
+/* What a surface holds goes away, and its frame buffer goes back to the decoder. Its own memory stays */
 static void surface_release(struct driver *d, struct surface *s)
 {
 	struct context *c = surface_context(d, s);
 
+	if (s->own) {
+		s->state = S_EMPTY;
+		return;
+	}
 	if (s->fd >= 0)
 		close(s->fd);
 	s->fd = -1;
@@ -917,9 +1175,12 @@ static void surface_release(struct driver *d, struct surface *s)
  */
 static VAStatus surface_wait(struct driver *d, struct surface *s, uint64_t timeout_ms)
 {
-	uint64_t end = now_ms() + timeout_ms;
+	uint64_t end = now_ms() + timeout_ms, cookie = s->cookie;
+	bool waited = s->state == S_PENDING;
+	unsigned int gen = s->ctx_gen;
+	int ctx = s->ctx;
 
-	while (s->used && s->state == S_PENDING) {
+	while (s->used && s->state == S_PENDING && s->cookie == cookie && s->ctx == ctx && s->ctx_gen == gen) {
 		struct context *c = surface_context(d, s);
 		struct pollfd p = { .events = POLLIN | POLLPRI | POLLOUT };
 		uint64_t now;
@@ -948,9 +1209,9 @@ static VAStatus surface_wait(struct driver *d, struct surface *s, uint64_t timeo
 			poll(&p, 1, end - now > 10 ? 10 : (int)(end - now));
 		pthread_mutex_lock(&d->lock);
 	}
-	if (!s->used)
-		return VA_STATUS_ERROR_INVALID_SURFACE;
-	return s->state == S_FAILED ? VA_STATUS_ERROR_DECODING_ERROR : VA_STATUS_SUCCESS;
+	if (!s->used || (waited && (s->cookie != cookie || s->ctx != ctx || s->ctx_gen != gen)))
+		return VA_STATUS_ERROR_INVALID_SURFACE;	/* it is another one now, or has another picture */
+	return s->state == S_FAILED || (waited && s->state != S_READY) ? VA_STATUS_ERROR_DECODING_ERROR : VA_STATUS_SUCCESS;
 }
 
 /* The start of a VP9 frame: what the driver has to know about it */
@@ -1174,8 +1435,10 @@ static VAStatus va_CreateSurfaces2(VADriverContextP ctx, unsigned int format, un
 				   unsigned int height, VASurfaceID *ids, unsigned int num,
 				   VASurfaceAttrib *attribs, unsigned int num_attribs)
 {
+	const VASurfaceAttribExternalBuffers *ext = NULL;
 	struct driver *d = drv(ctx);
 	unsigned int i, k, made = 0;
+	bool prime = false;
 
 	if (format != VA_RT_FORMAT_YUV420)
 		return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
@@ -1187,13 +1450,16 @@ static VAStatus va_CreateSurfaces2(VADriverContextP ctx, unsigned int format, un
 		if (attribs[i].type == VASurfaceAttribPixelFormat &&
 		    attribs[i].value.value.i != (int)VA_FOURCC_NV12)
 			return VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT;
-		/* Frames are the decoder's own buffers: nothing is brought in from outside */
-		if (attribs[i].type == VASurfaceAttribMemoryType &&
-		    attribs[i].value.value.i != VA_SURFACE_ATTRIB_MEM_TYPE_VA)
-			return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+		if (attribs[i].type == VASurfaceAttribMemoryType) {
+			prime = attribs[i].value.value.i == VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME;
+			if (!prime && attribs[i].value.value.i != VA_SURFACE_ATTRIB_MEM_TYPE_VA)
+				return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+		}
 		if (attribs[i].type == VASurfaceAttribExternalBufferDescriptor)
-			return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
+			ext = attribs[i].value.value.p;
 	}
+	if (prime != !!ext || (prime && num != 1))
+		return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
 	pthread_mutex_lock(&d->lock);
 	for (k = 0; k < N_SURFACE && made < num; k++) {
 		struct surface *s = &d->surfaces[k];
@@ -1207,6 +1473,12 @@ static VAStatus va_CreateSurfaces2(VADriverContextP ctx, unsigned int format, un
 		s->ctx = -1;
 		s->cap = -1;
 		s->fd = -1;
+		if (ext && surface_import(d, s, ext) < 0) {
+			dbg("memory that did not come from a surface of this driver");
+			s->used = false;
+			pthread_mutex_unlock(&d->lock);
+			return VA_STATUS_ERROR_INVALID_PARAMETER;
+		}
 		ids[made++] = ID_SURFACE + k;
 	}
 	if (made < num) {
@@ -1240,6 +1512,9 @@ static VAStatus va_DestroySurfaces(VADriverContextP ctx, VASurfaceID *ids, int n
 			continue;
 		}
 		surface_release(d, s);
+		if (s->own)
+			close(s->fd);
+		s->own = 0;
 		s->used = false;
 	}
 	pthread_mutex_unlock(&d->lock);
@@ -1298,9 +1573,11 @@ static VAStatus va_ExportSurfaceHandle(VADriverContextP ctx, VASurfaceID id, uin
 		pthread_mutex_unlock(&d->lock);
 		return VA_STATUS_ERROR_INVALID_SURFACE;
 	}
-	/* The application asks for the frame before it waits for it */
+	/* The application asks for the frame before it waits for it, or for the memory before there is a frame */
 	st = surface_wait(d, s, EXPORT_WAIT_MS);
-	if (st == VA_STATUS_SUCCESS && s->state != S_READY)
+	if (st == VA_STATUS_SUCCESS && !s->touched && !s->own && surface_own(ctx, d, s) < 0)
+		st = VA_STATUS_ERROR_ALLOCATION_FAILED;
+	if (st == VA_STATUS_SUCCESS && !s->own && s->state != S_READY)
 		st = VA_STATUS_ERROR_INVALID_SURFACE;	/* nothing was decoded into it */
 	if (st != VA_STATUS_SUCCESS) {
 		dbg("export of surface %#x: state %d, status %#x", id, s->state, st);
@@ -1372,7 +1649,7 @@ static VAStatus va_CreateContext(VADriverContextP ctx, VAConfigID config, int wi
 		c->fourcc = profile_fourcc(cfg->profile);
 		c->width = width;
 		c->height = height;
-		c->target = -1;
+		c->target = c->first = -1;
 		st = context_open(d, c);
 		if (st != VA_STATUS_SUCCESS)
 			break;
@@ -1537,19 +1814,23 @@ static VAStatus va_BeginPicture(VADriverContextP ctx, VAContextID context, VASur
 	} else {
 		/* Whatever the surface held is no longer wanted */
 		surface_release(d, s);
+		s->touched = true;
 		s->ctx = c - d->contexts;
 		s->ctx_gen = c->gen;
 		s->av1_id = 0;
 		c->target = s - d->surfaces;
 		c->au_len = 0;
-		c->have_pic = c->have_iq = false;
+		c->have_pic = c->have_iq = c->have_loose = false;
 		c->nslices = c->slices_filled = 0;
 	}
 	pthread_mutex_unlock(&d->lock);
 	return st;
 }
 
-/* The parameters of the slices of H.264 or HEVC, or of the tiles of AV1, before their bytes */
+/*
+ * The parameters of the slices of H.264 or HEVC, or of the tiles of AV1. They
+ * come before their bytes, or behind them (AV1 in Chromium).
+ */
 static VAStatus take_slice_params(struct context *c, const struct buffer *b)
 {
 	bool h264 = c->fourcc == V4L2_PIX_FMT_H264, av1 = c->fourcc == V4L2_PIX_FMT_AV1;
@@ -1587,6 +1868,12 @@ static VAStatus take_slice_params(struct context *c, const struct buffer *b)
 			s->row = tile.tile_row;
 			s->col = tile.tile_column;
 		}
+		if (c->have_loose) {
+			if (s->offset > c->loose_len || s->len > c->loose_len - s->offset)
+				return VA_STATUS_ERROR_INVALID_PARAMETER;
+			s->offset += c->loose;
+			c->slices_filled++;
+		}
 		c->nslices++;
 	}
 	return VA_STATUS_SUCCESS;
@@ -1598,8 +1885,12 @@ static VAStatus take_slice_data(struct context *c, size_t len)
 	size_t start = c->au_len;
 	int i;
 
-	if (c->slices_filled == c->nslices)
-		return VA_STATUS_ERROR_INVALID_PARAMETER;
+	c->have_loose = c->slices_filled == c->nslices;
+	if (c->have_loose) {
+		c->loose = start;
+		c->loose_len = len;
+		return VA_STATUS_SUCCESS;
+	}
 	for (i = c->slices_filled; i < c->nslices; i++) {
 		struct slice *s = &c->slices[i];
 
@@ -1929,8 +2220,10 @@ static bool av1_picture(struct driver *d, struct context *c, struct picture *p)
 	if (!ref || !out)
 		goto refuse;
 	p->s = out;
-	if (out != ref)
+	if (out != ref) {
 		surface_release(d, out);
+		out->touched = true;
+	}
 	ref->av1_id = out->av1_id = 0;
 	for (i = 0; i < AV1_SLOTS; i++) {
 		struct surface *s = get_surface(d, a->va.ref_frame_map[i]);
@@ -2016,6 +2309,7 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 	struct context *c;
 	struct surface *s;
 	uint64_t cookie, end;
+	unsigned int gen;
 	int ci, k;
 	bool vp9, ok;
 
@@ -2064,7 +2358,8 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 		goto out;
 	}
 	s->ctx = ci;
-	s->ctx_gen = c->gen;
+	s->ctx_gen = gen = c->gen;
+	c->first = s - d->surfaces;
 
 	cookie = ++c->seq;
 	if (p.hold) {
@@ -2072,22 +2367,28 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 		s->cookie = c->last_cookie = cookie;
 		c->last_state = L_HELD;
 		st = VA_STATUS_SUCCESS;
-		goto out;
+		goto wait;
 	}
 	if (p.shown) {
 		s->state = S_PENDING;
 		s->cookie = cookie;
 		feed_frames(d, c, 0);
+		if (c->failed) {
+			s->state = S_FAILED;
+			goto out;
+		}
 	}
 	if (submit(d, c, p.data, p.len, cookie) < 0) {
-		if (!vp9)
-			c->failed = true;	/* the pictures after it would refer to it */
+		/* The pictures after it would refer to it, or get into the memory queued for it */
+		if (!vp9 || c->import)
+			c->failed = true;
 		s->state = S_FAILED;
 		goto out;
 	}
 	if (p.again) {
 		/* Decoded and not shown: have the decoder put it out all the same */
 		if (submit(d, c, &p.again, 1, cookie) < 0) {
+			c->failed |= c->import;
 			s->state = S_FAILED;
 			goto out;
 		}
@@ -2118,6 +2419,15 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 	}
 	take_frames(d, c, ci);
 	st = VA_STATUS_SUCCESS;
+wait:
+	/* Nobody is going to ask whether the frame is there. The lock is not held all the time: look again */
+	if (s->own && s->state == S_PENDING) {
+		st = surface_wait(d, s, SUBMIT_WAIT_MS);
+		if (st != VA_STATUS_SUCCESS && c->used && c->gen == gen)
+			c->failed = true;
+	} else if (s->own && s->state == S_FAILED) {
+		st = VA_STATUS_ERROR_DECODING_ERROR;
+	}
 out:
 	pthread_mutex_unlock(&d->lock);
 	return st;
@@ -2231,6 +2541,8 @@ static VAStatus va_GetImage(VADriverContextP ctx, VASurfaceID surface, int x, in
 		pthread_mutex_unlock(&d->lock);
 		return VA_STATUS_ERROR_OPERATION_FAILED;
 	}
+	if (s->own)
+		cpu_access(s->fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
 	dst = b->data;
 	for (row = 0; row < height; row++)
 		memcpy(dst + im->va.offsets[0] + (size_t)row * im->va.pitches[0],
@@ -2239,6 +2551,8 @@ static VAStatus va_GetImage(VADriverContextP ctx, VASurfaceID surface, int x, in
 		memcpy(dst + im->va.offsets[1] + (size_t)row * im->va.pitches[1],
 		       src + (size_t)s->stride * s->lines + (size_t)(y / 2 + row) * s->stride + x,
 		       (width + 1) & ~1u);
+	if (s->own)
+		cpu_access(s->fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
 	munmap((void *)src, s->size);
 	pthread_mutex_unlock(&d->lock);
 	return VA_STATUS_SUCCESS;

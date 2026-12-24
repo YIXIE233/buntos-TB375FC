@@ -32,7 +32,16 @@ test: ps-test av1-test
 	./ps-test
 	./av1-test
 
-clean:
-	rm -f mt6897_vdec_drv_video.so va-vp9-test ps-test av1-test
+# A stand-in for the decoder: mock/test.sh compares the frames of all codecs without a tablet. Needs libavcodec-dev
+mock: mock/mock-vdec.so mock/export-first.so
 
-.PHONY: all test clean
+mock/mock-vdec.so: mock/mock-vdec.c
+	$(CC) $(CFLAGS) $(WARN) -Wno-maybe-uninitialized $(shell pkg-config --cflags libdrm) -fPIC -shared -o $@ $< $(shell pkg-config --libs libavcodec libavutil) -ldl
+
+mock/export-first.so: mock/export-first.c
+	$(CC) $(CFLAGS) $(WARN) $(VA_CFLAGS) -fPIC -shared -o $@ $< $(VA_LIBS) -ldl
+
+clean:
+	rm -f mt6897_vdec_drv_video.so va-vp9-test ps-test av1-test mock/*.so
+
+.PHONY: all mock test clean
