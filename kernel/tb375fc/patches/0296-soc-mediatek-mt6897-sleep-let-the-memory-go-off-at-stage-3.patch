@@ -39,7 +39,7 @@ index 79461af..be25b28 100644
  #define ACT_GET			4
  #define SPM_SPI			0x140	/* mediatek,sleep in stock DT */
  
-+/* Which peripherals may hold a resource on in a sleep, a mask per resource */
++/* Peripheral mask of a resource: in the high word for SET and CLR, in the low word for GET */
 +#define PERI_RES(res)		((u64)(res) << 32)
 +#define PERI_RES_SYSPLL		2
 +#define PERI_RES_DDREN		4
@@ -77,7 +77,7 @@ index 79461af..be25b28 100644
 +	int res;
 +
 +	for (res = PERI_RES_SYSPLL; res <= PERI_RES_DDREN; res++) {
-+		now = mt6897_lpm_smc(PERI_REQ_SETTING, ACT_GET, PERI_RES(res), 0);
++		now = mt6897_lpm_smc(PERI_REQ_SETTING, ACT_GET, res, 0);
 +		if (now & ~PERI_MASK) {
 +			pr_warn("mt6897-sleep: can't read the mask of resource %d: %ld\n",
 +				res, (long)now);
@@ -88,7 +88,7 @@ index 79461af..be25b28 100644
 +
 +		mt6897_lpm_smc(PERI_REQ_SETTING, ACT_CLR, PERI_RES(res), PERI_UART3);
 +		released |= BIT(res);
-+		now = mt6897_lpm_smc(PERI_REQ_SETTING, ACT_GET, PERI_RES(res), 0);
++		now = mt6897_lpm_smc(PERI_REQ_SETTING, ACT_GET, res, 0);
 +		if (now & PERI_UART3)
 +			pr_warn("mt6897-sleep: UART3 still holds resource %d\n", res);
 +	}
