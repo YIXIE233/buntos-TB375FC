@@ -8,6 +8,8 @@ mod agent;
 mod agent_guard;
 // AI 대상 강조 테두리
 mod agent_target;
+// The built-in screen turns with the device (iio-sensor-proxy)
+mod auto_rotate;
 mod background_effect;
 mod blur;
 mod caps_lock;

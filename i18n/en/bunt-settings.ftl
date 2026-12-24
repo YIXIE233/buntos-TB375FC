@@ -414,6 +414,8 @@ display-mirror-size = While mirroring, the display size follows { $name }.
 display-mirror-description = Shows the screen of { $name } centered in its own proportions, with black bars in the space left over.
 display-clamshell = Clamshell Mode
 display-clamshell-description = Keep using the external display with the lid closed. Needs an external keyboard or mouse.
+display-auto-rotate = Rotate Automatically
+display-auto-rotate-description = The picture turns when you turn the device. Off keeps the orientation of this moment. With the keyboard cover in use, the picture has the standard orientation.
 display-size = Display Size
 
 keyboard-description = Change key repeat and input sources (Korean, English, and more).

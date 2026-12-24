@@ -13,6 +13,7 @@ use gtk4::{self as gtk, gio, prelude::*};
 
 use crate::{
     bluetooth::Bluetooth,
+    compositor_switch::CompositorSwitch,
     control_editor::{self, Place},
     control_layout::{self, Cell, Layout, Size},
     control_tile::{self, Requests, Tile},
@@ -22,7 +23,6 @@ use crate::{
     network::Network,
     power::Power,
     sound::Sound,
-    stay_awake::StayAwake,
 };
 
 const ICON: &str = "org.buntos.ControlCenter-symbolic";
@@ -37,7 +37,9 @@ pub struct Services {
     pub bluetooth: Bluetooth,
     pub power: Power,
     pub sound: Sound,
-    pub stay_awake: StayAwake,
+    pub stay_awake: CompositorSwitch,
+    /// The built-in screen turns with the device. No state without an accelerometer
+    pub auto_rotate: CompositorSwitch,
 }
 
 pub fn notification_settings() -> Option<gio::Settings> {

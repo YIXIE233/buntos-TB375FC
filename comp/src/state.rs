@@ -192,6 +192,8 @@ pub struct BuntState {
     pub keyboard_kinds: crate::keyboard_kind::KeyboardKinds,
     /// 덮개와 클램쉘 모드 (lid.rs)
     pub lid: crate::lid::Lid,
+    /// The built-in screen turns with the device (auto_rotate.rs)
+    pub auto_rotate: crate::auto_rotate::AutoRotate,
     /// 쓰지 않을 때 화면 끄기 (idle.rs)
     pub idle: crate::idle::Idle,
     /// Media players that keep the device awake (media.rs)
@@ -423,6 +425,7 @@ impl BuntState {
             caps_timer: None,
             keyboard_kinds: crate::keyboard_kind::KeyboardKinds::default(),
             lid: crate::lid::Lid::default(),
+            auto_rotate: crate::auto_rotate::AutoRotate::default(),
             idle: crate::idle::Idle::with_stay_awake(prefs.stay_awake.unwrap_or(false)),
             media: crate::media::Media::start(),
             modifier_chord: None,
@@ -2620,6 +2623,7 @@ impl BuntState {
             Request::PrimaryOutput { name } => self.set_primary_output(&name),
             Request::OutputMirror { name, source } => self.set_output_mirror(&name, &source),
             Request::Clamshell(enabled) => self.set_clamshell(enabled),
+            Request::AutoRotate(enabled) => self.set_auto_rotate(enabled),
             Request::Idle { blank, sleep } => self.set_idle_times(blank, sleep),
             Request::StayAwake(on) => self.set_stay_awake(on),
             Request::LockAfter(secs) => self.set_lock_after(secs),

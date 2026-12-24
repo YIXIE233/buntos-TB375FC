@@ -20,6 +20,9 @@ pub struct Prefs {
     /// 클램쉘 모드 (lid.rs): 덮개를 닫아도 바깥 화면으로 계속 쓴다. 없으면 켬. 표보다 앞에 와야 한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clamshell: Option<bool>,
+    /// The built-in screen turns with the device (auto_rotate.rs). On if missing. Must stand before the tables
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_rotate: Option<bool>,
     /// 사람의 입력이 이만큼(초) 없으면 화면을 끈다 (idle.rs). 없으면 기본값, 0이면 끄지 않는다. 표보다 앞에 와야
     /// 한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -305,6 +308,15 @@ mod tests {
         let text = toml::to_string(&prefs).unwrap();
         assert!(
             text.find("clamshell").unwrap() < text.find("[[output]]").unwrap(),
+            "{text}"
+        );
+        assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
+        // The same for the switch for the automatic rotation
+        assert_eq!(prefs.auto_rotate, None);
+        prefs.auto_rotate = Some(false);
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(
+            text.find("auto_rotate").unwrap() < text.find("[[output]]").unwrap(),
             "{text}"
         );
         assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);

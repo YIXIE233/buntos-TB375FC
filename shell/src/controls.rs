@@ -241,7 +241,7 @@ const CALCULATOR: &str = "org.gnome.Calculator.desktop";
 const SLEEP_ICON: &str = "org.buntos.Sleep-symbolic";
 
 /// 모든 제어 항목. 분류 안에서 이 차례로 보인다
-pub static CONTROLS: [Control; 15] = [
+pub static CONTROLS: [Control; 16] = [
     Control {
         present: |services| services.network.has_wifi() || services.network.available(),
         ..switch(
@@ -278,6 +278,18 @@ pub static CONTROLS: [Control; 15] = [
             Group::Display,
             |_, tr| State::switch(tr, backlight::auto_enabled()),
             |_, on| backlight::set_auto(on),
+        )
+    },
+    Control {
+        on_icon: Some("rotation-allowed-symbolic"),
+        present: |services| services.auto_rotate.current().is_some(),
+        ..switch(
+            "auto-rotate",
+            "cc-auto-rotate",
+            "rotation-locked-symbolic",
+            Group::Display,
+            |services, tr| State::switch(tr, services.auto_rotate.current() == Some(true)),
+            |services, on| services.auto_rotate.set(on),
         )
     },
     slider(
@@ -474,7 +486,9 @@ pub fn subscribe(services: &Services, changed: impl Fn() + Clone + 'static) {
     services.bluetooth.subscribe(move |_| listener());
     let listener = changed.clone();
     services.power.subscribe(move |_| listener());
-    services.stay_awake.subscribe(move |_| changed());
+    let listener = changed.clone();
+    services.stay_awake.subscribe(move |_| listener());
+    services.auto_rotate.subscribe(move |_| changed());
 }
 
 #[cfg(test)]

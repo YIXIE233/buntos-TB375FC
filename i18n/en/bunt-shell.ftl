@@ -156,6 +156,7 @@ cc-unavailable = Unavailable
 cc-focus = Do Not Disturb
 cc-dark-mode = Dark Mode
 cc-auto-brightness = Automatic Brightness
+cc-auto-rotate = Rotate Automatically
 cc-low-power = Low Power Mode
 cc-stay-awake = Stay Awake
 cc-display = Display

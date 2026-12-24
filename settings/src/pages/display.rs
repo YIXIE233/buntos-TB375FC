@@ -463,6 +463,9 @@ struct DisplayPage {
     /// 클램쉘 모드 (GetClamshell). 예전 컴포지터는 없다
     clamshell: RefCell<Option<Clamshell>>,
     clamshell_subscription: RefCell<Option<gio::SignalSubscription>>,
+    /// The switch for the automatic rotation (GetAutoRotate). None without an accelerometer or with an old compositor
+    auto_rotate: Cell<Option<bool>>,
+    auto_rotate_subscription: RefCell<Option<gio::SignalSubscription>>,
 }
 
 /// 컴포지터의 클램쉘 모드 (GetClamshell: 켬, 덮개 스위치 있음, 덮개 닫힘, 클램쉘 중)
@@ -491,6 +494,8 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         sheet: RefCell::new(None),
         clamshell: RefCell::new(None),
         clamshell_subscription: RefCell::new(None),
+        auto_rotate: Cell::new(None),
+        auto_rotate_subscription: RefCell::new(None),
     });
     // 컴포지터가 나중에 API를 열 수도 있으니 보일 때마다 다시 읽는다
     let weak = Rc::downgrade(&page);
@@ -543,6 +548,21 @@ impl DisplayPage {
             },
         );
         self.clamshell_subscription.replace(Some(clamshell));
+        // The control center has the same switch
+        let weak = Rc::downgrade(&self);
+        let auto_rotate = dbus::subscribe(
+            &bus,
+            Some(COMPOSITOR),
+            Some(COMPOSITOR_INTERFACE),
+            Some("AutoRotateChanged"),
+            None,
+            move |_| {
+                if let Some(page) = weak.upgrade() {
+                    page.schedule_refresh();
+                }
+            },
+        );
+        self.auto_rotate_subscription.replace(Some(auto_rotate));
         self.compositor
             .replace(Some(Remote::new(&bus, COMPOSITOR, COMPOSITOR_PATH)));
         self.refresh().await;
@@ -578,14 +598,22 @@ impl DisplayPage {
                     .ok()
                     .and_then(|reply| reply.get::<(bool, bool, bool, bool)>())
                     .map(|(enabled, available, _, _)| Clamshell { enabled, available });
+                let auto_rotate = compositor
+                    .call(COMPOSITOR_INTERFACE, "GetAutoRotate", None)
+                    .await
+                    .ok()
+                    .and_then(|reply| reply.get::<(bool, bool)>())
+                    .and_then(|(enabled, available)| available.then_some(enabled));
                 if *self.outputs.borrow() == outputs
                     && *self.clamshell.borrow() == clamshell
+                    && self.auto_rotate.get() == auto_rotate
                     && self.content.first_child().is_some()
                 {
                     return;
                 }
                 self.outputs.replace(outputs);
                 self.clamshell.replace(clamshell);
+                self.auto_rotate.set(auto_rotate);
                 self.update_sheet();
                 self.render();
             }
@@ -637,6 +665,7 @@ impl DisplayPage {
         self.output_group(tr, output, &outputs);
         if output.builtin {
             self.brightness_group();
+            self.auto_rotate_group(tr);
             self.clamshell_group(tr);
         }
         self.advanced_group(tr, output, &outputs);
@@ -768,6 +797,24 @@ impl DisplayPage {
                 .collect();
             canvas.set_screens(screens, None);
         }
+    }
+
+    /// The built-in screen turns with the device (auto_rotate.rs of the compositor). Hidden without an accelerometer
+    fn auto_rotate_group(self: &Rc<Self>, tr: &Translations) {
+        let Some(enabled) = self.auto_rotate.get() else {
+            return;
+        };
+        let list = widgets::group(&self.content, None, None);
+        let (row, switch) = widgets::switch_row(
+            &tr.get("display-auto-rotate"),
+            Some(&tr.get("display-auto-rotate-description")),
+        );
+        switch.set_active(enabled);
+        let page = self.clone();
+        switch.connect_active_notify(move |switch| {
+            page.call_compositor("SetAutoRotate", (switch.is_active(),).to_variant());
+        });
+        list.append(&row);
     }
 
     /// 클램쉘 모드: 덮개를 닫아도 바깥 화면과 바깥 키보드·마우스로 계속 쓴다(컴포지터의 lid.rs). 덮개 스위치가 없는
@@ -968,6 +1015,8 @@ impl DisplayPage {
         if let Some(index) = ROTATIONS.iter().position(|degrees| *degrees == rotation) {
             dropdown.set_selected(index as u32);
         }
+        // The device decides while the automatic rotation is on
+        dropdown.set_sensitive(!(output.builtin && self.auto_rotate.get() == Some(true)));
         let page = self.clone();
         let (name, label) = (output.name.clone(), output.label(tr));
         dropdown.connect_selected_notify(move |dropdown| {

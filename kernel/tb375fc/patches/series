@@ -421,3 +421,5 @@
 # 0297, 0298: Bluetooth gets no clock after firmware own, because PCIe holds the shared request. Only with sleep_fw_own
 0297-dt-bindings-net-bluetooth-mt6897-add-the-clock-request-entry.patch
 0298-Bluetooth-btmtkbeif-wake-BGF-up-after-firmware-own.patch
+# 0310: the accelerometer of the sensor hub, for a picture that turns with the tablet. Off by default (tb375fc_scp.accel)
+0310-iio-light-tb375fc-scp-add-the-accelerometer.patch

@@ -404,6 +404,8 @@ display-mirror-size = 镜像时，显示大小跟随 { $name }。
 display-mirror-description = 按原比例居中显示 { $name } 的画面，空余部分显示为黑边。
 display-clamshell = 合盖模式
 display-clamshell-description = 合上机盖后继续使用外接显示器。需要外接键盘或鼠标。
+display-auto-rotate = 自动旋转
+display-auto-rotate-description = 转动设备时，画面随之旋转。关闭后保持当前方向。使用键盘保护套时为标准方向。
 display-size = 显示大小
 
 keyboard-description = 更改按键重复和输入法（韩语、英语等）。

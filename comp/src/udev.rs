@@ -65,7 +65,7 @@ use smithay::{
     output::{Mode as WlMode, Output, PhysicalProperties, Scale as OutputScale},
     reexports::{
         calloop::{
-            EventLoop, RegistrationToken,
+            EventLoop, RegistrationToken, channel,
             timer::{TimeoutAction, Timer},
         },
         drm::{
@@ -700,6 +700,18 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
         })
         .map_err(|err| err.error)?;
 
+    // The accelerometer (auto_rotate.rs). The loop below turns the screen
+    let (orientations, sensor_events) = channel::channel();
+    event_loop
+        .handle()
+        .insert_source(sensor_events, |event, _, state| {
+            if let channel::Event::Msg(event) = event {
+                state.auto_rotate.event(event);
+            }
+        })
+        .map_err(|err| err.error)?;
+    state.auto_rotate.start(orientations);
+
     let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(
         state.backend.session.clone().into(),
     );
@@ -764,6 +776,9 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
                 // 다른 가상 터미널로 가면 누르고 있던 키와 단추를 떼는 이벤트가 오지 않는다 (agent_guard.rs)
                 state.agent_guard.human.release_all();
                 state.caps_key.forget();
+                state.auto_rotate.session_active = false;
+                // libinput tells the state of the switch again when the session comes back, but only if it is on
+                state.auto_rotate.tablet_mode = false;
                 if let Some(floor) = &mut state.backend.frame_floor {
                     floor.release(Instant::now());
                 }
@@ -773,6 +788,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
                     tracing::warn!("failed to resume libinput");
                 }
                 wake_input.ping();
+                state.auto_rotate.session_active = true;
                 for card in state.backend.cards.values_mut() {
                     if let Err(err) = card.drm.activate(false) {
                         tracing::warn!("failed to activate DRM device {}: {err}", card.name);
@@ -806,6 +822,8 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
         state.popups.cleanup();
         // 글 입력이 켜지거나 꺼졌으면 셸의 화면 키보드에 알린다 (osk.rs). 앱의 요청, 포커스 바꾸기, 잠금이 모두 바꾼다
         state.publish_text_input();
+        // The switch, the screens, the lid, the keyboard cover and the sensor all change it (auto_rotate.rs)
+        state.sync_auto_rotate();
         if let Err(err) = state.display_handle.flush_clients() {
             tracing::warn!("failed to flush clients: {err}");
         }
@@ -1443,14 +1461,76 @@ impl BuntState {
             tracing::warn!("no output named {name}");
             return;
         };
+        self.prefs.output_mut(name).rotation = (degrees != 0).then_some(degrees);
+        // The sensor would turn it back at once
+        if self.backend.outputs[&crtc].builtin && self.auto_rotate.accelerometer() {
+            self.prefs.auto_rotate = Some(false);
+        }
+        self.prefs.save();
+        self.rotate_output(crtc, degrees);
+    }
+
+    /// 화면을 돌리고, 저장하지 않는다. 가로세로가 바뀌므로 배치, 레이어, 창, 앱에 알리는 회전을 다시 맞춘다
+    fn rotate_output(&mut self, crtc: CrtcId, degrees: u32) {
         let output = self.backend.outputs[&crtc].output.clone();
         output.change_current_state(None, Some(rotation_transform(degrees)), None, None);
-        tracing::info!("output {name}: rotated {degrees} degrees");
-        self.prefs.output_mut(name).rotation = (degrees != 0).then_some(degrees);
-        self.prefs.save();
-        // 가로세로가 바뀌므로 배치, 레이어, 창, 앱에 알리는 회전을 다시 맞춘다
+        tracing::info!("output {}: rotated {degrees} degrees", output.name());
         self.output_resized(crtc);
         self.publish_outputs();
+    }
+
+    /// The built-in screen: its CRTC, whether it shows its own picture, and its rotation
+    fn builtin_screen(&self) -> Option<(CrtcId, bool, u32)> {
+        let (crtc, surface) = self
+            .backend
+            .outputs
+            .iter()
+            .find(|(_, surface)| surface.builtin)?;
+        Some((
+            *crtc,
+            !surface.off && surface.mirror_of.is_none(),
+            transform_degrees(surface.output.current_transform()),
+        ))
+    }
+
+    /// Turn the built-in screen if the device was turned (auto_rotate.rs), and tell the settings what changed. Runs
+    /// after each round of the event loop
+    fn sync_auto_rotate(&mut self) {
+        let enabled = self.prefs.auto_rotate.unwrap_or(true);
+        let builtin = self.builtin_screen();
+        let shown = builtin.is_some_and(|(_, shown, _)| shown);
+        let target = self.auto_rotate.update(enabled, shown);
+        if let (Some((crtc, _, current)), Some(degrees)) = (builtin, target)
+            && current != degrees
+        {
+            // A finger or a pen that is down would jump to another place
+            self.cancel_touches();
+            self.end_pen();
+            self.rotate_output(crtc, degrees);
+            self.keep_pointer_on_screens();
+            self.queue_redraw_all();
+        }
+        let state = crate::dbus::AutoRotate {
+            enabled,
+            available: builtin.is_some() && self.auto_rotate.accelerometer(),
+        };
+        if self.dbus.snapshot(|snapshot| snapshot.auto_rotate) != state {
+            self.dbus.update(|snapshot| snapshot.auto_rotate = state);
+            self.dbus.send(Command::AutoRotateChanged(state));
+        }
+    }
+
+    /// The switch in System Settings. Off keeps the orientation of this moment, also for the next login
+    pub fn set_auto_rotate(&mut self, enabled: bool) {
+        self.prefs.auto_rotate = (!enabled).then_some(false);
+        if let Some((crtc, _, degrees)) = self.builtin_screen()
+            && self.auto_rotate.accelerometer()
+        {
+            let name = self.backend.outputs[&crtc].output.name();
+            self.prefs.output_mut(&name).rotation = (!enabled && degrees != 0).then_some(degrees);
+        }
+        self.prefs.save();
+        tracing::info!("automatic rotation {}", if enabled { "on" } else { "off" });
     }
 
     /// 주 디스플레이: 고른 화면이 꽂혀 있으면 그것, 아니면 기기에 붙은 화면, 그것도 없으면 이름순 첫 화면.
@@ -2123,6 +2203,9 @@ impl BuntState {
         };
         if property(lid::INTERNAL_PROPERTY) {
             tracing::info!("internal input device: {} ({name})", device.name());
+            if property("ID_INPUT_KEYBOARD") {
+                self.auto_rotate.keyboards.push(name.clone());
+            }
             self.lid.internal_devices.push(name);
             return;
         }
@@ -2141,6 +2224,7 @@ impl BuntState {
     fn lid_device_removed(&mut self, device: &InputDevice) {
         let name = device.sysname();
         self.lid.internal_devices.retain(|known| known != name);
+        self.auto_rotate.keyboards.retain(|known| known != name);
         let before = self.lid.external_devices.len();
         self.lid.external_devices.retain(|known| known != name);
         if self.lid.external_devices.len() != before {
@@ -2168,6 +2252,9 @@ impl BuntState {
                 self.update_lid();
                 // 덮개를 여닫는 것도 사람이 한 일이다: 쓰지 않을 때 끈 화면을 깨운다
                 self.idle_wake();
+            }
+            if event.switch() == Some(Switch::TabletMode) {
+                self.auto_rotate.tablet_mode = event.switch_state() == SwitchState::On;
             }
             return true;
         }

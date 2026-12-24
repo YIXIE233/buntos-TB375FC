@@ -156,6 +156,7 @@ cc-unavailable = 사용할 수 없음
 cc-focus = 방해 금지
 cc-dark-mode = 다크 모드
 cc-auto-brightness = 자동 밝기
+cc-auto-rotate = 자동 회전
 cc-low-power = 저전력 모드
 cc-stay-awake = 깨어 있기
 cc-display = 디스플레이

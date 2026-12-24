@@ -428,6 +428,8 @@ display-mirror-size =
 display-mirror-description = { $name }의 화면을 비율을 지켜 가운데에 보이고, 남는 곳은 검게 둡니다.
 display-clamshell = 클램쉘 모드
 display-clamshell-description = 덮개를 닫아도 바깥 디스플레이로 계속 씁니다. 바깥 키보드나 마우스가 있어야 합니다.
+display-auto-rotate = 자동 회전
+display-auto-rotate-description = 기기를 돌리면 화면도 돌아갑니다. 끄면 지금 방향을 유지합니다. 키보드 커버를 쓰는 동안에는 표준 방향입니다.
 display-size = 화면 크기
 
 keyboard-description = 키 반복과 입력 소스(한글, 영문 등)를 바꿉니다.

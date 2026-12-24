@@ -156,6 +156,7 @@ cc-unavailable = 不可用
 cc-focus = 勿扰模式
 cc-dark-mode = 深色模式
 cc-auto-brightness = 自动调节亮度
+cc-auto-rotate = 自动旋转
 cc-low-power = 低电量模式
 cc-stay-awake = 保持唤醒
 cc-display = 显示器

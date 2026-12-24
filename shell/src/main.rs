@@ -20,6 +20,8 @@ mod config;
 mod context_menu;
 // 내장 화면의 밝기와 자동 밝기
 mod backlight;
+// The switches that the compositor holds: Stay Awake, the automatic rotation
+mod compositor_switch;
 // 제어 센터: 항목의 목록(controls), 놓은 자리(control_layout), 모양(control_tile), 편집 화면(control_editor)
 mod control_center;
 mod control_editor;
@@ -83,9 +85,9 @@ use gtk4::{self as gtk, gio, glib, prelude::*};
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 
 use crate::{
-    bluetooth::Bluetooth, config::Config, control_center::Services, input_source::InputSources,
-    launcher::Launcher, network::Network, notifications::Notifications, power::Power, sound::Sound,
-    stay_awake::StayAwake, toplevels::Toplevels,
+    bluetooth::Bluetooth, compositor_switch::CompositorSwitch, config::Config,
+    control_center::Services, input_source::InputSources, launcher::Launcher, network::Network,
+    notifications::Notifications, power::Power, sound::Sound, toplevels::Toplevels,
 };
 
 const APP_ID: &str = "org.buntos.Shell";
@@ -142,7 +144,8 @@ fn main() -> glib::ExitCode {
             bluetooth: Bluetooth::start(),
             power: Power::start(),
             sound: Sound::start(),
-            stay_awake: StayAwake::start(),
+            stay_awake: CompositorSwitch::start("StayAwake"),
+            auto_rotate: CompositorSwitch::start("AutoRotate"),
         };
         // 배터리가 20, 10, 5 %로 내려가면 알린다
         crate::power::watch_low_battery(&services.power, &tr);

@@ -127,6 +127,15 @@ pub struct Clamshell {
     pub active: bool,
 }
 
+/// The automatic rotation (auto_rotate.rs, GetAutoRotate)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AutoRotate {
+    /// The switch in System Settings
+    pub enabled: bool,
+    /// There is an accelerometer. Without one, System Settings hides the switch
+    pub available: bool,
+}
+
 /// 연결된 포인터 장치 하나 (마우스, 터치패드 등). 입력 노드가 아니라 물리 장치 하나다 (pointer_list.rs)
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PointerDevice {
@@ -199,6 +208,8 @@ pub struct Snapshot {
     pub agent: AgentStatus,
     /// 클램쉘 모드 (lid.rs)
     pub clamshell: Clamshell,
+    /// The automatic rotation (auto_rotate.rs)
+    pub auto_rotate: AutoRotate,
     /// 화면을 끄기까지와 배터리일 때 잠들기까지의 초. 0이면 하지 않는다 (idle.rs)
     pub idle: (u32, u32),
     /// 깨어 있기 (idle.rs)
@@ -644,6 +655,8 @@ pub enum Request {
     AgentPaused(bool),
     /// 시스템 설정의 클램쉘 모드 스위치 (lid.rs)
     Clamshell(bool),
+    /// The switch for the automatic rotation in System Settings and the control center (auto_rotate.rs)
+    AutoRotate(bool),
     /// 시스템 설정의 화면 끄기와 자동 잠자기 시간 (idle.rs). 초, 0이면 하지 않는다
     Idle {
         blank: u32,
@@ -662,6 +675,8 @@ pub enum Command {
     OutputsChanged,
     /// ClamshellChanged 신호를 보낸다
     ClamshellChanged,
+    /// Send the signal AutoRotateChanged
+    AutoRotateChanged(AutoRotate),
     /// StayAwakeChanged 신호를 보낸다
     StayAwakeChanged(bool),
     /// PointerDevicesChanged 신호를 보낸다
@@ -810,6 +825,11 @@ fn run(api: Api, commands: mpsc::Receiver<Command>) {
         match command {
             Command::OutputsChanged => emit(&connection, "OutputsChanged", &()),
             Command::ClamshellChanged => emit(&connection, "ClamshellChanged", &()),
+            Command::AutoRotateChanged(state) => emit(
+                &connection,
+                "AutoRotateChanged",
+                &(state.enabled, state.available),
+            ),
             Command::StayAwakeChanged(on) => emit(&connection, "StayAwakeChanged", &(on,)),
             Command::PointerDevicesChanged => emit(&connection, "PointerDevicesChanged", &()),
             Command::ToggleInputMethod => {
@@ -1259,6 +1279,17 @@ impl Api {
     /// 클램쉘 모드를 켜거나 끈다. 다음 로그인에도 쓴다
     fn set_clamshell(&self, enabled: bool) -> fdo::Result<()> {
         self.request(Request::Clamshell(enabled))
+    }
+
+    /// The automatic rotation of the built-in screen: (on, there is an accelerometer). AutoRotateChanged tells a change
+    fn get_auto_rotate(&self) -> (bool, bool) {
+        let state = self.snapshot.lock().unwrap().auto_rotate;
+        (state.enabled, state.available)
+    }
+
+    /// Turn the automatic rotation on, or off. Off keeps the orientation of this moment. Also for the next login
+    fn set_auto_rotate(&self, enabled: bool) -> fdo::Result<()> {
+        self.request(Request::AutoRotate(enabled))
     }
 
     /// 쓰지 않을 때 (화면을 끄기까지의 초, 배터리일 때 잠들기까지의 초). 0이면 하지 않는다 (idle.rs)
@@ -2401,6 +2432,14 @@ impl Api {
     #[zbus(signal)]
     async fn clamshell_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
+    /// The switch for the automatic rotation changed, or an accelerometer came or went (GetAutoRotate)
+    #[zbus(signal)]
+    async fn auto_rotate_changed(
+        emitter: &SignalEmitter<'_>,
+        enabled: bool,
+        available: bool,
+    ) -> zbus::Result<()>;
+
     /// 포인터 장치를 연결하거나 뺀 뒤 보낸다
     #[zbus(signal)]
     async fn pointer_devices_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
@@ -3021,6 +3060,25 @@ mod tests {
         assert!(
             matches!(next(), Request::OutputRotation { name, degrees } if name == "DP-2" && degrees == 0)
         );
+
+        // The automatic rotation: the copy, the signal, and the switch
+        let auto_rotate = || proxy.call::<_, _, (bool, bool)>("GetAutoRotate", &());
+        assert_eq!(auto_rotate().unwrap(), (false, false));
+        let mut signals = proxy.receive_signal("AutoRotateChanged").unwrap();
+        let state = AutoRotate {
+            enabled: true,
+            available: true,
+        };
+        service.update(|snapshot| snapshot.auto_rotate = state);
+        service.send(Command::AutoRotateChanged(state));
+        let message = signals.next().unwrap();
+        assert_eq!(
+            message.body().deserialize::<(bool, bool)>().unwrap(),
+            (true, true)
+        );
+        assert_eq!(auto_rotate().unwrap(), (true, true));
+        proxy.call::<_, _, ()>("SetAutoRotate", &(false,)).unwrap();
+        assert!(matches!(next(), Request::AutoRotate(false)));
     }
 
     /// 이 시험만 다른 프로세스에서 다시 돌린다. 그 안의 세션 버스 주소는 시험의 빈 디렉터리 안 소켓이고 버스는 시험이
