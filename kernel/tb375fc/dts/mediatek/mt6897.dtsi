@@ -2382,8 +2382,9 @@
 		bluetooth: bluetooth@18800000 {
 			compatible = "mediatek,mt6897-bluetooth";
 			reg = <0 0x18800000 0 0x21000>,
-			      <0 0x18000000 0 0x80000>;
-			reg-names = "bgf", "conn";
+			      <0 0x18000000 0 0x80000>,
+			      <0 0x1c00d03c 0 0x4>;
+			reg-names = "bgf", "conn", "clk-req";
 			interrupts = <GIC_SPI 614 IRQ_TYPE_LEVEL_HIGH 0>,
 				     <GIC_SPI 891 IRQ_TYPE_LEVEL_HIGH 0>;
 			interrupt-names = "sw", "bus-hang";

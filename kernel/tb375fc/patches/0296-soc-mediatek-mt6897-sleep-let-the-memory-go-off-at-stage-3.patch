@@ -1,0 +1,133 @@
+From: buntOS contributors
+Subject: [PATCH] soc: mediatek: mt6897-sleep: let the memory go off at stage 3
+
+UART3 has its clock on for the keyboard cover, and the SPM takes that as a
+request for every resource. So the memory, SYSPLL, INFRA and the 26 MHz
+clock stay on in each sleep.
+
+mem_sleep=1 masks that request for SYSPLL, APSRC/EMI and DDREN from the
+start of a sleep at stage 3 to its end, with the debug call that the stock
+kernel has for it (/proc/mtk_lpm/peri_req). INFRA and 26M/PMIC keep it: with
+INFRA off the tablet does not wake up, 3 of 3 tries.
+
+Measured on the TB375FC with the same calls from a test module, radios off:
+1798 s for 1 mAh by the gauge, 2 mA. A sleep of 170 s with the memory held
+on took 105 mA. Off by default.
+---
+diff --git a/drivers/soc/mediatek/mt6897-sleep.c b/drivers/soc/mediatek/mt6897-sleep.c
+index 79461af..be25b28 100644
+--- a/drivers/soc/mediatek/mt6897-sleep.c
++++ b/drivers/soc/mediatek/mt6897-sleep.c
+@@ -11,6 +11,9 @@
+  *            pause COMMON_SODI5 during suspend
+  *   stage=3  also enter the stock suspend PSCI state (0x020180ff)
+  *
++ * mem_sleep=1, only with stage 3: UART3 may not hold the memory and SYSPLL
++ * on in the sleep.
++ *
+  * Set via /sys/module/mt6897_sleep/parameters/stage or kernel cmdline
+  * mt6897_sleep.stage=<0..3>.
+  */
+@@ -35,12 +38,20 @@
+ #define LPM_ID(user, uid)	(0xda000000 | ((user) << 16) | (uid))
+ #define SODI5_CTRL		LPM_ID(1, 45)
+ #define SET_PENDING_IRQ_INIT	LPM_ID(2, 5)
++#define PERI_REQ_SETTING	LPM_ID(1, 38)
+ #define SUSPEND_SRC		LPM_ID(3, 6)
+ #define ACT_SET			1
+ #define ACT_CLR			2
+ #define ACT_GET			4
+ #define SPM_SPI			0x140	/* mediatek,sleep in stock DT */
+ 
++/* Which peripherals may hold a resource on in a sleep, a mask per resource */
++#define PERI_RES(res)		((u64)(res) << 32)
++#define PERI_RES_SYSPLL		2
++#define PERI_RES_DDREN		4
++#define PERI_MASK		0x7ffff
++#define PERI_UART3		BIT(4)
++
+ static DEFINE_MUTEX(mt6897_sleep_lock);
+ static unsigned int stage;
+ static unsigned int active_stage;	/* latched at PM_SUSPEND_PREPARE */
+@@ -63,6 +74,11 @@ static bool mt6897_irq_done;
+ static int spm_virq;
+ static unsigned long saved_sodi;
+ 
++static bool mem_sleep;
++module_param(mem_sleep, bool, 0644);
++MODULE_PARM_DESC(mem_sleep, "Let the memory and SYSPLL go off at stage 3 (default: off)");
++static unsigned int released;	/* resources that UART3 may not hold now */
++
+ static __always_inline unsigned long mt6897_lpm_smc(u32 id, u32 act, u64 a, u64 b)
+ {
+ 	struct arm_smccc_res r;
+@@ -137,6 +153,46 @@ static void mt6897_set_sodi(unsigned long v)
+ 	cpuidle_resume_and_unlock();
+ }
+ 
++/*
++ * The clock of UART3 stays on for the keyboard cover, and the SPM takes that as
++ * a request for every resource. Memory and SYSPLL come back after a sleep, so
++ * the request is masked for them. It stays for INFRA (1) and 26M/PMIC (0): the
++ * tablet does not wake up when INFRA has gone off.
++ */
++static void mt6897_release_mem(void)
++{
++	unsigned long now;
++	int res;
++
++	for (res = PERI_RES_SYSPLL; res <= PERI_RES_DDREN; res++) {
++		now = mt6897_lpm_smc(PERI_REQ_SETTING, ACT_GET, PERI_RES(res), 0);
++		if (now & ~PERI_MASK) {
++			pr_warn("mt6897-sleep: can't read the mask of resource %d: %ld\n",
++				res, (long)now);
++			continue;
++		}
++		if (!(now & PERI_UART3))
++			continue;
++
++		mt6897_lpm_smc(PERI_REQ_SETTING, ACT_CLR, PERI_RES(res), PERI_UART3);
++		released |= BIT(res);
++		now = mt6897_lpm_smc(PERI_REQ_SETTING, ACT_GET, PERI_RES(res), 0);
++		if (now & PERI_UART3)
++			pr_warn("mt6897-sleep: UART3 still holds resource %d\n", res);
++	}
++}
++
++static void mt6897_restore_mem(void)
++{
++	int res;
++
++	for (res = PERI_RES_SYSPLL; res <= PERI_RES_DDREN; res++)
++		if (released & BIT(res))
++			mt6897_lpm_smc(PERI_REQ_SETTING, ACT_SET, PERI_RES(res),
++				       PERI_UART3);
++	released = 0;
++}
++
+ static int mt6897_pm_event(struct notifier_block *nb, unsigned long event,
+ 			   void *unused)
+ {
+@@ -158,6 +214,8 @@ static int mt6897_pm_event(struct notifier_block *nb, unsigned long event,
+ 			     mt6897_lpm_smc(SODI5_CTRL, ACT_GET, 0, 0) : 0;
+ 		if (saved_sodi == 1)
+ 			mt6897_set_sodi(0);
++		if (active_stage >= 3 && READ_ONCE(mem_sleep))
++			mt6897_release_mem();
+ 	} else if (event == PM_POST_SUSPEND) {
+ 		if (saved_sodi == 1)
+ 			mt6897_set_sodi(1);
+@@ -171,10 +229,11 @@ static int mt6897_pm_event(struct notifier_block *nb, unsigned long event,
+ 					s->ticks * 1000 / hz,
+ 					s->longest * 1000 / hz);
+ 			}
+-			pr_info("mt6897-sleep: stage %u state %#x sodi %ld\n",
++			pr_info("mt6897-sleep: stage %u state %#x sodi %ld released %#x\n",
+ 				active_stage, READ_ONCE(state),
+-				(long)saved_sodi);
++				(long)saved_sodi, released);
+ 		}
++		mt6897_restore_mem();
+ 		active_stage = 0;
+ 	}
+ 

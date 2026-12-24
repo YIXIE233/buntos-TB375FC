@@ -88,7 +88,7 @@ dtschema는 VM의 venv(`~/buntos-build/tb375fc/venv-dtschema`)에만 설치했�
 | `mipi_tx0`, `mipi_tx1` | `0x11e50000`, `0x11e60000` | 펌웨어 | `disabled` |
 | `aliases` | `mmsys0`~`3`, `mutex0`~`3`, `ovl-2l0/1`, `dsc0/1`, `dsi0/1` | `mtk_drm_drv.c`의 컨트롤러 표 | dtsi에 있고 켜진 노드가 없어도 해가 없다 |
 | `wifi`, `consys` | `wifi@18000000`(SPI 889, 둘째 `reg`는 PCCIF가 있는 `0x10001000`), `consys@18001000`(`cfg-on`, `iocfg-rt`, conn 도메인), LK가 읽는 크기 | 펌웨어, 벤더 | `disabled`(2d). LK는 경로 `/soc/consys`, `/soc/wifi`로 찾고 유닛 주소와 status를 보지 않는다. 유닛 주소가 겹치지 않게 consys를 `18001000`으로 뒀다 |
-| `bluetooth` | `bluetooth@18800000`(`bgf`, `conn`, SPI 614·891) | 펌웨어, 벤더 | `disabled`(2d). LK는 이 노드를 찾지 않는다. 트리의 892는 BEIF 빌드에서 쓰지 않는다 |
+| `bluetooth` | `bluetooth@18800000`(`bgf`, `conn`, `clk-req` = SRCLKEN_RC `0x1c00d03c`, SPI 614·891) | 펌웨어, 벤더 | `disabled`(2d). LK는 이 노드를 찾지 않는다. 트리의 892는 BEIF 빌드에서 쓰지 않는다 |
 | `efuse` | `mediatek,mt6897-devinfo`, 셀 `calib@310`(0x38)·`@2d4`(0x28)·`@364`(4)·`@2fc`(0x10) | 펌웨어 `mediatek,devinfo`, OEM `mtk-devinfo.c`, LK | `disabled`. `reg`가 없다: LK가 `/chosen`의 `atag,devinfo`로 넘긴다. 칸 순서가 값의 순서다(310, 2d4, 364, 2fc) |
 | `lvts_ap`·`lvts_mcu`·`lvts_apu`·`lvts_gpu` | `0x10315000`/SPI 264, `0x10316000`/265, `0x19004000`/635, `0x13ff0000`/592. 각 0x1000 | 펌웨어(`reg`·`interrupts` 차례가 벤더 도메인 차례다), OEM | `disabled`. 클럭·리셋 없음. 켜는 차례: AP·MCU 먼저, APU·GPU는 그다음 |
 | `thermal-zones` | 센서마다 하나, 32개. `polling-delay` 1000 ms, `critical` 115 °C, 쿨링 지도 없음 | 이름은 펌웨어 구역, 온도는 우리 값 | 펌웨어 구역의 119 °C(`soc_max`)보다 4 °C 낮다. 하드웨어 리셋이 켜져 있는지는 미확인이니 이 trip이 유일한 보호일 수 있다. 드라이버가 문턱을 쓰지 않으니 폴링이 있어야 한다 |

@@ -416,3 +416,8 @@
 0294-soc-mediatek-add-opt-in-MT6897-stock-s2idle-sleep-driver.patch
 # 0295: opt-in one-shot watchdog reset timeout (2..31 s, default 0) for unattended test sleeps
 0295-watchdog-mtk_wdt-add-one-shot-sleep_timeout-switch-for-unattended-sleep-tests.patch
+# 0296: UART3 (keyboard cover) holds the memory and SYSPLL on in each sleep. Off by default (mt6897_sleep.mem_sleep)
+0296-soc-mediatek-mt6897-sleep-let-the-memory-go-off-at-stage-3.patch
+# 0297, 0298: Bluetooth gets no clock after firmware own, because PCIe holds the shared request. Only with sleep_fw_own
+0297-dt-bindings-net-bluetooth-mt6897-add-the-clock-request-entry.patch
+0298-Bluetooth-btmtkbeif-wake-BGF-up-after-firmware-own.patch

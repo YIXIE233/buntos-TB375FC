@@ -1,0 +1,43 @@
+From: buntOS contributors
+Subject: [PATCH] dt-bindings: net: bluetooth: mt6897: add the clock request entry
+
+Bluetooth has an entry in the clock request controller (SRCLKEN_RC), which it
+shares with PCIe. The driver has to switch it to wake a sleeping MCU up.
+---
+diff --git a/Documentation/devicetree/bindings/net/bluetooth/mediatek,mt6897-bluetooth.yaml b/Documentation/devicetree/bindings/net/bluetooth/mediatek,mt6897-bluetooth.yaml
+index b6bbf5d..147afd4 100644
+--- a/Documentation/devicetree/bindings/net/bluetooth/mediatek,mt6897-bluetooth.yaml
++++ b/Documentation/devicetree/bindings/net/bluetooth/mediatek,mt6897-bluetooth.yaml
+@@ -24,14 +24,20 @@ properties:
+     const: mediatek,mt6897-bluetooth
+ 
+   reg:
++    minItems: 2
+     items:
+       - description: the registers of the BGF subsystem with the MCU
+       - description: the registers of the common part it uses
++      - description:
++          the configuration of its entry in the clock request controller. Without
++          it the MCU can't be left to sleep.
+ 
+   reg-names:
++    minItems: 2
+     items:
+       - const: bgf
+       - const: conn
++      - const: clk-req
+ 
+   interrupts:
+     items:
+@@ -68,8 +74,9 @@ examples:
+ 
+         bluetooth@18800000 {
+             compatible = "mediatek,mt6897-bluetooth";
+-            reg = <0 0x18800000 0 0x21000>, <0 0x18000000 0 0x80000>;
+-            reg-names = "bgf", "conn";
++            reg = <0 0x18800000 0 0x21000>, <0 0x18000000 0 0x80000>,
++                  <0 0x1c00d03c 0 0x4>;
++            reg-names = "bgf", "conn", "clk-req";
+             interrupts = <GIC_SPI 614 IRQ_TYPE_LEVEL_HIGH>,
+                          <GIC_SPI 891 IRQ_TYPE_LEVEL_HIGH>;
+             interrupt-names = "sw", "bus-hang";

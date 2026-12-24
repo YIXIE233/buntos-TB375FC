@@ -1,0 +1,154 @@
+From: buntOS contributors
+Subject: [PATCH] Bluetooth: btmtkbeif: wake BGF up after firmware own
+
+After firmware own (0293) the MCU sleeps and driver own times out: BGF asks for
+its oscillator (0x18001344 bit 1), and the acknowledge (bit 22) never comes.
+
+Its entry in SRCLKEN_RC is "pcie-bt" in the stock device tree. The PCIe side
+asks for the clock all the time, also with both radio drivers unloaded, so the
+request of BGF makes no edge and gets no answer. Switch the entry off after
+firmware own, and back to the hardware request 50 ms after the first write of
+driver own.
+
+The same order by hand, with a test module, woke BGF up 2 of 2 times after
+0.3 s and 3 s asleep, and a scan found devices. Not tested in a system sleep
+yet. While the entry is off BGF can't get its clock, so Bluetooth can't wake the
+tablet up. All of this only runs with sleep_fw_own, which stays off by default.
+---
+diff --git a/drivers/bluetooth/btmtkbeif.c b/drivers/bluetooth/btmtkbeif.c
+index 7eb502c..92a9abe 100644
+--- a/drivers/bluetooth/btmtkbeif.c
++++ b/drivers/bluetooth/btmtkbeif.c
+@@ -16,6 +16,7 @@
+  * way until the driver has seen real use.
+  */
+ 
++#include <linux/bitfield.h>
+ #include <linux/bits.h>
+ #include <linux/debugfs.h>
+ #include <linux/delay.h>
+@@ -193,11 +194,19 @@
+ #define BTMTKBEIF_POLL_US		500
+ #define BTMTKBEIF_POLL_TIMEOUT_US	(100 * BTMTKBEIF_POLL_US)
+ #define BTMTKBEIF_OWN_TIMEOUT_MS	2000
++#define BTMTKBEIF_CLK_REQ_MS		50
+ #define BTMTKBEIF_ROM_RETRIES		100
+ #define BTMTKBEIF_WMT_TIMEOUT		msecs_to_jiffies(2000)
+ #define BTMTKBEIF_MAX_RESETS		3
+ #define BTMTKBEIF_STABLE_AFTER		(60 * HZ)
+ 
++/*
++ * The entry for Bluetooth in SRCLKEN_RC. Mode 0 follows the hardware request, as
++ * in the stock kernel. The bootloader leaves mode 2.
++ */
++#define SRCLKEN_RC_MODE			GENMASK(5, 3)
++#define SRCLKEN_RC_MODE_OFF		1
++
+ #define BTMTKBEIF_WMT_DIR_HOST		1
+ #define BTMTKBEIF_WMT_DIR_CHIP		2
+ #define BTMTKBEIF_WMT_MISC		0xf0
+@@ -237,6 +246,8 @@ struct btmtkbeif_dev {
+ 	void __iomem *conn;
+ 	void __iomem *emi;
+ 	void __iomem *ring;
++	void __iomem *clk_req;
++	bool clk_req_off;
+ 	int irq[BTMTKBEIF_NR_IRQS];
+ 
+ 	/* A thread takes them off when it has seen enough, close does as well */
+@@ -899,9 +910,33 @@ static irqreturn_t btmtkbeif_bus_hang_irq(int irq, void *data)
+ }
+ 
+ /* The MCU sleeps unless it belongs to the driver. It stays ours while awake. */
++/*
++ * The entry for Bluetooth in the clock controller (SRCLKEN_RC) also belongs to
++ * PCIe, whose side asks for the clock all the time. So the request of a waking
++ * BGF changes nothing there, no acknowledge comes, and BGF waits for its clock
++ * forever. With the entry off while BGF sleeps, turning it on once BGF asks
++ * gives the acknowledge. BGF can't get a clock by itself while it is off.
++ */
++static void btmtkbeif_clk_req(struct btmtkbeif_dev *bdev, bool on)
++{
++	u32 val;
++
++	if (!bdev->clk_req || bdev->clk_req_off == !on)
++		return;
++
++	val = readl(bdev->clk_req) & ~SRCLKEN_RC_MODE;
++	if (!on)
++		val |= FIELD_PREP(SRCLKEN_RC_MODE, SRCLKEN_RC_MODE_OFF);
++	writel(val, bdev->clk_req);
++	/* The delay of the caller starts when the write has arrived */
++	readl(bdev->clk_req);
++	bdev->clk_req_off = !on;
++}
++
+ static int btmtkbeif_driver_own(struct btmtkbeif_dev *bdev)
+ {
+ 	unsigned long timeout = jiffies + msecs_to_jiffies(BTMTKBEIF_OWN_TIMEOUT_MS);
++	unsigned long clk_on = jiffies + msecs_to_jiffies(BTMTKBEIF_CLK_REQ_MS);
+ 	bool woke;
+ 	int i;
+ 
+@@ -917,7 +952,11 @@ static int btmtkbeif_driver_own(struct btmtkbeif_dev *bdev)
+ 		      CONN_CSR_BGF_OWNER_SYNC))
+ 			break;
+ 
++		if (time_after(jiffies, clk_on))
++			btmtkbeif_clk_req(bdev, true);
++
+ 		if (time_after(jiffies, timeout)) {
++			btmtkbeif_clk_req(bdev, true);
+ 			btmtkbeif_dump_own(bdev, "drv_own-timeout");
+ 			if (woke)
+ 				btmtkbeif_conn_sleep(bdev);
+@@ -930,6 +969,9 @@ static int btmtkbeif_driver_own(struct btmtkbeif_dev *bdev)
+ 		usleep_range(BTMTKBEIF_POLL_US, BTMTKBEIF_POLL_US + 50);
+ 	}
+ 
++	/* A BGF that was not asleep yet is here before it has to ask */
++	btmtkbeif_clk_req(bdev, true);
++
+ 	writel(CONN_CSR_BGF_IRQ_FW_OWN, bdev->conn + CONN_CSR_BGF_IRQ_STAT);
+ 	if (woke)
+ 		btmtkbeif_conn_sleep(bdev);
+@@ -968,6 +1010,7 @@ static int btmtkbeif_fw_own(struct btmtkbeif_dev *bdev)
+ 
+ 	writel(CONN_CSR_BGF_IRQ_FW_OWN, bdev->conn + CONN_CSR_BGF_IRQ_STAT2);
+ 	WRITE_ONCE(bdev->fw_owned, true);
++	btmtkbeif_clk_req(bdev, false);
+ 
+ 	return 0;
+ }
+@@ -1067,6 +1110,7 @@ static int btmtkbeif_close(struct hci_dev *hdev)
+ 
+ 	mutex_lock(&bdev->tx_lock);
+ 	clear_bit(BTMTKBEIF_RUNNING, &bdev->flags);
++	btmtkbeif_clk_req(bdev, true);
+ 	mutex_unlock(&bdev->tx_lock);
+ 
+ 	btmtkbeif_irqs_off(bdev);
+@@ -1487,6 +1531,8 @@ static int btmtkbeif_own_show(struct seq_file *m, void *v)
+ 		   test_bit(BTMTKBEIF_DEAD, &bdev->flags),
+ 		   READ_ONCE(bdev->fw_owned),
+ 		   READ_ONCE(sleep_fw_own));
++	if (bdev->clk_req)
++		seq_printf(m, "clk_req=%08x\n", readl(bdev->clk_req));
+ 	seq_printf(m, "lpctl=%08x stat=%08x en=%08x stat2=%08x pc=%08x pwr=%08x\n",
+ 		   readl(bdev->conn + CONN_CSR_BGF_LPCTL),
+ 		   readl(bdev->conn + CONN_CSR_BGF_IRQ_STAT),
+@@ -1688,6 +1734,14 @@ static int btmtkbeif_probe(struct platform_device *pdev)
+ 	if (!bdev->conn)
+ 		return -ENOMEM;
+ 
++	/* Optional: without it BGF does not wake up after firmware own */
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "clk-req");
++	if (res) {
++		bdev->clk_req = devm_ioremap(dev, res->start, resource_size(res));
++		if (!bdev->clk_req)
++			return -ENOMEM;
++	}
++
+ 	/*
+ 	 * This memory is shared with a bus master that sees no cache. It fails
+ 	 * here if the bootloader left it to the kernel, in its linear map.
