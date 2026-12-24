@@ -1,0 +1,359 @@
+From: buntOS contributors
+Subject: [PATCH] wifi: mt76: mt7921: prepare the SoC firmware for a system sleep
+
+With sleep_fw_own the firmware gets the ownership, but nothing tells it
+that the system sleeps. The driver keeps it at full power (KeepFullPwr
+1) and has its log on. The PCIe and SDIO variants of this driver allow
+deep sleep before a suspend, and the vendor's driver for this bus sets a
+suspend flag.
+
+Add the parameter sleep_prep, a bit mask that is 0 by default:
+
+  1   allow deep sleep, as the PCIe and SDIO variants do
+  2   stop the log of the firmware
+  4   set the suspend flag of the vendor's driver, at the place that the
+      firmware gives in its capabilities
+  8   send the suspend mode command of the vendor's driver
+  16  acknowledge the events that are pending
+
+The resume takes each of them back. One bit at a time shows which one
+the firmware needs. The new nic_cap hook gives a variant the
+capabilities that the common code does not know.
+
+Compiled with W=1; not tested on hardware yet.
+---
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
+index 834133498..ec57024d6 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
+@@ -638,6 +638,10 @@ static int mt7921_mcu_get_nic_capability(struct mt792x_phy *mphy)
+ 				       sizeof(u64));
+ 			break;
+ 		default:
++			if (mphy->dev->hif_ops->nic_cap)
++				mphy->dev->hif_ops->nic_cap(mphy->dev,
++							    le32_to_cpu(tlv->type),
++							    skb->data, len);
+ 			break;
+ 		}
+ 		skb_pull(skb, len);
+@@ -660,6 +664,7 @@ int mt7921_mcu_fw_log_2_host(struct mt792x_dev *dev, u8 ctrl)
+ 	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(FWLOG_2_HOST),
+ 				 &data, sizeof(data), false);
+ }
++EXPORT_SYMBOL_GPL(mt7921_mcu_fw_log_2_host);
+ 
+ int mt7921_run_firmware(struct mt792x_dev *dev)
+ {
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+index 3f789277c..059f8a428 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+@@ -113,6 +113,12 @@
+ #define MT_SOC_EMI_FW_VER_OFS		0xb00024
+ #define MT_SOC_EMI_ADDR_MASK		GENMASK(23, 0)
+ 
++/* Capabilities of the firmware, TAG_CAP_* of the vendor driver */
++#define MT_SOC_CAP_HOST_STATUS_EMI	0x19
++#define MT_SOC_CAP_HOST_SUSPEND_INFO	0x1f
++#define MT_SOC_HOST_SUSPENDED		0x11111111
++#define MT_SOC_HOST_RUNNING		0x22222222
++
+ /* WFDMA rings: data 0 is band 0, 2 takes events and 3 the TX free events */
+ #define MT_SOC_TXQ_DATA			0
+ #define MT_SOC_TXQ_MCU_WM		15
+@@ -1458,6 +1464,59 @@ static void mt7921_soc_watch(struct mt792x_dev *dev)
+ 	mt7921_soc_scan_watch(dev);
+ }
+ 
++/* The firmware says itself how it wants to hear of a sleeping host */
++static void mt7921_soc_nic_cap(struct mt792x_dev *dev, u32 type, const u8 *data,
++			       u32 len)
++{
++	struct mt7921_soc_suspend_info *info = &mt7921_soc_of(dev)->suspend_info;
++
++	if (type == MT_SOC_CAP_HOST_STATUS_EMI && len >= sizeof(info->set)) {
++		memset(info, 0, sizeof(*info));
++		info->type = cpu_to_le32(MT7921_SOC_SUSPEND_EMI);
++		memcpy(&info->set, data, sizeof(info->set));
++		info->clr = info->set;
++		info->mask = cpu_to_le32(U32_MAX);
++	} else if (type == MT_SOC_CAP_HOST_SUSPEND_INFO &&
++		   len >= sizeof(*info)) {
++		memcpy(info, data, sizeof(*info));
++	} else {
++		return;
++	}
++
++	dev_info(dev->mt76.dev, "host sleep flag: type %u, %08x %08x, mask %08x\n",
++		 le32_to_cpu(info->type), le32_to_cpu(info->set),
++		 le32_to_cpu(info->clr), le32_to_cpu(info->mask));
++}
++
++/* What the vendor driver does first in a system sleep and last after one */
++static void mt7921_soc_host_flag(struct mt792x_dev *dev, bool sleeps)
++{
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	struct mt7921_soc_suspend_info *info = &soc->suspend_info;
++	u32 set = le32_to_cpu(info->set), mask = le32_to_cpu(info->mask);
++	u32 ofs = set & MT_SOC_EMI_ADDR_MASK;
++
++	switch (le32_to_cpu(info->type)) {
++	case MT7921_SOC_SUSPEND_EMI:
++		if (!soc->emi || !IS_ALIGNED(ofs, 4) ||
++		    ofs + sizeof(u32) > soc->emi_size)
++			break;
++		writel(sleeps ? MT_SOC_HOST_SUSPENDED : MT_SOC_HOST_RUNNING,
++		       soc->emi + ofs);
++		return;
++	case MT7921_SOC_SUSPEND_REG_RW:
++		mt76_rmw(dev, set, mask, sleeps ? mask : 0);
++		return;
++	case MT7921_SOC_SUSPEND_REG_SET_CLR:
++		mt76_wr(dev, sleeps ? set : le32_to_cpu(info->clr), mask);
++		return;
++	default:
++		break;
++	}
++
++	dev_warn_once(dev->mt76.dev, "no flag for a host sleep\n");
++}
++
+ static const struct mt792x_hif_ops mt7921_soc_hif_ops = {
+ 	.tx_watch = mt7921_soc_watch,
+ 	.reset = mt7921_soc_mac_reset,
+@@ -1467,6 +1526,7 @@ static const struct mt792x_hif_ops mt7921_soc_hif_ops = {
+ 	.dma_prefetch = mt7921_soc_dma_prefetch,
+ 	.load_firmware = mt7921_soc_load_firmware,
+ 	.set_eeprom = mt7921_soc_set_nvram,
++	.nic_cap = mt7921_soc_nic_cap,
+ 	.add_dev = mt7921_soc_mcu_add_dev,
+ 	.add_bss = mt7921_soc_mcu_set_bss,
+ 	.sta_update = mt7921_soc_mcu_sta_update,
+@@ -1733,6 +1793,51 @@ static bool sleep_fw_own;
+ module_param(sleep_fw_own, bool, 0644);
+ MODULE_PARM_DESC(sleep_fw_own, "Hand WF MCU ownership to firmware in system sleep (default: off)");
+ 
++/*
++ * What to tell the firmware before it gets the ownership in a system sleep. It
++ * can run the MCU and send events in a sleep without these, and an event wakes
++ * the system up.
++ */
++#define MT_SOC_PREP_DEEP_SLEEP		BIT(0)	/* KeepFullPwr 0 */
++#define MT_SOC_PREP_LOG_OFF		BIT(1)	/* no log events */
++#define MT_SOC_PREP_HOST_FLAG		BIT(2)	/* the vendor's suspend flag */
++#define MT_SOC_PREP_SUSPEND_MODE	BIT(3)	/* CE command 0x58 */
++#define MT_SOC_PREP_ACK			BIT(4)	/* no event left behind */
++
++static unsigned int sleep_prep;
++module_param(sleep_prep, uint, 0644);
++MODULE_PARM_DESC(sleep_prep,
++		 "With sleep_fw_own: 1 deep sleep, 2 log off, 4 host flag, 8 suspend mode, 16 acknowledge events (default: 0)");
++
++static void mt7921_soc_sleep_tell(struct mt792x_dev *dev, unsigned int prep,
++				  bool sleeps)
++{
++	int err = 0;
++
++	if (prep & MT_SOC_PREP_LOG_OFF)
++		err = mt7921_mcu_fw_log_2_host(dev, !sleeps);
++	if (!err && prep & MT_SOC_PREP_SUSPEND_MODE)
++		err = mt7921_soc_mcu_set_suspend(dev, sleeps);
++	if (!err && prep & MT_SOC_PREP_DEEP_SLEEP)
++		err = mt76_connac_mcu_set_deep_sleep(&dev->mt76,
++						     sleeps || dev->pm.ds_enable);
++	if (err)
++		dev_warn(dev->mt76.dev, "WF: can't tell the firmware of a sleep: %d\n",
++			 err);
++}
++
++/* None of these has an answer: give the firmware time to read them */
++#define MT_SOC_PREP_SETTLE		20
++
++static void mt7921_soc_sleep_ack(struct mt792x_dev *dev)
++{
++	mt76_clear(dev, MT_MCU2HOST_SW_INT_ENA, MT_MCU_CMD_WAKE_RX_PCIE);
++	mt76_wr(dev, MT_MCU_CMD, MT_MCU_CMD_WAKE_RX_PCIE);
++	mt76_wr(dev, MT_WFDMA0_HOST_INT_STA,
++		mt76_rr(dev, MT_WFDMA0_HOST_INT_STA));
++	mt76_wr(dev, MT_SOC_WF2AP_CCIF_ACK, 0xff);
++}
++
+ static void mt7921_soc_irq_enable_all(struct mt792x_dev *dev)
+ {
+ 	mt76_connac_irq_enable(&dev->mt76,
+@@ -1767,6 +1872,12 @@ static int mt7921_soc_suspend(struct device *d)
+ 		return 0;
+ 	}
+ 
++	soc->slept_with = READ_ONCE(sleep_prep);
++	if (soc->slept_with) {
++		mt7921_soc_sleep_tell(dev, soc->slept_with, true);
++		msleep(MT_SOC_PREP_SETTLE);
++	}
++
+ 	napi_disable(&mdev->tx_napi);
+ 	mt76_worker_disable(&mdev->tx_worker);
+ 	mt76_for_each_q_rx(mdev, i)
+@@ -1793,9 +1904,16 @@ static int mt7921_soc_suspend(struct device *d)
+ 	}
+ 	tasklet_kill(&mdev->irq_tasklet);
+ 
++	if (soc->slept_with & MT_SOC_PREP_ACK)
++		mt7921_soc_sleep_ack(dev);
++	if (soc->slept_with & MT_SOC_PREP_HOST_FLAG)
++		mt7921_soc_host_flag(dev, true);
++
+ 	err = mt792xe_mcu_fw_pmctrl(dev);
+ 	if (err) {
+ 		dev_warn(d, "WF: firmware own for sleep failed: %d\n", err);
++		if (soc->slept_with & MT_SOC_PREP_HOST_FLAG)
++			mt7921_soc_host_flag(dev, false);
+ 		mt7921_soc_irq_enable_all(dev);
+ 		mt76_set(dev, MT_WFDMA0_GLO_CFG,
+ 			 MT_WFDMA0_GLO_CFG_TX_DMA_EN |
+@@ -1808,6 +1926,7 @@ static int mt7921_soc_suspend(struct device *d)
+ 		mt76_for_each_q_rx(mdev, i)
+ 			napi_enable(&mdev->napi[i]);
+ 		napi_enable(&mdev->tx_napi);
++		mt7921_soc_sleep_tell(dev, soc->slept_with, false);
+ 		pm->suspended = false;
+ 		return 0;
+ 	}
+@@ -1839,6 +1958,9 @@ static int mt7921_soc_resume(struct device *d)
+ 	if (err) {
+ 		dev_err(d, "WF: driver own after sleep failed: %d\n", err);
+ 		/* The reset turns the interrupt on, once the WF side answers */
++		if (soc->slept_with & MT_SOC_PREP_HOST_FLAG &&
++		    le32_to_cpu(soc->suspend_info.type) == MT7921_SOC_SUSPEND_EMI)
++			mt7921_soc_host_flag(dev, false);
+ 		mt76_worker_enable(&mdev->tx_worker);
+ 		mt76_for_each_q_rx(mdev, i)
+ 			napi_enable(&mdev->napi[i]);
+@@ -1848,6 +1970,9 @@ static int mt7921_soc_resume(struct device *d)
+ 		return 0;
+ 	}
+ 
++	if (soc->slept_with & MT_SOC_PREP_HOST_FLAG)
++		mt7921_soc_host_flag(dev, false);
++
+ 	reinit = mt792x_dma_need_reinit(dev);
+ 	if (reinit) {
+ 		err = mt792x_wpdma_reinit_cond(dev);
+@@ -1881,6 +2006,9 @@ static int mt7921_soc_resume(struct device *d)
+ 	napi_schedule(&mdev->tx_napi);
+ 	local_bh_enable();
+ 
++	if (!err)
++		mt7921_soc_sleep_tell(dev, soc->slept_with, false);
++
+ 	pm->suspended = false;
+ 
+ 	if (err) {
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+index 9a5bef153..7dfc6ebec 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+@@ -27,6 +27,24 @@ struct mt7921_soc_phy_fem {
+ 	} __packed pin[MT7921_SOC_FEM_MAX_PINS];
+ } __packed;
+ 
++/* The vendor's ENUM_HOST_SUSPEND_ADDR_TYPE */
++enum mt7921_soc_suspend_type {
++	MT7921_SOC_SUSPEND_NONE,
++	MT7921_SOC_SUSPEND_EMI,
++	MT7921_SOC_SUSPEND_REG_RW,
++	MT7921_SOC_SUSPEND_REG_SET_CLR,
++};
++
++/* Where the firmware wants to read that the host sleeps */
++struct mt7921_soc_suspend_info {
++	__le32 type;
++	__le32 set;
++	__le32 clr;
++	__le32 mask;
++	u8 shift;
++	u8 rsv[3];
++} __packed;
++
+ struct mt7921_soc {
+ 	struct mt792x_dev dev; /* must be first */
+ 	struct mtk_connsys *connsys;
+@@ -79,6 +97,9 @@ struct mt7921_soc {
+ 	bool irq_requested;
+ 	bool irq_off;
+ 	bool fw_owned_sleep;
++	/* The sleep_prep of the current sleep */
++	unsigned int slept_with;
++	struct mt7921_soc_suspend_info suspend_info;
+ 	void __iomem *infra;
+ 	void __iomem *emi;
+ 	u32 emi_size;
+@@ -112,6 +133,7 @@ int mt7921_soc_mcu_set_dbdc_off(struct mt792x_dev *dev);
+ 					 MT7921_SOC_RX_ALL_MULTICAST | \
+ 					 MT7921_SOC_RX_BROADCAST)
+ int mt7921_soc_mcu_set_rx_filter(struct mt792x_dev *dev, u32 filter);
++int mt7921_soc_mcu_set_suspend(struct mt792x_dev *dev, bool suspend);
+ int mt7921_soc_mcu_set_bss(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+ 			   bool connected);
+ int mt7921_soc_mcu_add_dev(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
+index 07e41c520..2793f02a7 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
+@@ -34,6 +34,7 @@
+ #define MT7921_SOC_CMD_STA_UPDATE	MT7921_SOC_CE_CMD(0x13)
+ #define MT7921_SOC_CMD_STA_REMOVE	MT7921_SOC_CE_CMD(0x14)
+ #define MT7921_SOC_CMD_DBDC		MT7921_SOC_CE_CMD(0x28)
++#define MT7921_SOC_CMD_SUSPEND_MODE	MT7921_SOC_CE_CMD(0x58)
+ 
+ /* Values of the vendor driver's enumerations */
+ #define MT7921_SOC_MEDIA_CONNECTED	0
+@@ -766,6 +767,33 @@ int mt7921_soc_mcu_set_dbdc_off(struct mt792x_dev *dev)
+ 				 sizeof(req), false);
+ }
+ 
++/**
++ * mt7921_soc_mcu_set_suspend() - Say that the host sleeps, or is back
++ * @dev: the device
++ * @suspend: whether it goes to sleep
++ *
++ * Android has the vendor driver send this when the screen goes off. The vendor
++ * driver says that the firmware can ignore it without a connection.
++ *
++ * Return: 0 or a negative error code
++ */
++int mt7921_soc_mcu_set_suspend(struct mt792x_dev *dev, bool suspend)
++{
++	struct {
++		u8 bss_idx;
++		u8 enable;
++		u8 mdtim;
++		u8 wow_suspend;
++		u8 rsv[64];
++	} __packed req = {
++		.enable = suspend,
++		.mdtim = 1,
++	};
++
++	return mt76_mcu_send_msg(&dev->mt76, MT7921_SOC_CMD_SUSPEND_MODE, &req,
++				 sizeof(req), false);
++}
++
+ /**
+  * mt7921_soc_mcu_set_rx_filter() - Say what the firmware passes on to the host
+  * @dev: the device
+diff --git a/drivers/net/wireless/mediatek/mt76/mt792x.h b/drivers/net/wireless/mediatek/mt76/mt792x.h
+index 58509bdc6..69752ba46 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt792x.h
++++ b/drivers/net/wireless/mediatek/mt76/mt792x.h
+@@ -277,6 +277,9 @@ struct mt792x_hif_ops {
+ 	/* For a firmware that can stop sending without saying so */
+ 	void (*tx_watch)(struct mt792x_dev *dev);
+ 	int (*set_eeprom)(struct mt792x_dev *dev);
++	/* For capabilities that only one variant has */
++	void (*nic_cap)(struct mt792x_dev *dev, u32 type, const u8 *data,
++			u32 len);
+ 	/* For a firmware that doesn't take unified commands for these */
+ 	int (*add_dev)(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+ 		       bool enable);

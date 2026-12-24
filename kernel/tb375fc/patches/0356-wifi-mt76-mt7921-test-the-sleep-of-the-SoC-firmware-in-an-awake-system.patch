@@ -1,0 +1,248 @@
+From: buntOS contributors
+Subject: [PATCH] wifi: mt76: mt7921: test the sleep of the SoC firmware in an awake system
+
+A failed system sleep says little about the firmware, and each one needs
+a person at the device. Move the two halves of the suspend path into
+functions of their own, and add a debugfs file that calls them around a
+wait:
+
+  echo 3000 > /sys/kernel/debug/mt7921soc/sleep_test
+
+The number is the time in ms, 30000 at most. The interface has to be
+down. With sleep_report the log shows if the firmware slept in that
+time.
+
+Compiled with W=1; not tested on hardware yet.
+---
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+index 43caba82c..88d359563 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+@@ -10,6 +10,7 @@
+  * of the way up is logged, as a mistake here hangs the bus without a word.
+  */
+ 
++#include <linux/debugfs.h>
+ #include <linux/delay.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/interrupt.h>
+@@ -1565,6 +1566,8 @@ static const struct mt792x_irq_map mt7921_soc_irq_map = {
+ 	},
+ };
+ 
++static void mt7921_soc_debugfs_init(struct mt792x_dev *dev);
++
+ static int mt7921_soc_probe(struct platform_device *pdev)
+ {
+ 	struct device *d = &pdev->dev;
+@@ -1707,6 +1710,8 @@ static int mt7921_soc_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_cleanup_dma;
+ 
++	mt7921_soc_debugfs_init(dev);
++
+ 	return 0;
+ 
+ err_cleanup_dma:
+@@ -1745,6 +1750,7 @@ static void mt7921_soc_remove(struct platform_device *pdev)
+ 	bool powered, owned;
+ 	int i;
+ 
++	debugfs_remove(soc->debugfs);
+ 	cancel_work_sync(&dev->init_work);
+ 
+ 	/* A reset that starts from here on would meet the NAPI below */
+@@ -1938,19 +1944,15 @@ static void mt7921_soc_irq_enable_all(struct mt792x_dev *dev)
+ 	mt76_set(dev, MT_MCU2HOST_SW_INT_ENA, MT_MCU_CMD_WAKE_RX_PCIE);
+ }
+ 
+-static int mt7921_soc_suspend(struct device *d)
++/* The caller has set pm->suspended, so no reset can start */
++static void mt7921_soc_sleep(struct mt792x_dev *dev)
+ {
+-	struct mt76_dev *mdev = dev_get_drvdata(d);
+-	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+ 	struct mt7921_soc *soc = mt7921_soc_of(dev);
+ 	struct mt76_connac_pm *pm = &dev->pm;
++	struct mt76_dev *mdev = &dev->mt76;
++	struct device *d = mdev->dev;
+ 	int i, err;
+ 
+-	if (!READ_ONCE(sleep_fw_own))
+-		return 0;
+-
+-	pm->suspended = true;
+-	flush_work(&dev->reset_work);
+ 	cancel_delayed_work_sync(&pm->ps_work);
+ 	cancel_work_sync(&pm->wake_work);
+ 	timer_delete_sync(&soc->rx_retry);
+@@ -1958,7 +1960,7 @@ static int mt7921_soc_suspend(struct device *d)
+ 
+ 	if (!READ_ONCE(soc->wf_on)) {
+ 		soc->fw_owned_sleep = false;
+-		return 0;
++		return;
+ 	}
+ 
+ 	soc->slept_with = READ_ONCE(sleep_prep);
+@@ -2017,29 +2019,27 @@ static int mt7921_soc_suspend(struct device *d)
+ 		napi_enable(&mdev->tx_napi);
+ 		mt7921_soc_sleep_tell(dev, soc->slept_with, false);
+ 		pm->suspended = false;
+-		return 0;
++		return;
+ 	}
+ 
+ 	soc->fw_owned_sleep = true;
+ 	mt7921_soc_wake_sources(dev, true);
+ 	dev_info(d, "WF: firmware own for sleep\n");
+ 	mt7921_soc_report(dev, "asleep", false);
+-
+-	return 0;
+ }
+ 
+-static int mt7921_soc_resume(struct device *d)
++static void mt7921_soc_wake(struct mt792x_dev *dev)
+ {
+-	struct mt76_dev *mdev = dev_get_drvdata(d);
+-	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+ 	struct mt7921_soc *soc = mt7921_soc_of(dev);
+ 	struct mt76_connac_pm *pm = &dev->pm;
++	struct mt76_dev *mdev = &dev->mt76;
++	struct device *d = mdev->dev;
+ 	bool reinit = false;
+ 	int i, err;
+ 
+ 	if (!soc->fw_owned_sleep) {
+ 		pm->suspended = false;
+-		return 0;
++		return;
+ 	}
+ 	soc->fw_owned_sleep = false;
+ 
+@@ -2061,7 +2061,7 @@ static int mt7921_soc_resume(struct device *d)
+ 		napi_enable(&mdev->tx_napi);
+ 		pm->suspended = false;
+ 		mt792x_reset(&dev->mt76);
+-		return 0;
++		return;
+ 	}
+ 
+ 	if (soc->slept_with & MT_SOC_PREP_HOST_FLAG)
+@@ -2108,14 +2108,95 @@ static int mt7921_soc_resume(struct device *d)
+ 	if (err) {
+ 		dev_err(d, "WF: WFDMA reinit after sleep failed: %d\n", err);
+ 		mt792x_reset(&dev->mt76);
+-		return 0;
++		return;
+ 	}
+ 
+ 	dev_info(d, "WF: driver own after sleep (reinit=%d)\n", reinit);
++}
++
++static int mt7921_soc_suspend(struct device *d)
++{
++	struct mt76_dev *mdev = dev_get_drvdata(d);
++	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
++
++	if (!READ_ONCE(sleep_fw_own))
++		return 0;
++
++	dev->pm.suspended = true;
++	flush_work(&dev->reset_work);
++	mt7921_soc_sleep(dev);
+ 
+ 	return 0;
+ }
+ 
++static int mt7921_soc_resume(struct device *d)
++{
++	struct mt76_dev *mdev = dev_get_drvdata(d);
++
++	mt7921_soc_wake(container_of(mdev, struct mt792x_dev, mt76));
++
++	return 0;
++}
++
++#define MT_SOC_SLEEP_TEST_MAX		30000
++
++/*
++ * The firmware side of a system sleep, for this many ms, in an awake system.
++ * The interface has to be down, as mac80211 has it in a system sleep.
++ */
++static int mt7921_soc_sleep_test(void *data, u64 ms)
++{
++	struct mt792x_dev *dev = data;
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	struct wiphy *wiphy = mt76_hw(dev)->wiphy;
++	int ret = 0;
++
++	if (!ms || ms > MT_SOC_SLEEP_TEST_MAX)
++		return -EINVAL;
++
++	if (!dev->hw_init_done)
++		return -EAGAIN;
++
++	/*
++	 * The first holds off a start of the interface, the second every
++	 * command of a debugfs or hwmon file.
++	 */
++	guard(wiphy)(wiphy);
++	guard(mutex)(&dev->mt76.mutex);
++
++	if (test_bit(MT76_STATE_RUNNING, &dev->mphy.state))
++		return -EBUSY;
++
++	dev->pm.suspended = true;
++	if (work_busy(&dev->reset_work)) {
++		dev->pm.suspended = false;
++		return -EBUSY;
++	}
++
++	mt7921_soc_sleep(dev);
++	if (soc->fw_owned_sleep) {
++		msleep(ms);
++		mt7921_soc_report(dev, "end", false);
++	} else {
++		ret = -EIO;
++	}
++	mt7921_soc_wake(dev);
++
++	return ret;
++}
++
++DEFINE_DEBUGFS_ATTRIBUTE(mt7921_soc_sleep_test_fops, NULL,
++			 mt7921_soc_sleep_test, "%llu\n");
++
++static void mt7921_soc_debugfs_init(struct mt792x_dev *dev)
++{
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++
++	soc->debugfs = debugfs_create_dir(KBUILD_MODNAME, NULL);
++	debugfs_create_file_unsafe("sleep_test", 0200, soc->debugfs, dev,
++				   &mt7921_soc_sleep_test_fops);
++}
++
+ static DEFINE_SIMPLE_DEV_PM_OPS(mt7921_soc_pm_ops, mt7921_soc_suspend,
+ 				mt7921_soc_resume);
+ 
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+index 46dba4e95..f76a31c94 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+@@ -5,6 +5,7 @@
+ 
+ #include "mt7921.h"
+ 
++struct dentry;
+ struct mtk_connsys;
+ struct platform_device;
+ 
+@@ -97,6 +98,7 @@ struct mt7921_soc {
+ 	bool irq_requested;
+ 	bool irq_off;
+ 	bool fw_owned_sleep;
++	struct dentry *debugfs;
+ 	/* The sleep_prep of the current sleep */
+ 	unsigned int slept_with;
+ 	/* The mask of the wake-up sources before the sleep, and what it got */

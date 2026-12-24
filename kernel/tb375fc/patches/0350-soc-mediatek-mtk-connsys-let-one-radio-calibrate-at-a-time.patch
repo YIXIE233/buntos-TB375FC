@@ -1,0 +1,202 @@
+From: buntOS contributors
+Subject: [PATCH] soc: mediatek: mtk-connsys: let one radio calibrate at a time
+
+The radios of connsys share the A-die and the SPI bus to it. The
+vendor's driver first calibrates Bluetooth and only then Wi-Fi, before
+anything can use a radio. Here each driver calibrates when it powers its
+radio on, and the two start at almost the same time.
+
+Add mtk_connsys_cal_begin() and mtk_connsys_cal_end() for the radio
+drivers. They log how long a calibration took and if another one ran
+during it. With the new parameter serial_cal, off by default, a radio
+also waits for the other one before it powers on, for 10 s at most.
+
+That an overlap is the cause of the bad starts is not proven yet. The
+log line is there to show it.
+
+Compiled with W=1; not tested on hardware yet.
+---
+diff --git a/drivers/soc/mediatek/mtk-connsys.c b/drivers/soc/mediatek/mtk-connsys.c
+index 1a377f387..972086d7f 100644
+--- a/drivers/soc/mediatek/mtk-connsys.c
++++ b/drivers/soc/mediatek/mtk-connsys.c
+@@ -21,6 +21,7 @@
+ #include <linux/device.h>
+ #include <linux/io.h>
+ #include <linux/kstrtox.h>
++#include <linux/ktime.h>
+ #include <linux/module.h>
+ #include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+@@ -33,7 +34,9 @@
+ #include <linux/regulator/consumer.h>
+ #include <linux/soc/mediatek/mtk-connsys.h>
+ #include <linux/soc/mediatek/mtk_sip_svc.h>
++#include <linux/spinlock.h>
+ #include <linux/spmi.h>
++#include <linux/wait.h>
+ 
+ #define MTK_SIP_KERNEL_CONNSYS_CONTROL		MTK_SIP_SMC_CMD(0x534)
+ 
+@@ -100,6 +103,12 @@ struct mtk_connsys {
+ 	phys_addr_t emi_addr;
+ 	u32 emi_size;
+ 	unsigned int radios;
++	/* Protects the three below */
++	spinlock_t cal_lock;
++	unsigned int cal_radios;
++	unsigned int cal_overlap;
++	ktime_t cal_start[MTK_CONNSYS_RADIO_NUM];
++	wait_queue_head_t cal_wait;
+ };
+ 
+ /*
+@@ -211,6 +220,99 @@ static const struct kernel_param_ops lp_mode_ops = {
+ module_param_cb(lp_mode, &lp_mode_ops, &lp_mode, 0644);
+ MODULE_PARM_DESC(lp_mode, "Put active connsys radio LDOs into REGULATOR_MODE_IDLE (default: off)");
+ 
++/*
++ * The radios share the A-die and the SPI bus to it. The vendor driver calibrates
++ * them one after the other, before anything can use a radio. Here each driver
++ * calibrates when it powers its radio, so two calibrations can overlap.
++ */
++static bool serial_cal;
++module_param(serial_cal, bool, 0644);
++MODULE_PARM_DESC(serial_cal,
++		 "Let one radio power on and calibrate at a time (default: off)");
++
++/* A calibration takes seconds. A radio that never ends one must not block all */
++#define MTK_CONNSYS_CAL_TIMEOUT		(10 * HZ)
++
++static bool mtk_connsys_cal_claim(struct mtk_connsys *cs,
++				  enum mtk_connsys_radio radio, bool force)
++{
++	unsigned int others;
++
++	guard(spinlock)(&cs->cal_lock);
++
++	others = cs->cal_radios & ~BIT(radio);
++	if (others && !force)
++		return false;
++
++	if (!(cs->cal_radios & BIT(radio)))
++		cs->cal_start[radio] = ktime_get();
++
++	cs->cal_radios |= BIT(radio);
++	if (others)
++		cs->cal_overlap |= cs->cal_radios;
++
++	return true;
++}
++
++/**
++ * mtk_connsys_cal_begin() - Say that a radio powers on or calibrates
++ * @cs: the connsys
++ * @radio: which radio
++ *
++ * With serial_cal this first waits until no other radio does. A second call for
++ * the same radio changes nothing. mtk_connsys_cal_end() ends this, and so does
++ * mtk_connsys_power_off().
++ */
++void mtk_connsys_cal_begin(struct mtk_connsys *cs, enum mtk_connsys_radio radio)
++{
++	if (READ_ONCE(serial_cal)) {
++		if (wait_event_timeout(cs->cal_wait,
++				       mtk_connsys_cal_claim(cs, radio, false),
++				       MTK_CONNSYS_CAL_TIMEOUT))
++			return;
++
++		dev_warn(cs->dev, "radio %d does not wait for radios %#x any longer\n",
++			 radio, READ_ONCE(cs->cal_radios));
++	}
++
++	mtk_connsys_cal_claim(cs, radio, true);
++}
++EXPORT_SYMBOL_GPL(mtk_connsys_cal_begin);
++
++static bool mtk_connsys_cal_drop(struct mtk_connsys *cs,
++				 enum mtk_connsys_radio radio, bool *overlap,
++				 s64 *ms)
++{
++	scoped_guard(spinlock, &cs->cal_lock) {
++		if (!(cs->cal_radios & BIT(radio)))
++			return false;
++
++		*overlap = cs->cal_overlap & BIT(radio);
++		*ms = ktime_ms_delta(ktime_get(), cs->cal_start[radio]);
++		cs->cal_radios &= ~BIT(radio);
++		cs->cal_overlap &= ~BIT(radio);
++	}
++	wake_up_all(&cs->cal_wait);
++
++	return true;
++}
++
++/**
++ * mtk_connsys_cal_end() - Say that a radio has calibrated, or has failed to
++ * @cs: the connsys
++ * @radio: which radio
++ */
++void mtk_connsys_cal_end(struct mtk_connsys *cs, enum mtk_connsys_radio radio)
++{
++	bool overlap;
++	s64 ms;
++
++	if (mtk_connsys_cal_drop(cs, radio, &overlap, &ms))
++		dev_info(cs->dev, "radio %d calibrated in %lld ms, %s\n", radio,
++			 ms, overlap ? "overlap with another radio" : "alone");
++}
++EXPORT_SYMBOL_GPL(mtk_connsys_cal_end);
++
+ static int mtk_connsys_ldo_on(struct mtk_connsys *cs, const char *name,
+ 			      struct regulator *reg, unsigned int sw_op_en)
+ {
+@@ -489,6 +591,8 @@ EXPORT_SYMBOL_GPL(mtk_connsys_power_on);
+ void mtk_connsys_power_off(struct mtk_connsys *cs, enum mtk_connsys_radio radio)
+ {
+ 	unsigned int curr, next;
++	bool overlap;
++	s64 ms;
+ 
+ 	mutex_lock(&cs->lock);
+ 
+@@ -524,6 +628,8 @@ void mtk_connsys_power_off(struct mtk_connsys *cs, enum mtk_connsys_radio radio)
+ 	dev_info(cs->dev, "radio %d power off, radios %#x\n", radio, next);
+ out:
+ 	mutex_unlock(&cs->lock);
++
++	mtk_connsys_cal_drop(cs, radio, &overlap, &ms);
+ }
+ EXPORT_SYMBOL_GPL(mtk_connsys_power_off);
+ 
+@@ -622,6 +728,9 @@ static int mtk_connsys_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	spin_lock_init(&cs->cal_lock);
++	init_waitqueue_head(&cs->cal_wait);
++
+ 	/*
+ 	 * The bootloader writes the address in the tree when it has loaded the
+ 	 * firmware, which it does not do in every boot mode. Nothing can run
+diff --git a/include/linux/soc/mediatek/mtk-connsys.h b/include/linux/soc/mediatek/mtk-connsys.h
+index a302e7a69..c4a4b1dbf 100644
+--- a/include/linux/soc/mediatek/mtk-connsys.h
++++ b/include/linux/soc/mediatek/mtk-connsys.h
+@@ -17,12 +17,16 @@ enum mtk_connsys_radio {
+ 	MTK_CONNSYS_RADIO_FM = 1,
+ 	MTK_CONNSYS_RADIO_GPS = 2,
+ 	MTK_CONNSYS_RADIO_WIFI = 3,
++	MTK_CONNSYS_RADIO_NUM
+ };
+ 
+ struct mtk_connsys *devm_mtk_connsys_get(struct device *dev);
+ int mtk_connsys_power_on(struct mtk_connsys *cs, enum mtk_connsys_radio radio);
+ void mtk_connsys_power_off(struct mtk_connsys *cs,
+ 			   enum mtk_connsys_radio radio);
++void mtk_connsys_cal_begin(struct mtk_connsys *cs,
++			   enum mtk_connsys_radio radio);
++void mtk_connsys_cal_end(struct mtk_connsys *cs, enum mtk_connsys_radio radio);
+ void mtk_connsys_get_emi(struct mtk_connsys *cs, phys_addr_t *addr, u32 *size);
+ 
+ #endif /* __SOC_MEDIATEK_MTK_CONNSYS_H */

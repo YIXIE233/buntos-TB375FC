@@ -1,0 +1,31 @@
+From: buntOS contributors
+Subject: [PATCH] wifi: mt76: mt7921: keep the interrupt off after a failed wake-up
+
+If the driver can't get the ownership back after a system sleep, the
+resume of the SoC variant turned its interrupt on before it asked for a
+reset. The handler reads WFDMA registers, which do not answer without
+the ownership.
+
+Leave the interrupt off. The reset turns it on when it has started the
+WF side again.
+
+Only with sleep_fw_own.
+
+Compiled with W=1; not tested on hardware yet.
+---
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+index dcf009e8c..3f789277c 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+@@ -1838,10 +1838,7 @@ static int mt7921_soc_resume(struct device *d)
+ 		err = __mt792xe_mcu_drv_pmctrl(dev);
+ 	if (err) {
+ 		dev_err(d, "WF: driver own after sleep failed: %d\n", err);
+-		if (soc->irq_off) {
+-			soc->irq_off = false;
+-			enable_irq(soc->irq);
+-		}
++		/* The reset turns the interrupt on, once the WF side answers */
+ 		mt76_worker_enable(&mdev->tx_worker);
+ 		mt76_for_each_q_rx(mdev, i)
+ 			napi_enable(&mdev->napi[i]);

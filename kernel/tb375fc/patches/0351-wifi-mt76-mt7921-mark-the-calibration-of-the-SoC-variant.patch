@@ -1,0 +1,104 @@
+From: buntOS contributors
+Subject: [PATCH] wifi: mt76: mt7921: mark the calibration of the SoC variant
+
+Tell connsys when the WF side powers on and when its calibration ends,
+so that connsys can log an overlap with Bluetooth, or prevent it with
+serial_cal.
+
+Also warn if the firmware answers the calibration command with another
+event or with an error. The driver goes on as before, which is also what
+the vendor's driver does.
+
+Compiled with W=1; not tested on hardware yet.
+---
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+index bde4aafd1..dcf009e8c 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+@@ -1594,10 +1594,15 @@ static int mt7921_soc_probe(struct platform_device *pdev)
+ 	bus_ops->rmw = mt7921_soc_rmw;
+ 	dev->mt76.bus = bus_ops;
+ 
++	/* Up to the end of the calibration, in the init work */
++	mtk_connsys_cal_begin(connsys, MTK_CONNSYS_RADIO_WIFI);
++
+ 	dev_info(d, "powering connsys\n");
+ 	ret = mtk_connsys_power_on(connsys, MTK_CONNSYS_RADIO_WIFI);
+-	if (ret)
++	if (ret) {
++		mtk_connsys_cal_end(connsys, MTK_CONNSYS_RADIO_WIFI);
+ 		goto err_free_dev;
++	}
+ 
+ 	ret = mt7921_soc_wf_start(dev);
+ 	if (ret)
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
+index 469b47e03..07e41c520 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
+@@ -15,6 +15,7 @@
+ #include <linux/ktime.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/soc/mediatek/mtk-connsys.h>
+ 
+ #include "mt7921.h"
+ #include "soc.h"
+@@ -301,6 +302,7 @@ struct mt7921_soc_domain {
+ #define MT7921_SOC_PHY_ACTION_MAGIC	0x556789aa
+ #define MT7921_SOC_PHY_ACTION_VERSION	0x01
+ #define MT7921_SOC_PHY_ACTION_FORCE_CAL	0x01
++#define MT7921_SOC_PHY_EVENT_FORCE_CAL	0x81
+ 
+ enum {
+ 	MT7921_SOC_PHY_TAG_NVRAM,
+@@ -551,6 +553,8 @@ static int mt7921_soc_phy_action(struct mt792x_dev *dev)
+ 			 "PHY action: event %#x, status %u, temperature %u\n",
+ 			 rsp->event, rsp->status,
+ 			 le32_to_cpu(rsp->temperature));
++		if (rsp->event != MT7921_SOC_PHY_EVENT_FORCE_CAL || rsp->status)
++			dev_warn(dev->mt76.dev, "the calibration failed\n");
+ 	}
+ 	dev_kfree_skb(skb);
+ out:
+@@ -608,13 +612,7 @@ static int mt7921_soc_fw_image_start(struct mt792x_dev *dev)
+ 	return ret;
+ }
+ 
+-/**
+- * mt7921_soc_load_firmware() - Start the firmware the bootloader loaded
+- * @dev: the device
+- *
+- * Return: 0 or a negative error code
+- */
+-int mt7921_soc_load_firmware(struct mt792x_dev *dev)
++static int __mt7921_soc_load_firmware(struct mt792x_dev *dev)
+ {
+ 	char manifest[64];
+ 	int ret;
+@@ -654,6 +652,25 @@ int mt7921_soc_load_firmware(struct mt792x_dev *dev)
+ 	return 0;
+ }
+ 
++/**
++ * mt7921_soc_load_firmware() - Start the firmware the bootloader loaded
++ * @dev: the device
++ *
++ * Return: 0 or a negative error code
++ */
++int mt7921_soc_load_firmware(struct mt792x_dev *dev)
++{
++	struct mtk_connsys *connsys = mt7921_soc_of(dev)->connsys;
++	int ret;
++
++	/* The probe has done this already, a restart has not */
++	mtk_connsys_cal_begin(connsys, MTK_CONNSYS_RADIO_WIFI);
++	ret = __mt7921_soc_load_firmware(dev);
++	mtk_connsys_cal_end(connsys, MTK_CONNSYS_RADIO_WIFI);
++
++	return ret;
++}
++
+ /**
+  * mt7921_soc_set_nvram() - Give the running firmware the calibration data
+  * @dev: the device

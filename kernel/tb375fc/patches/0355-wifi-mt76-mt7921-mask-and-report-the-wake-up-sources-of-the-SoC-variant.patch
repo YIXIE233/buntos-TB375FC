@@ -1,0 +1,173 @@
+From: buntOS contributors
+Subject: [PATCH] wifi: mt76: mt7921: mask and report the wake-up sources of the SoC variant
+
+connsys has one wake-up signal to the system for all radios, and a mask
+with one bit for each source. mac80211 disconnects before a system
+sleep, and this variant has no WoWLAN, so Wi-Fi has no reason to wake
+the system up.
+
+Add two parameters for a sleep with sleep_fw_own, both off by default:
+
+  sleep_wake_mask  sources to mask during the sleep. 0x2100c is all of
+                   Wi-Fi, without Bluetooth and the shared bit 0
+  sleep_report     log the ownership, power, clock request and sleep
+                   counters before and after the sleep, and the wake-up
+                   lines after it
+
+Compiled with W=1; not tested on hardware yet.
+---
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+index 059f8a428..43caba82c 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+@@ -53,8 +53,11 @@
+ #define MT_SOC_WFSYS_ON_TOP_PWR_ON	BIT(7)
+ #define MT_SOC_WFSYS_CPU_SW_RST_B	0x18000120
+ #define MT_SOC_SEMA_M0_SW_RST_B		0x18000158
++/* One bit for each source of CONN2AP_SPM_WAKEUP_B, 1 masks it */
++#define MT_SOC_CONN2AP_EINT_MASK	0x18001150
+ #define MT_SOC_INFRA_CFG_PWRCTRL1	0x18001210
+ #define MT_SOC_INFRA_CFG_RDY		BIT(16)
++#define MT_SOC_INFRA_CFG_RC_STATUS	0x18001344
+ #define MT_SOC_HOST_CSR_IRQ_EN		0x18001600
+ #define MT_SOC_HOST_CSR_IRQ_ALL		0x3ff
+ #define MT_SOC_WF_SLP_CTRL		0x18001440
+@@ -78,8 +81,19 @@
+ #define MT_SOC_COEX_1_SET		0x18012074
+ #define MT_SOC_COEX_1_CLR		0x18012078
+ #define MT_SOC_COEX_1_PTA		0x00000101
++/* The lines to the application processor, 0 is active by their names */
++#define MT_SOC_IRQ_FOR_APMCU_STAT	0x18023c00
++#define MT_SOC_EINT_FOR_APMCU_STAT	0x18023c10
++#define MT_SOC_CCIF_WF2AP_SWIRQ		0x1803c008
+ #define MT_SOC_WF2AP_CCIF_ACK		0x1803d014
++#define MT_SOC_WF_B0_IRQ_STAT		0x18060014
+ #define MT_SOC_INFRA_WAKEUP_WF		0x180601a4
++/* The secure firmware starts these counters at each power on */
++#define MT_SOC_SLP_CNT_CTL		0x18060380
++#define MT_SOC_SLP_CNT_SEL		GENMASK(3, 1)
++#define MT_SOC_SLP_CNT_TRIGGER		BIT(4)
++#define MT_SOC_SLP_TIMER		0x18060388
++#define MT_SOC_SLP_COUNTER		0x1806038c
+ #define MT_SOC_PWR_STATES		0x18060a10
+ #define MT_SOC_PWR_STATES_WF_HRST_B	BIT(30)
+ #define MT_SOC_MONFLG_EN		0x18060b00
+@@ -1838,6 +1852,81 @@ static void mt7921_soc_sleep_ack(struct mt792x_dev *dev)
+ 	mt76_wr(dev, MT_SOC_WF2AP_CCIF_ACK, 0xff);
+ }
+ 
++static unsigned int sleep_wake_mask;
++module_param(sleep_wake_mask, uint, 0644);
++MODULE_PARM_DESC(sleep_wake_mask,
++		 "With sleep_fw_own: connsys wake-up sources to mask in a system sleep, 0x2100c for all of Wi-Fi (default: 0)");
++
++static bool sleep_report;
++module_param(sleep_report, bool, 0644);
++MODULE_PARM_DESC(sleep_report,
++		 "With sleep_fw_own: log the wake-up sources and sleep counters (default: off)");
++
++/*
++ * Wi-Fi has no reason to wake the system up: mac80211 disconnects it before
++ * the sleep, as there is no WoWLAN here. Bluetooth has its own bits.
++ */
++static void mt7921_soc_wake_sources(struct mt792x_dev *dev, bool sleeps)
++{
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++
++	if (sleeps) {
++		soc->wake_mask = READ_ONCE(sleep_wake_mask);
++		if (!soc->wake_mask)
++			return;
++		soc->wake_mask_saved = mt76_rr(dev, MT_SOC_CONN2AP_EINT_MASK);
++		mt76_set(dev, MT_SOC_CONN2AP_EINT_MASK, soc->wake_mask);
++	} else if (soc->wake_mask) {
++		mt76_rmw(dev, MT_SOC_CONN2AP_EINT_MASK, soc->wake_mask,
++			 soc->wake_mask_saved & soc->wake_mask);
++		soc->wake_mask = 0;
++	}
++}
++
++/*
++ * @wake: also read what needs conninfra awake. This wakes it up, so it is only
++ * for the end of a sleep.
++ */
++static void mt7921_soc_report(struct mt792x_dev *dev, const char *when,
++			      bool wake)
++{
++	/* The vendor's driver and its register list differ on 1 and 3 */
++	static const char * const name[] = { "conninfra", "wf", "bgf", "3" };
++	struct device *d = dev->mt76.dev;
++	int i;
++
++	if (!READ_ONCE(sleep_report))
++		return;
++
++	dev_info(d, "WF: %s: own %#x irq %#x misc %#x power %08x clocks %08x wake-up mask %#x\n",
++		 when, mt76_rr(dev, MT_CONN_ON_LPCTL),
++		 mt76_rr(dev, MT_SOC_WF_B0_IRQ_STAT),
++		 mt76_rr(dev, MT_CONN_ON_MISC), mt76_rr(dev, MT_SOC_PWR_STATES),
++		 mt76_rr(dev, MT_SOC_INFRA_CFG_RC_STATUS),
++		 mt76_rr(dev, MT_SOC_CONN2AP_EINT_MASK));
++
++	for (i = 0; i < ARRAY_SIZE(name); i++) {
++		mt76_rmw_field(dev, MT_SOC_SLP_CNT_CTL, MT_SOC_SLP_CNT_SEL, i);
++		mt76_set(dev, MT_SOC_SLP_CNT_CTL, MT_SOC_SLP_CNT_TRIGGER);
++		fsleep(150);
++		mt76_clear(dev, MT_SOC_SLP_CNT_CTL, MT_SOC_SLP_CNT_TRIGGER);
++		dev_info(d, "WF: %s: %s slept %u times, %u ticks of 32 kHz\n",
++			 when, name[i], mt76_rr(dev, MT_SOC_SLP_COUNTER),
++			 mt76_rr(dev, MT_SOC_SLP_TIMER));
++		fsleep(60);
++	}
++
++	if (!wake)
++		return;
++
++	if (!mt7921_soc_wake_infra(dev))
++		dev_info(d, "WF: %s: wake-up lines %08x, interrupt lines %08x, wf2ap %#x\n",
++			 when, mt76_rr(dev, MT_SOC_EINT_FOR_APMCU_STAT),
++			 mt76_rr(dev, MT_SOC_IRQ_FOR_APMCU_STAT),
++			 mt76_rr(dev, MT_SOC_CCIF_WF2AP_SWIRQ));
++	mt76_clear(dev, MT_SOC_INFRA_WAKEUP_WF, BIT(0));
++}
++
+ static void mt7921_soc_irq_enable_all(struct mt792x_dev *dev)
+ {
+ 	mt76_connac_irq_enable(&dev->mt76,
+@@ -1932,7 +2021,9 @@ static int mt7921_soc_suspend(struct device *d)
+ 	}
+ 
+ 	soc->fw_owned_sleep = true;
++	mt7921_soc_wake_sources(dev, true);
+ 	dev_info(d, "WF: firmware own for sleep\n");
++	mt7921_soc_report(dev, "asleep", false);
+ 
+ 	return 0;
+ }
+@@ -1952,9 +2043,12 @@ static int mt7921_soc_resume(struct device *d)
+ 	}
+ 	soc->fw_owned_sleep = false;
+ 
++	mt7921_soc_report(dev, "back", true);
++
+ 	err = mt7921_soc_force_host_csr_irq(dev);
+ 	if (!err)
+ 		err = __mt792xe_mcu_drv_pmctrl(dev);
++	mt7921_soc_wake_sources(dev, false);
+ 	if (err) {
+ 		dev_err(d, "WF: driver own after sleep failed: %d\n", err);
+ 		/* The reset turns the interrupt on, once the WF side answers */
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+index 7dfc6ebec..46dba4e95 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+@@ -99,6 +99,9 @@ struct mt7921_soc {
+ 	bool fw_owned_sleep;
+ 	/* The sleep_prep of the current sleep */
+ 	unsigned int slept_with;
++	/* The mask of the wake-up sources before the sleep, and what it got */
++	u32 wake_mask_saved;
++	u32 wake_mask;
+ 	struct mt7921_soc_suspend_info suspend_info;
+ 	void __iomem *infra;
+ 	void __iomem *emi;
