@@ -414,3 +414,5 @@
 0293-Bluetooth-btmtkbeif-add-opt-in-fw_own-sleep-and-awake-debugfs-test.patch
 # 0294: in-tree opt-in MT6897 stock s2idle protocol (mt6897_sleep.stage=0..3, default 0)
 0294-soc-mediatek-add-opt-in-MT6897-stock-s2idle-sleep-driver.patch
+# 0295: opt-in one-shot watchdog reset timeout (2..31 s, default 0) for unattended test sleeps
+0295-watchdog-mtk_wdt-add-one-shot-sleep_timeout-switch-for-unattended-sleep-tests.patch
