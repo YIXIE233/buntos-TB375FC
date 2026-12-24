@@ -31,6 +31,27 @@ pub struct Config {
     /// GPU의 프레임 바닥 (frame_floor.rs). 없으면 기본값이다
     #[serde(default)]
     pub gpu: Gpu,
+    /// The built-in screen
+    #[serde(default)]
+    pub display: Display,
+}
+
+/// The built-in screen
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Display {
+    /// Let the screen wait for the next picture instead of showing the old one again at the full rate. Only where the
+    /// driver says that the screen can do it (the DRM property `vrr_capable`)
+    #[serde(default = "enabled")]
+    pub variable_refresh: bool,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self {
+            variable_refresh: enabled(),
+        }
+    }
 }
 
 /// GPU (frame_floor.rs)

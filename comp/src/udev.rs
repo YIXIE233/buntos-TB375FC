@@ -28,7 +28,7 @@ use smithay::{
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
-            NodeType, Planes,
+            NodeType, Planes, VrrSupport,
             compositor::{DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement},
             exporter::{ExportFramebuffer, gbm::GbmFramebufferExporter},
         },
@@ -438,6 +438,9 @@ struct OutputSurface {
     mode: DrmMode,
     /// 기기에 붙은 화면 (eDP, LVDS, DSI)
     builtin: bool,
+    /// The screen can wait for the next picture, down to its lowest refresh rate, and the settings allow it. The mode
+    /// stays the one with the full rate, so programs draw as fast as before
+    variable_rate: bool,
     /// EDID의 모니터 이름이나 제조사. 모르면 빈 문자열
     description: String,
     wallpaper: MemoryRenderBuffer,
@@ -447,6 +450,8 @@ struct OutputSurface {
     presentation: Option<OutputPresentationFeedback>,
     /// 마지막으로 프레임을 내보낸 때 (소프트웨어 렌더러의 60Hz 제한)
     rendered_at: Option<Instant>,
+    /// Directly before the last commit. No flip of that frame can have an earlier time
+    commit_at: Option<Instant>,
     /// 마지막으로 그려 본 때(바뀐 것이 없어 내보내지 않은 프레임 포함). 다시 그리기를 한 프레임 간격 넘게 띄운다
     tried_at: Option<Instant>,
     /// 바뀐 것 없이 이어진 프레임 수 (IDLE_AFTER)
@@ -467,6 +472,21 @@ struct OutputSurface {
 }
 
 impl OutputSurface {
+    /// Turns the variable refresh rate on, also again after the screen was off. The next frame takes it to the kernel
+    fn use_variable_rate(&mut self) {
+        if !self.variable_rate || self.compositor.vrr_enabled() {
+            return;
+        }
+        let name = self.output.name();
+        match self.compositor.use_vrr(true) {
+            Ok(()) => tracing::info!("output {name}: the refresh rate follows the picture"),
+            Err(err) => {
+                tracing::warn!("output {name} keeps a fixed refresh rate: {err}");
+                self.variable_rate = false;
+            }
+        }
+    }
+
     /// 프레임 사이의 간격: 화면의 주사율. 소프트웨어 렌더러는 60Hz보다 자주 그리지 않는다
     fn frame_interval(&self, cpu_composited: bool) -> Duration {
         let interval = u64::try_from(WlMode::from(self.mode).refresh)
@@ -1096,6 +1116,13 @@ impl BuntState {
             }
         );
 
+        let variable_rate = builtin
+            && self.config.display.variable_refresh
+            && matches!(
+                compositor.vrr_supported(info.handle()),
+                Ok(VrrSupport::Supported)
+            );
+
         let wallpaper = self.config.wallpaper_buffer(wl_mode, transform);
         tracing::info!(
             "output {name}: {}x{} @ {} mHz, scale {scale}",
@@ -1113,11 +1140,13 @@ impl BuntState {
                 modes,
                 mode: drm_mode,
                 builtin,
+                variable_rate,
                 description,
                 wallpaper,
                 frame_pending: false,
                 presentation: None,
                 rendered_at: None,
+                commit_at: None,
                 tried_at: None,
                 idle_frames: 0,
                 redraw_timer: None,
@@ -2082,7 +2111,9 @@ impl BuntState {
 
     /// Turns only the backlight of the built-in screen off or on. The screen goes on showing its scene, so after the
     /// lock nothing private can appear when the light comes back. In the dark it runs at its lowest refresh rate: on
-    /// the TB375FC that takes 116 mA more than a screen that is off, and 120 Hz takes 285 mA more
+    /// the TB375FC that takes 116 mA more than a screen that is off, and 120 Hz takes 285 mA more. A screen with a
+    /// variable rate goes there by itself, without the moment that a change of the mode switches the screen off, but
+    /// not from its 144 Hz mode
     fn set_dark(&mut self, dark: bool) {
         if self.idle.dark == dark {
             return;
@@ -2097,7 +2128,11 @@ impl BuntState {
             .backend
             .outputs
             .iter()
-            .find(|(_, surface)| surface.builtin && !surface.off)
+            .find(|(_, surface)| {
+                surface.builtin
+                    && !surface.off
+                    && !(surface.variable_rate && rate_can_vary(mode_key(&surface.mode)))
+            })
             .and_then(|(crtc, surface)| {
                 let keys: Vec<_> = surface.modes.iter().map(mode_key).collect();
                 let slow = slowest_mode(&keys, mode_key(&surface.mode))?;
@@ -2973,6 +3008,7 @@ impl BuntState {
         {
             tracing::warn!("failed to wait for rendering: {err:?}");
         }
+        surface.commit_at = Some(Instant::now());
         let queued = match rendered {
             Ok(frame) => {
                 !frame.is_empty
@@ -3027,16 +3063,21 @@ impl BuntState {
             let refresh = Refresh::fixed(surface.frame_interval(cpu_composited));
             let sequence = meta.map_or(0, |meta| u64::from(meta.sequence));
             let vsync = wp_presentation_feedback::Kind::Vsync;
+            // With a variable rate the kernel gives the start of the last pause, which can be before this commit
+            let now = Duration::from(Clock::<Monotonic>::new().now());
+            let commit = surface.commit_at.map(|at| now.saturating_sub(at.elapsed()));
             match meta.map(|meta| meta.time) {
-                Some(DrmEventTime::Monotonic(at)) => presentation.presented::<_, Monotonic>(
-                    at,
-                    refresh,
-                    sequence,
-                    vsync
-                        | wp_presentation_feedback::Kind::HwClock
-                        | wp_presentation_feedback::Kind::HwCompletion,
-                ),
-                // 커널이 단조 시계로 알리지 않았다
+                Some(DrmEventTime::Monotonic(at)) if !flip_before_commit(at, commit) => {
+                    presentation.presented::<_, Monotonic>(
+                        at,
+                        refresh,
+                        sequence,
+                        vsync
+                            | wp_presentation_feedback::Kind::HwClock
+                            | wp_presentation_feedback::Kind::HwCompletion,
+                    )
+                }
+                // 커널이 단조 시계로 알리지 않았다, or not with the time of this frame
                 _ => presentation.presented::<_, Monotonic>(
                     Clock::<Monotonic>::new().now(),
                     refresh,
@@ -3729,6 +3770,7 @@ impl BuntState {
 
         // 한 프레임 간격보다 오래 걸린 프레임은 디버그 기록에 남긴다 (RUST_LOG=bunt_comp=debug)
         let interval = surface.frame_interval(rendering.cpu_composited);
+        surface.use_variable_rate();
         let started = std::time::Instant::now();
         let rendered = surface
             .compositor
@@ -3752,6 +3794,7 @@ impl BuntState {
         if blur.broken() {
             background_effects.set_blur(false);
         }
+        surface.commit_at = Some(Instant::now());
         let (queued, states) = match rendered {
             Ok(frame) => {
                 let queued = !frame.is_empty
@@ -3926,6 +3969,18 @@ impl Config {
 fn mode_key(mode: &DrmMode) -> (i32, i32, i32) {
     let mode = WlMode::from(*mode);
     (mode.size.w, mode.size.h, mode.refresh)
+}
+
+/// Whether the variable refresh rate also works in this mode. `vrr_capable` is about the screen and not about the mode,
+/// and the kernel keeps a fixed rate above the range of the screen without an error. The range is not in a property, so
+/// this is the one of the TB375FC, the only screen with it: up to 120 Hz
+fn rate_can_vary((_, _, refresh): (i32, i32, i32)) -> bool {
+    refresh <= 120_500
+}
+
+/// Whether the time of a flip is before the commit of its frame. Programs must not hear of such a time
+fn flip_before_commit(flip: Duration, commit: Option<Duration>) -> bool {
+    commit.is_some_and(|commit| flip < commit)
 }
 
 /// The mode of the same size with the lowest refresh rate, if it is lower than the one `now`
@@ -4446,6 +4501,23 @@ mod tests {
         );
         assert_eq!(rotation_transform(180).transform_size(size), size);
         assert_eq!(transform_degrees(Transform::Flipped270), 270);
+    }
+
+    #[test]
+    fn a_flip_from_before_the_commit_does_not_count() {
+        let ms = Duration::from_millis;
+        // a still picture: the last pause began 25 ms before the commit
+        assert!(flip_before_commit(ms(975), Some(ms(1000))));
+        assert!(!flip_before_commit(ms(1000), Some(ms(1000))));
+        assert!(!flip_before_commit(ms(1004), Some(ms(1000))));
+        assert!(!flip_before_commit(ms(1004), None));
+    }
+
+    #[test]
+    fn the_rate_does_not_vary_above_the_range_of_the_screen() {
+        let rate = |refresh| rate_can_vary((2944, 1840, refresh));
+        assert!(rate(30_000) && rate(120_000));
+        assert!(!rate(144_000));
     }
 
     #[test]
