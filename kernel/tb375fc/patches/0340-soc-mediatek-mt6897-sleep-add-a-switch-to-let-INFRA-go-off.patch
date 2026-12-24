@@ -1,0 +1,128 @@
+From: buntOS contributors
+Subject: [PATCH] soc: mediatek: mt6897-sleep: add a switch to let INFRA go off
+
+UART3 also holds INFRA, the 26 MHz clock, PMIC and VCORE on in a sleep.
+Up to now only a test module could take that request away.
+
+infra_sleep=1 also masks the request for INFRA, infra_sleep=2 masks the
+one for 26M, PMIC and VCORE too. It needs mem_sleep, and it does nothing
+when the memory or SYSPLL could not be released.
+
+The tablet does not come back from this yet, 3 of 3 tries with INFRA.
+The switch is for the tests that look for the cause, with the watchdog
+armed. With infra_sleep=0 the calls to the firmware are the same as
+before.
+---
+diff --git a/drivers/soc/mediatek/mt6897-sleep.c b/drivers/soc/mediatek/mt6897-sleep.c
+index 519d448..676ce64 100644
+--- a/drivers/soc/mediatek/mt6897-sleep.c
++++ b/drivers/soc/mediatek/mt6897-sleep.c
+@@ -12,7 +12,9 @@
+  *   stage=3  also enter the stock suspend PSCI state (0x020180ff)
+  *
+  * mem_sleep=1, only with stage 3: UART3 may not hold the memory and SYSPLL
+- * on in the sleep.
++ * on in the sleep. infra_sleep=1 adds INFRA, infra_sleep=2 adds INFRA, 26 MHz,
++ * PMIC and VCORE. The tablet did not wake up from that yet: arm the watchdog
++ * (mtk_wdt.sleep_timeout) before each try.
+  *
+  * Set via /sys/module/mt6897_sleep/parameters/stage or kernel cmdline
+  * mt6897_sleep.stage=<0..3>.
+@@ -47,6 +49,8 @@
+ 
+ /* Peripheral mask of a resource: in the high word for SET and CLR, in the low word for GET */
+ #define PERI_RES(res)		((u64)(res) << 32)
++#define PERI_RES_26M		0	/* also PMIC and VCORE */
++#define PERI_RES_INFRA		1
+ #define PERI_RES_SYSPLL		2
+ #define PERI_RES_DDREN		4
+ #define PERI_MASK		0x7ffff
+@@ -77,6 +81,9 @@ static unsigned long saved_sodi;
+ static bool mem_sleep;
+ module_param(mem_sleep, bool, 0644);
+ MODULE_PARM_DESC(mem_sleep, "Let the memory and SYSPLL go off at stage 3 (default: off)");
++static unsigned int infra_sleep;
++module_param(infra_sleep, uint, 0644);
++MODULE_PARM_DESC(infra_sleep, "With mem_sleep, let INFRA (1) or INFRA, 26M, PMIC and VCORE (2) go off too (default: 0)");
+ static unsigned int released;	/* resources that UART3 may not hold now */
+ 
+ static __always_inline unsigned long mt6897_lpm_smc(u32 id, u32 act, u64 a, u64 b)
+@@ -153,40 +160,58 @@ static void mt6897_set_sodi(unsigned long v)
+ 	cpuidle_resume_and_unlock();
+ }
+ 
++/* Returns true if UART3 does not hold the resource on any more */
++static bool mt6897_release(int res)
++{
++	unsigned long now;
++
++	now = mt6897_lpm_smc(PERI_REQ_SETTING, ACT_GET, res, 0);
++	if (now & ~PERI_MASK) {
++		pr_warn("mt6897-sleep: can't read the mask of resource %d: %ld\n",
++			res, (long)now);
++		return false;
++	}
++	if (!(now & PERI_UART3))
++		return true;
++
++	mt6897_lpm_smc(PERI_REQ_SETTING, ACT_CLR, PERI_RES(res), PERI_UART3);
++	released |= BIT(res);
++	now = mt6897_lpm_smc(PERI_REQ_SETTING, ACT_GET, res, 0);
++	if (now & PERI_UART3) {
++		pr_warn("mt6897-sleep: UART3 still holds resource %d\n", res);
++		return false;
++	}
++	return true;
++}
++
+ /*
+  * The clock of UART3 stays on for the keyboard cover, and the SPM takes that as
+  * a request for every resource. Memory and SYSPLL come back after a sleep, so
+- * the request is masked for them. It stays for INFRA (1) and 26M/PMIC (0): the
+- * tablet does not wake up when INFRA has gone off.
++ * the request is masked for them. It stays for INFRA and 26M/PMIC by default:
++ * the tablet does not wake up when INFRA has gone off.
+  */
+ static void mt6897_release_mem(void)
+ {
+-	unsigned long now;
++	unsigned int infra = READ_ONCE(infra_sleep);
++	bool ok = true;
+ 	int res;
+ 
+-	for (res = PERI_RES_SYSPLL; res <= PERI_RES_DDREN; res++) {
+-		now = mt6897_lpm_smc(PERI_REQ_SETTING, ACT_GET, res, 0);
+-		if (now & ~PERI_MASK) {
+-			pr_warn("mt6897-sleep: can't read the mask of resource %d: %ld\n",
+-				res, (long)now);
+-			continue;
+-		}
+-		if (!(now & PERI_UART3))
+-			continue;
+-
+-		mt6897_lpm_smc(PERI_REQ_SETTING, ACT_CLR, PERI_RES(res), PERI_UART3);
+-		released |= BIT(res);
+-		now = mt6897_lpm_smc(PERI_REQ_SETTING, ACT_GET, res, 0);
+-		if (now & PERI_UART3)
+-			pr_warn("mt6897-sleep: UART3 still holds resource %d\n", res);
+-	}
++	for (res = PERI_RES_SYSPLL; res <= PERI_RES_DDREN; res++)
++		if (!mt6897_release(res))
++			ok = false;
++
++	/* Only in the tested order: 26M never without INFRA, INFRA never without the memory */
++	if (!infra || !ok)
++		return;
++	if (mt6897_release(PERI_RES_INFRA) && infra >= 2)
++		mt6897_release(PERI_RES_26M);
+ }
+ 
+ static void mt6897_restore_mem(void)
+ {
+ 	int res;
+ 
+-	for (res = PERI_RES_SYSPLL; res <= PERI_RES_DDREN; res++)
++	for (res = PERI_RES_26M; res <= PERI_RES_DDREN; res++)
+ 		if (released & BIT(res))
+ 			mt6897_lpm_smc(PERI_REQ_SETTING, ACT_SET, PERI_RES(res),
+ 				       PERI_UART3);

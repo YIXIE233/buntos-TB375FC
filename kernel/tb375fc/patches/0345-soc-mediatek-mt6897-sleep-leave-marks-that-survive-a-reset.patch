@@ -1,0 +1,309 @@
+From: buntOS contributors
+Subject: [PATCH] soc: mediatek: mt6897-sleep: leave marks that survive a reset
+
+After a sleep that does not end, the last line of the kernel log is from
+before the CPUs go to EL3. It does not show if a CPU came back.
+
+crumbs=1 writes marks to the last page of the pstore memory: the start
+of the sleep, and for each CPU the way to EL3, the way back and the end
+of cpu_pm_exit(). After the way back it also stores the wake-up event
+and the footprints of the SPM. The pstore memory survives a watchdog
+reset, and the page belongs to the area for user space messages, which
+is not in use.
+
+The next write of crumbs=1, after the restart, prints the marks, the
+reset reason and the SPM registers as they were at the start of the
+kernel. crumbs=2 also prints the PCM_WDT_LATCH registers, where the SPM
+keeps its state at a watchdog reset.
+
+At boot the kernel now reads eight SPM registers and one of the
+watchdog. It writes nothing by default.
+---
+diff --git a/drivers/soc/mediatek/mt6897-sleep.c b/drivers/soc/mediatek/mt6897-sleep.c
+index 76ec31a..05c5ecb 100644
+--- a/drivers/soc/mediatek/mt6897-sleep.c
++++ b/drivers/soc/mediatek/mt6897-sleep.c
+@@ -27,6 +27,10 @@
+  * devapc_restore=1 saves the registers of the bus access checks before a sleep
+  * and writes them back after it, as the stock DEVAPC driver does.
+  *
++ * crumbs=1 leaves a mark in memory at each step of a sleep. The marks survive a
++ * watchdog reset, and the next write of crumbs=1 prints them. crumbs=2 also
++ * prints the registers that the SPM keeps from its own reset.
++ *
+  * Set via /sys/module/mt6897_sleep/parameters/stage or kernel cmdline
+  * mt6897_sleep.stage=<0..3>.
+  */
+@@ -41,11 +45,13 @@
+ #include <linux/irq.h>
+ #include <linux/irqdomain.h>
+ #include <linux/kstrtox.h>
++#include <linux/mm.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/psci.h>
+ #include <linux/suspend.h>
++#include <linux/vmalloc.h>
+ #include <asm/arch_timer.h>
+ 
+ #define LPM_CONTROL		0xc2000507
+@@ -144,12 +150,60 @@ static __always_inline unsigned long mt6897_lpm_smc(u32 id, u32 act, u64 a, u64
+ 	return r.a0;
+ }
+ 
++/*
++ * The last page of the memory that the bootloader keeps for pstore: the end of
++ * the area for user space messages (ramoops.pmsg_size), which nothing here fills.
++ */
++#define CRUMB_PHYS	0x4816f000
++#define CRUMB_MAGIC	0x32345243
++#define CRUMB_CPUS	8
++
++#define SPM_PHYS	0x1c001000
++#define SPM_WAKE_EVENT	0x634	/* copy of R12: who woke the SPM */
++#define SPM_PCM_TIMER	0x640
++#define SPM_FOOTPRINT0	0x978	/* PCM_WDT_LATCH_SPARE_0 */
++#define SPM_FOOTPRINT1	0x97c
++#define WDT_PHYS	0x1c00a000
++#define WDT_STA		0x0c
++
++enum mt6897_crumb_step {
++	CRUMB_NONE,
++	CRUMB_PREPARED,		/* the sleep has started */
++	CRUMB_FINISHED,		/* the sleep has ended */
++};
++
++struct mt6897_crumbs {
++	u32 magic;
++	u32 step;
++	u32 sleeps;
++	u32 released;
++	struct {
++		u32 in;		/* went to EL3 */
++		u32 out;	/* came back from EL3 */
++		u32 done;	/* also after cpu_pm_exit() */
++		u32 wake_event, footprint0, footprint1;	/* at the last "out" */
++		u64 in_time, out_time;
++	} cpu[CRUMB_CPUS];
++};
++
++static unsigned int crumbs;
++static struct mt6897_crumbs *crumb;	/* write-combined memory */
++static void __iomem *spm_base;
++
++/* dsb: the mark must be in the memory before the CPU goes off or hangs */
++#define crumb_write(field, val)			\
++	do {					\
++		WRITE_ONCE(field, val);		\
++		dsb(sy);			\
++	} while (0)
++
+ static __cpuidle int mt6897_s2idle_enter(struct cpuidle_device *dev,
+ 					 struct cpuidle_driver *drv, int idx)
+ {
+ 	struct mt6897_cpu_stat *s = this_cpu_ptr(&mt6897_stats);
+ 	unsigned int stg = READ_ONCE(active_stage);
+ 	int cpu = smp_processor_id();
++	struct mt6897_crumbs *c = READ_ONCE(crumbs) && cpu < CRUMB_CPUS ? crumb : NULL;
+ 	int ret = -1;
+ 	u64 t = read_sysreg(cntvct_el0);
+ 
+@@ -159,8 +213,25 @@ static __cpuidle int mt6897_s2idle_enter(struct cpuidle_device *dev,
+ 	if (stg >= 3) {
+ 		ret = cpu_pm_enter();
+ 		if (!ret) {
++			if (c) {
++				WRITE_ONCE(c->cpu[cpu].in_time, read_sysreg(cntvct_el0));
++				crumb_write(c->cpu[cpu].in, c->cpu[cpu].in + 1);
++			}
+ 			ret = psci_cpu_suspend_enter(READ_ONCE(state));
++			if (c) {
++				/* First the mark, then the registers: a read can hang */
++				WRITE_ONCE(c->cpu[cpu].out_time, read_sysreg(cntvct_el0));
++				crumb_write(c->cpu[cpu].out, c->cpu[cpu].out + 1);
++				WRITE_ONCE(c->cpu[cpu].wake_event,
++					   readl_relaxed(spm_base + SPM_WAKE_EVENT));
++				WRITE_ONCE(c->cpu[cpu].footprint0,
++					   readl_relaxed(spm_base + SPM_FOOTPRINT0));
++				crumb_write(c->cpu[cpu].footprint1,
++					    readl_relaxed(spm_base + SPM_FOOTPRINT1));
++			}
+ 			cpu_pm_exit();
++			if (c)
++				crumb_write(c->cpu[cpu].done, c->cpu[cpu].done + 1);
+ 		}
+ 		if (ret) {
+ 			s->refused++;
+@@ -319,6 +390,139 @@ static void mt6897_clear_tests(void)
+ 	}
+ }
+ 
++/* Registers of the SPM and the reset reason at the start of this kernel */
++static const u16 boot_regs[] = {
++	0x62c, 0x630, SPM_WAKE_EVENT, 0x63c, SPM_PCM_TIMER, 0x800,
++	SPM_FOOTPRINT0, SPM_FOOTPRINT1,
++};
++
++static u32 boot_vals[ARRAY_SIZE(boot_regs)], boot_wdt_sta;
++
++static void mt6897_read_boot_regs(void)
++{
++	void __iomem *wdt = ioremap(WDT_PHYS, 0x100);
++	int i;
++
++	spm_base = ioremap(SPM_PHYS, SZ_4K);
++	for (i = 0; spm_base && i < ARRAY_SIZE(boot_regs); i++)
++		boot_vals[i] = readl(spm_base + boot_regs[i]);
++	if (wdt) {
++		boot_wdt_sta = readl(wdt + WDT_STA);
++		iounmap(wdt);
++	}
++}
++
++static void mt6897_print_latches(void)
++{
++	/* PCM_WDT_LATCH_0 to SPARE_9, then the four SPM_ACK_CHK */
++	static const struct { u16 from, to; } range[] = {
++		{ 0x8d4, 0x99c }, { 0x9c0, 0x9fc },
++	};
++	int i;
++	u32 r;
++
++	for (i = 0; i < ARRAY_SIZE(range); i++)
++		for (r = range[i].from; r <= range[i].to; r += 4)
++			pr_info("mt6897-sleep: SPM %03x %08x\n", r, readl(spm_base + r));
++}
++
++static void mt6897_print_crumbs(void)
++{
++	u32 hz = arch_timer_get_cntfrq();
++	int i;
++
++	pr_info("mt6897-sleep: at boot: reset reason %#x\n", boot_wdt_sta);
++	for (i = 0; i < ARRAY_SIZE(boot_regs); i++)
++		pr_info("mt6897-sleep: at boot: SPM %03x %08x\n", boot_regs[i],
++			boot_vals[i]);
++
++	if (crumb->magic != CRUMB_MAGIC) {
++		pr_info("mt6897-sleep: no marks of an earlier sleep\n");
++		return;
++	}
++	pr_info("mt6897-sleep: marks: sleep %u %s, released %#x\n", crumb->sleeps,
++		crumb->step == CRUMB_PREPARED ? "DID NOT END" : "ended", crumb->released);
++	for (i = 0; i < CRUMB_CPUS; i++)
++		pr_info("mt6897-sleep: marks: cpu%d in %u at %llu ms, out %u at %llu ms, done %u, wake %#x, footprints %08x %08x\n",
++			i, crumb->cpu[i].in, crumb->cpu[i].in_time * 1000 / hz,
++			crumb->cpu[i].out, crumb->cpu[i].out_time * 1000 / hz,
++			crumb->cpu[i].done, crumb->cpu[i].wake_event,
++			crumb->cpu[i].footprint0, crumb->cpu[i].footprint1);
++}
++
++/* As ramoops maps the same area, so that the memory has one type */
++static void *mt6897_map_crumbs(void)
++{
++	struct page *page;
++
++	if (PAGE_SIZE != SZ_4K)
++		return NULL;
++	if (!pfn_valid(PHYS_PFN(CRUMB_PHYS)))
++		return (void __force *)ioremap_wc(CRUMB_PHYS, PAGE_SIZE);
++
++	/* Not the reserved memory that it must be */
++	page = pfn_to_page(PHYS_PFN(CRUMB_PHYS));
++	if (!PageReserved(page))
++		return NULL;
++	return vmap(&page, 1, VM_MAP | VM_IOREMAP, pgprot_writecombine(PAGE_KERNEL));
++}
++
++static void mt6897_start_crumbs(void)
++{
++	u32 sleeps = crumb->sleeps + 1;
++	int i;
++
++	for (i = 0; i < sizeof(*crumb) / 4; i++)
++		WRITE_ONCE(((u32 *)crumb)[i], 0);
++	WRITE_ONCE(crumb->sleeps, sleeps);
++	WRITE_ONCE(crumb->released, released);
++	WRITE_ONCE(crumb->step, CRUMB_PREPARED);
++	crumb_write(crumb->magic, CRUMB_MAGIC);
++}
++
++static int mt6897_crumbs_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int next;
++	int ret;
++
++	ret = kstrtouint(val, 0, &next);
++	if (ret || next > 2)
++		return -EINVAL;
++
++	mutex_lock(&mt6897_sleep_lock);
++	ret = -EAGAIN;
++	if (!mt6897_ready)
++		goto out;
++	if (next && !crumb) {
++		ret = -ENOMEM;
++		if (!spm_base)
++			goto out;
++		crumb = mt6897_map_crumbs();
++		if (!crumb)
++			goto out;
++	}
++	ret = 0;
++	if (next)
++		mt6897_print_crumbs();
++	if (next == 2)
++		mt6897_print_latches();
++	if (next && crumb->magic != CRUMB_MAGIC)
++		WRITE_ONCE(crumb->sleeps, 0);
++	WRITE_ONCE(crumbs, next);
++out:
++	mutex_unlock(&mt6897_sleep_lock);
++	return ret;
++}
++
++static const struct kernel_param_ops mt6897_crumbs_ops = {
++	.set = mt6897_crumbs_set,
++	.get = param_get_uint,
++};
++
++/* Only at run time: the kernel reads its command line before ioremap() works */
++module_param_cb(crumbs, &mt6897_crumbs_ops, &crumbs, 0644);
++MODULE_PARM_DESC(crumbs, "Mark the steps of a sleep at stage 3 in memory that survives a reset. Prints the old marks (1), and the SPM latches too (2) (default: 0)");
++
+ /* DEVAPC parts that go off with INFRA. The other ones belong to power domains */
+ #define DEVAPC_MASK(i)		(0x000 + 4 * (i))
+ #define DEVAPC_STA(i)		(0x400 + 4 * (i))
+@@ -460,6 +664,8 @@ static int mt6897_pm_event(struct notifier_block *nb, unsigned long event,
+ 			mt6897_release_mem();
+ 		if (active_stage >= 3)
+ 			mt6897_set_tests();
++		if (active_stage >= 3 && READ_ONCE(crumbs))
++			mt6897_start_crumbs();
+ 	} else if (event == PM_POST_SUSPEND) {
+ 		if (saved_sodi == 1)
+ 			mt6897_set_sodi(1);
+@@ -477,6 +683,14 @@ static int mt6897_pm_event(struct notifier_block *nb, unsigned long event,
+ 				active_stage, READ_ONCE(state),
+ 				(long)saved_sodi, released);
+ 		}
++		if (active_stage >= 3 && READ_ONCE(crumbs)) {
++			crumb_write(crumb->step, CRUMB_FINISHED);
++			pr_info("mt6897-sleep: wake %#x, timer %u, footprints %08x %08x\n",
++				readl(spm_base + SPM_WAKE_EVENT),
++				readl(spm_base + SPM_PCM_TIMER),
++				readl(spm_base + SPM_FOOTPRINT0),
++				readl(spm_base + SPM_FOOTPRINT1));
++		}
+ 		mt6897_clear_tests();
+ 		mt6897_restore_mem();
+ 		active_stage = 0;
+@@ -707,6 +921,7 @@ static int __init mt6897_sleep_init(void)
+ 
+ 	mutex_lock(&mt6897_sleep_lock);
+ 	mt6897_ready = true;
++	mt6897_read_boot_regs();
+ 	if (boot_setup)
+ 		mt6897_send_boot_setup(boot_setup);
+ 	if (stage) {

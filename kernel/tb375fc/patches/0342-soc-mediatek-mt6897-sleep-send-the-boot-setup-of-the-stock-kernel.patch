@@ -1,0 +1,168 @@
+From: buntOS contributors
+Subject: [PATCH] soc: mediatek: mt6897-sleep: send the boot setup of the stock kernel
+
+At boot the stock low power driver gives the firmware at EL3 a list of
+interrupts that stay on in the deep states, the control of eight
+resources and three sleep levels (irq-remain, resource-ctrl and
+constraints in its device tree). This kernel sends none of it.
+
+boot_setup is a mask that sends each of the three parts. The interrupt
+numbers and values are those of the public MT6897 device tree. The
+firmware has no call to take them back, so they stay until a restart.
+Off by default.
+---
+diff --git a/drivers/soc/mediatek/mt6897-sleep.c b/drivers/soc/mediatek/mt6897-sleep.c
+index cb5aa24..af590a3 100644
+--- a/drivers/soc/mediatek/mt6897-sleep.c
++++ b/drivers/soc/mediatek/mt6897-sleep.c
+@@ -20,6 +20,10 @@
+  * sleeps, for tests at stage 3. They apply to one sleep and are taken back
+  * after it.
+  *
++ * boot_setup sends the firmware the setup that the stock kernel sends at boot:
++ * 1 the interrupts that stay on, 2 the resource control, 4 the sleep levels.
++ * It stays until a restart.
++ *
+  * Set via /sys/module/mt6897_sleep/parameters/stage or kernel cmdline
+  * mt6897_sleep.stage=<0..3>.
+  */
+@@ -42,14 +46,26 @@
+ 
+ #define LPM_CONTROL		0xc2000507
+ #define LPM_ID(user, uid)	(0xda000000 | ((user) << 16) | (uid))
++#define IRQ_REMAIN_LIST_ALLOC	LPM_ID(0, 2)
++#define IRQ_REMAIN_IRQ_ADD	LPM_ID(0, 3)
++#define IRQ_REMAIN_IRQ_SUBMIT	LPM_ID(0, 4)
+ #define SUSPEND_PWR_CTRL	LPM_ID(1, 2)
++#define DOE_RESOURCE_CTRL	LPM_ID(1, 17)
++#define DOE_RC			LPM_ID(1, 18)
+ #define SODI5_CTRL		LPM_ID(1, 45)
+ #define SET_PENDING_IRQ_INIT	LPM_ID(2, 5)
+ #define PERI_REQ_SETTING	LPM_ID(1, 38)
++#define IRQS_REMAIN_ALLOC	LPM_ID(3, 1)
++#define IRQS_REMAIN_CTRL	LPM_ID(3, 2)
++#define IRQS_REMAIN_IRQ		LPM_ID(3, 3)
++#define IRQS_REMAIN_WAKEUP_CAT	LPM_ID(3, 4)
++#define IRQS_REMAIN_WAKEUP_SRC	LPM_ID(3, 5)
+ #define SUSPEND_SRC		LPM_ID(3, 6)
+ #define ACT_SET			1
+ #define ACT_CLR			2
+ #define ACT_GET			4
++#define ACT_PUSH		8
++#define ACT_SUBMIT		32
+ #define SPM_SPI			0x140	/* mediatek,sleep in stock DT */
+ 
+ /* Peripheral mask of a resource: in the high word for SET and CLR, in the low word for GET */
+@@ -458,6 +474,103 @@ static int mt6897_stage_set(const char *val, const struct kernel_param *kp)
+ 	return 0;
+ }
+ 
++#define BOOT_IRQ_REMAIN		BIT(0)
++#define BOOT_RESOURCE		BIT(1)
++#define BOOT_RC			BIT(2)
++#define BOOT_ALL		(BOOT_IRQ_REMAIN | BOOT_RESOURCE | BOOT_RC)
++#define GIC_SPI_HWIRQ(spi)	((spi) + 32)
++#define WAKE_SRC_KP		BIT(2)
++
++/* irq-remain-list of the stock device tree */
++static const struct {
++	u16 spi;
++	u16 wake_src;
++} mt6897_irq_remain[] = {
++	{ 138, WAKE_SRC_KP },				/* keypad */
++	{ 616 }, { 636 }, { 637 }, { 615 }, { 625 },	/* APU */
++	{ 242 }, { 243 }, { 244 }, { 245 },		/* SPI 0 to 3 */
++	{ 246 }, { 247 }, { 248 }, { 249 },		/* SPI 4 to 7 */
++	{ 368 },					/* DSI 0 */
++};
++
++static void mt6897_send_irq_remain(void)
++{
++	int i, count = ARRAY_SIZE(mt6897_irq_remain);
++	long ret;
++
++	/* The older call has its first argument in the place of the action */
++	ret = mt6897_lpm_smc(IRQ_REMAIN_LIST_ALLOC, count, 0, 0);
++	pr_info("mt6897-sleep: %d retained interrupts, firmware says %ld\n", count, ret);
++	ret = mt6897_lpm_smc(IRQS_REMAIN_ALLOC, ACT_SET, count, 0);
++	pr_info("mt6897-sleep: list for the suspend state, firmware says %ld\n", ret);
++
++	for (i = 0; i < count; i++) {
++		u32 hwirq = GIC_SPI_HWIRQ(mt6897_irq_remain[i].spi);
++		u32 src = mt6897_irq_remain[i].wake_src;
++
++		mt6897_lpm_smc(IRQ_REMAIN_IRQ_ADD, hwirq, 0, src);
++		mt6897_lpm_smc(IRQS_REMAIN_IRQ, ACT_SET, hwirq, 0);
++		mt6897_lpm_smc(IRQS_REMAIN_WAKEUP_CAT, ACT_SET, 0, 0);
++		mt6897_lpm_smc(IRQS_REMAIN_WAKEUP_SRC, ACT_SET, src, 0);
++		mt6897_lpm_smc(IRQS_REMAIN_CTRL, ACT_PUSH, 0, 0);
++	}
++
++	ret = mt6897_lpm_smc(IRQ_REMAIN_IRQ_SUBMIT, 0, 0, 0);
++	pr_info("mt6897-sleep: retained interrupts sent, firmware says %ld\n", ret);
++	ret = mt6897_lpm_smc(IRQS_REMAIN_CTRL, ACT_SUBMIT, 0, 0);
++	pr_info("mt6897-sleep: list for the suspend state sent, firmware says %ld\n", ret);
++}
++
++static void mt6897_send_boot_setup(unsigned int parts)
++{
++	/* resource-ctrl: 26M, INFRA, SYSPLL, DRAM S0 and S1, EMI, PMIC, VCORE */
++	static const u8 res[] = { 0, 1, 2, 3, 4, 6, 7, 5 };
++	/* constraints: VCORE, 26M, SYSPLL */
++	static const u8 rc[] = { 0, 1, 2 };
++	int i;
++
++	/* No CPU may use the lists of the firmware while they change */
++	cpuidle_pause_and_lock();
++	if (parts & BOOT_IRQ_REMAIN)
++		mt6897_send_irq_remain();
++	if (parts & BOOT_RESOURCE)
++		for (i = 0; i < ARRAY_SIZE(res); i++)
++			pr_info("mt6897-sleep: resource control %u: firmware says %ld\n", res[i],
++				(long)mt6897_lpm_smc(DOE_RESOURCE_CTRL, ACT_SET, res[i], 0));
++	if (parts & BOOT_RC)
++		for (i = 0; i < ARRAY_SIZE(rc); i++)
++			pr_info("mt6897-sleep: sleep level %u: firmware says %ld\n", rc[i],
++				(long)mt6897_lpm_smc(DOE_RC, ACT_SET, rc[i], 0));
++	cpuidle_resume_and_unlock();
++}
++
++static unsigned int boot_setup;	/* parts that the firmware has */
++
++static int mt6897_boot_setup_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int next;
++	int ret;
++
++	ret = kstrtouint(val, 0, &next);
++	if (ret || next & ~BOOT_ALL)
++		return -EINVAL;
++
++	mutex_lock(&mt6897_sleep_lock);
++	if (mt6897_ready)
++		mt6897_send_boot_setup(next & ~boot_setup);
++	boot_setup |= next;
++	mutex_unlock(&mt6897_sleep_lock);
++
++	return 0;
++}
++
++static const struct kernel_param_ops mt6897_boot_setup_ops = {
++	.set = mt6897_boot_setup_set,
++	.get = param_get_uint,
++};
++module_param_cb(boot_setup, &mt6897_boot_setup_ops, &boot_setup, 0644);
++MODULE_PARM_DESC(boot_setup, "Send the setup of the stock kernel to the firmware, until a restart: 1 retained interrupts, 2 resource control, 4 sleep levels (default: 0)");
++
+ static const struct kernel_param_ops mt6897_stage_ops = {
+ 	.set = mt6897_stage_set,
+ 	.get = param_get_uint,
+@@ -474,6 +587,8 @@ static int __init mt6897_sleep_init(void)
+ 
+ 	mutex_lock(&mt6897_sleep_lock);
+ 	mt6897_ready = true;
++	if (boot_setup)
++		mt6897_send_boot_setup(boot_setup);
+ 	if (stage) {
+ 		ret = mt6897_sleep_activate(stage);
+ 		if (ret)

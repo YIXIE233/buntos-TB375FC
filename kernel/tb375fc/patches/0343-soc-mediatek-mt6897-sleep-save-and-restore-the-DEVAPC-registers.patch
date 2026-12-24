@@ -1,0 +1,157 @@
+From: buntOS contributors
+Subject: [PATCH] soc: mediatek: mt6897-sleep: save and restore the DEVAPC registers
+
+The stock DEVAPC driver saves the violation masks, the violation status
+and the control registers of four parts (INFRA, INFRA1, PERI_PAR and
+VLP) before a sleep, and writes them back after it, because they go off
+with INFRA. The driver here does not know the MT6897.
+
+devapc_restore=1 does the same with the s2idle operations, before the
+first driver resumes, and prints how many masks were lost. A number
+above 0 also shows that INFRA power was really off. Off by default.
+---
+diff --git a/drivers/soc/mediatek/mt6897-sleep.c b/drivers/soc/mediatek/mt6897-sleep.c
+index af590a3..76ec31a 100644
+--- a/drivers/soc/mediatek/mt6897-sleep.c
++++ b/drivers/soc/mediatek/mt6897-sleep.c
+@@ -24,6 +24,9 @@
+  * 1 the interrupts that stay on, 2 the resource control, 4 the sleep levels.
+  * It stays until a restart.
+  *
++ * devapc_restore=1 saves the registers of the bus access checks before a sleep
++ * and writes them back after it, as the stock DEVAPC driver does.
++ *
+  * Set via /sys/module/mt6897_sleep/parameters/stage or kernel cmdline
+  * mt6897_sleep.stage=<0..3>.
+  */
+@@ -34,6 +37,7 @@
+ #include <linux/delay.h>
+ #include <linux/init.h>
+ #include <linux/interrupt.h>
++#include <linux/io.h>
+ #include <linux/irq.h>
+ #include <linux/irqdomain.h>
+ #include <linux/kstrtox.h>
+@@ -315,6 +319,122 @@ static void mt6897_clear_tests(void)
+ 	}
+ }
+ 
++/* DEVAPC parts that go off with INFRA. The other ones belong to power domains */
++#define DEVAPC_MASK(i)		(0x000 + 4 * (i))
++#define DEVAPC_STA(i)		(0x400 + 4 * (i))
++#define DEVAPC_MAX_MASKS	14
++
++/* VIO_DBG0 to 3, APC_CON, VIO_SHIFT_STA, SEL and CON, in the stock order */
++static const u16 devapc_regs[] = {
++	0x900, 0x904, 0x908, 0x90c, 0xf00, 0xf20, 0xf30, 0xf10,
++};
++
++static struct {
++	phys_addr_t phys;
++	int masks;
++	void __iomem *base;
++	u32 regs[ARRAY_SIZE(devapc_regs)];
++	u32 mask[DEVAPC_MAX_MASKS], sta[DEVAPC_MAX_MASKS];
++} devapc[] = {
++	{ 0x10207000, 14 },	/* INFRA */
++	{ 0x10274000, 7 },	/* INFRA1 */
++	{ 0x11020000, 3 },	/* PERI_PAR */
++	{ 0x1c01c000, 4 },	/* VLP */
++};
++
++static bool devapc_restore;
++static bool devapc_saved;
++
++static int mt6897_devapc_save(void)
++{
++	int i, j;
++
++	if (!READ_ONCE(devapc_restore) || active_stage < 3)
++		return 0;
++
++	for (i = 0; i < ARRAY_SIZE(devapc); i++) {
++		void __iomem *base = devapc[i].base;
++
++		for (j = 0; j < ARRAY_SIZE(devapc_regs); j++)
++			devapc[i].regs[j] = readl(base + devapc_regs[j]);
++		for (j = 0; j < devapc[i].masks; j++) {
++			devapc[i].mask[j] = readl(base + DEVAPC_MASK(j));
++			devapc[i].sta[j] = readl(base + DEVAPC_STA(j));
++		}
++	}
++	devapc_saved = true;
++	return 0;
++}
++
++static void mt6897_devapc_write_back(void)
++{
++	int i, j, changed = 0;
++
++	if (!devapc_saved)
++		return;
++	devapc_saved = false;
++
++	for (i = 0; i < ARRAY_SIZE(devapc); i++) {
++		void __iomem *base = devapc[i].base;
++
++		for (j = 0; j < devapc[i].masks; j++)
++			changed += readl(base + DEVAPC_MASK(j)) != devapc[i].mask[j];
++		for (j = 0; j < ARRAY_SIZE(devapc_regs); j++)
++			writel(devapc[i].regs[j], base + devapc_regs[j]);
++		for (j = 0; j < devapc[i].masks; j++) {
++			writel(devapc[i].mask[j], base + DEVAPC_MASK(j));
++			writel(devapc[i].sta[j], base + DEVAPC_STA(j));
++		}
++	}
++	pr_info("mt6897-sleep: DEVAPC written back, %d masks were lost\n", changed);
++}
++
++/* Before the first driver resumes. This platform has no other s2idle operations */
++static const struct platform_s2idle_ops mt6897_s2idle_ops = {
++	.prepare_late = mt6897_devapc_save,
++	.restore_early = mt6897_devapc_write_back,
++};
++
++static int mt6897_devapc_set(const char *val, const struct kernel_param *kp)
++{
++	bool next;
++	int i, ret;
++
++	ret = kstrtobool(val, &next);
++	if (ret)
++		return ret;
++
++	mutex_lock(&mt6897_sleep_lock);
++	if (!mt6897_ready) {
++		mutex_unlock(&mt6897_sleep_lock);
++		return -EAGAIN;
++	}
++	for (i = 0; next && i < ARRAY_SIZE(devapc); i++) {
++		if (devapc[i].base)
++			continue;
++		devapc[i].base = ioremap(devapc[i].phys, SZ_4K);
++		if (!devapc[i].base) {
++			mutex_unlock(&mt6897_sleep_lock);
++			return -ENOMEM;
++		}
++	}
++	if (next)
++		s2idle_set_ops(&mt6897_s2idle_ops);
++	WRITE_ONCE(devapc_restore, next);
++	mutex_unlock(&mt6897_sleep_lock);
++
++	return 0;
++}
++
++static const struct kernel_param_ops mt6897_devapc_ops = {
++	.set = mt6897_devapc_set,
++	.get = param_get_bool,
++};
++
++/* Only at run time: the kernel reads its command line before ioremap() works */
++module_param_cb(devapc_restore, &mt6897_devapc_ops, &devapc_restore, 0644);
++MODULE_PARM_DESC(devapc_restore, "At stage 3, save the DEVAPC registers before a sleep and write them back after it (default: off)");
++
+ static int mt6897_pm_event(struct notifier_block *nb, unsigned long event,
+ 			   void *unused)
+ {

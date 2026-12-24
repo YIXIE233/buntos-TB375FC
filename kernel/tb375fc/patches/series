@@ -437,3 +437,10 @@
 0327-media-i2c-add-a-driver-for-the-Giantec-GT9772-lens-motor.patch
 # 0330: a hang at a normal restart is permanent, because Linux stops the watchdog first. Off by default (mtk_wdt.restart_timeout)
 0330-watchdog-mtk_wdt-keep-the-watchdog-on-through-a-restart.patch
+# 0340 to 0345: INFRA, 26 MHz and VCORE off in a sleep, and the tests for it. All off by default. The tablet does not wake up from it yet
+0340-soc-mediatek-mt6897-sleep-add-a-switch-to-let-INFRA-go-off.patch
+0341-soc-mediatek-mt6897-sleep-add-SPM-flags-and-a-wake-up-timer-for-tests.patch
+0342-soc-mediatek-mt6897-sleep-send-the-boot-setup-of-the-stock-kernel.patch
+0343-soc-mediatek-mt6897-sleep-save-and-restore-the-DEVAPC-registers.patch
+0344-soc-mediatek-mcupm-write-the-time-base-around-a-system-sleep.patch
+0345-soc-mediatek-mt6897-sleep-leave-marks-that-survive-a-reset.patch

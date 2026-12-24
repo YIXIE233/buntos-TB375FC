@@ -1,0 +1,143 @@
+From: buntOS contributors
+Subject: [PATCH] soc: mediatek: mcupm: write the time base around a system sleep
+
+The MCUPM firmware does not finish its start before the kernel has
+written a time base to its mailbox memory. The vendor driver writes it
+again before each system sleep, with a flag that the time stands still,
+and again after it. This driver writes it only once, at probe.
+
+That was enough as long as the MCUPM kept its power. The SPM firmware
+also has a step that switches the MCUPM off and restores it, and it is
+not known if that is part of the sleep with INFRA off.
+
+sleep_sync=1 writes the time base as the vendor kernel does. Off by
+default: then the only write is the one at probe, with the same values
+as before.
+---
+diff --git a/drivers/soc/mediatek/mtk-mcupm.c b/drivers/soc/mediatek/mtk-mcupm.c
+index 1eeb753..100e426 100644
+--- a/drivers/soc/mediatek/mtk-mcupm.c
++++ b/drivers/soc/mediatek/mtk-mcupm.c
+@@ -3,6 +3,9 @@
+  * The MCUPM firmware of the MT6897 does not finish its init until the kernel has
+  * written a time base to its mailbox memory. Until then its task state stays at
+  * "init", and the firmware at EL3 fails every PSCI CPU_SUSPEND.
++ *
++ * sleep_sync=1 writes it again around each system sleep, as the vendor kernel
++ * does: frozen before the sleep, running after it.
+  */
+ 
+ #include <clocksource/arm_arch_timer.h>
+@@ -10,8 +13,11 @@
+ #include <linux/device.h>
+ #include <linux/io.h>
+ #include <linux/mod_devicetable.h>
++#include <linux/module.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/sched/clock.h>
++#include <linux/slab.h>
+ 
+ #define MBOX_SIZE		0xa0
+ #define MBOX_SLOT(mbox, slot)	((mbox) * MBOX_SIZE + (slot) * 4)
+@@ -24,14 +30,41 @@
+ #define MCUPM_TS_TIME_H		MBOX_SLOT(4, 14)
+ #define MCUPM_TS_TIME_L		MBOX_SLOT(4, 15)
+ /* In the high words, so that MCUPM can tell a torn read */
+-#define MCUPM_TS_VERSION(ver)	((ver) << 28)
++#define MCUPM_TS_VERSION(ver)	(((ver) & 7) << 28)
++/* The time does not run now */
++#define MCUPM_TS_FREEZE		BIT(31)
++
++struct mtk_mcupm {
++	void __iomem *base;
++	u32 version;
++	bool frozen;
++};
++
++static bool sleep_sync;
++module_param(sleep_sync, bool, 0644);
++MODULE_PARM_DESC(sleep_sync, "Write the time base again before and after each system sleep (default: off)");
++
++static void mtk_mcupm_write_time(struct mtk_mcupm *mcupm, u32 flags)
++{
++	void __iomem *base = mcupm->base;
++	u32 header = MCUPM_TS_VERSION(++mcupm->version) | flags;
++	u64 tick, time;
++
++	tick = arch_timer_read_counter();
++	time = sched_clock();
++
++	/* The same order as the vendor kernel, the tick first and high to low */
++	writel(upper_32_bits(tick) | header, base + MCUPM_TS_TICK_H);
++	writel(lower_32_bits(tick), base + MCUPM_TS_TICK_L);
++	writel(lower_32_bits(time), base + MCUPM_TS_TIME_L);
++	writel(upper_32_bits(time) | header, base + MCUPM_TS_TIME_H);
++}
+ 
+ static int mtk_mcupm_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+-	u32 version = MCUPM_TS_VERSION(1);
++	struct mtk_mcupm *mcupm;
+ 	void __iomem *base;
+-	u64 tick, time;
+ 
+ 	base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(base))
+@@ -42,18 +75,40 @@ static int mtk_mcupm_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, -EPROBE_DEFER,
+ 				     "waiting for the first CPU_SUSPEND\n");
+ 
+-	tick = arch_timer_read_counter();
+-	time = sched_clock();
++	mcupm = devm_kzalloc(dev, sizeof(*mcupm), GFP_KERNEL);
++	if (!mcupm)
++		return -ENOMEM;
++	mcupm->base = base;
++	mtk_mcupm_write_time(mcupm, 0);
++	platform_set_drvdata(pdev, mcupm);
+ 
+-	/* The same order as the vendor kernel too, the tick first and high to low */
+-	writel(upper_32_bits(tick) | version, base + MCUPM_TS_TICK_H);
+-	writel(lower_32_bits(tick), base + MCUPM_TS_TICK_L);
+-	writel(lower_32_bits(time), base + MCUPM_TS_TIME_L);
+-	writel(upper_32_bits(time) | version, base + MCUPM_TS_TIME_H);
++	return 0;
++}
++
++static int mtk_mcupm_suspend(struct device *dev)
++{
++	struct mtk_mcupm *mcupm = dev_get_drvdata(dev);
+ 
++	if (READ_ONCE(sleep_sync)) {
++		mtk_mcupm_write_time(mcupm, MCUPM_TS_FREEZE);
++		mcupm->frozen = true;
++	}
+ 	return 0;
+ }
+ 
++static int mtk_mcupm_resume(struct device *dev)
++{
++	struct mtk_mcupm *mcupm = dev_get_drvdata(dev);
++
++	if (mcupm->frozen) {
++		mtk_mcupm_write_time(mcupm, 0);
++		mcupm->frozen = false;
++	}
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(mtk_mcupm_pm_ops, mtk_mcupm_suspend, mtk_mcupm_resume);
++
+ static const struct of_device_id mtk_mcupm_of_match[] = {
+ 	{ .compatible = "mediatek,mt6897-mcupm" },
+ 	{ }
+@@ -64,6 +119,7 @@ static struct platform_driver mtk_mcupm_driver = {
+ 	.driver = {
+ 		.name = "mtk-mcupm",
+ 		.of_match_table = mtk_mcupm_of_match,
++		.pm = pm_sleep_ptr(&mtk_mcupm_pm_ops),
+ 		.suppress_bind_attrs = true,
+ 	},
+ };
