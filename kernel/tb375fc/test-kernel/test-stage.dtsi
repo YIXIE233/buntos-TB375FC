@@ -536,7 +536,7 @@
  * values are in rear-camera.dtsi. Turn the lens on only after a first picture.
  */
 #ifndef TB375FC_REAR_CAMERA
-#define TB375FC_REAR_CAMERA	0
+#define TB375FC_REAR_CAMERA	2
 #endif
 #ifndef TB375FC_REAR_LENS
 #define TB375FC_REAR_LENS	0

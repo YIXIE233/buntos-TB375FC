@@ -15,7 +15,7 @@
 set -euo pipefail
 
 debian_version=0.7.2-1
-package_version=$debian_version+buntos1
+package_version=$debian_version+buntos2
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
