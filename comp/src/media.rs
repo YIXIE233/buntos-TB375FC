@@ -52,8 +52,9 @@ const BUS: &str = "org.freedesktop.DBus";
 /// Names after [`PREFIX`] that are no players of this device: playerctld repeats the last player, KDE Connect shows
 /// the players of a phone
 const RELAYS: &[&str] = &["playerctld", "kdeconnect"];
-/// Names after [`PREFIX`] of programs that start the hardware decoder by themselves later, for the next video
-const DECODES_LATER: &[&str] = &["firefox"];
+/// Names after [`PREFIX`] of programs that start the hardware decoder by themselves later, for the next video.
+/// Helium calls itself "chromium" here too, and so do Electron apps
+const DECODES_LATER: &[&str] = &["firefox", "chromium"];
 
 /// How long nothing must play before the device sleeps
 pub const QUIET: Duration = Duration::from_secs(60);
@@ -487,6 +488,7 @@ mod tests {
             ("firefox.instance_1_9", true),
             ("firefox", true),
             ("firefoxy", false),
+            ("chromium.instance4711", true),
             ("spotify", false),
         ] {
             assert_eq!(
