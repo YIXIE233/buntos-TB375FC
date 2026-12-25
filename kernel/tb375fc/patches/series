@@ -466,3 +466,5 @@
 0375-soc-mediatek-mtk-dvfsrc-let-the-memory-of-the-MT6897-scale.patch
 # 0380: variable refresh rate from 30 to 120 Hz on the built-in screen. Off until the compositor turns it on (VRR_ENABLED). Then idle_hz of 0370 does nothing
 0380-drm-mediatek-let-the-TB375FC-wait-for-the-next-picture.patch
+# 0381: the overlays read a picture that the GPU has compressed. Not tested on the tablet. Off by default (mediatek_drm.afbc). mediatek_drm.underruns shows late frames
+0381-drm-mediatek-offer-compressed-pictures-on-the-MT6897.patch
