@@ -352,6 +352,8 @@ pub struct HomeFiles {
     pub fcitx_profile: Option<String>,
     /// 로그인한 뒤 얼굴 등록 카드를 한 번 띄운다
     pub face: bool,
+    /// The same for the fingerprint card
+    pub fingerprint: bool,
 }
 
 /// 세션 언어 파일. settings/src/system.rs의 language_file과 같은 자리다
@@ -359,6 +361,7 @@ pub const LANGUAGE_FILE: &str = ".config/environment.d/50-buntos-language.conf";
 pub const FCITX_PROFILE: &str = ".config/fcitx5/profile";
 /// 로그인한 뒤 얼굴 등록 카드를 띄우라는 표시. 세션(/usr/libexec/buntos/first-run)이 읽고 지운다
 pub const FACE_MARK: &str = ".local/state/buntos/first-run-face";
+pub const FINGERPRINT_MARK: &str = ".local/state/buntos/first-run-fingerprint";
 
 impl HomeFiles {
     /// (홈 안의 경로, 내용, 권한) 목록
@@ -376,6 +379,9 @@ impl HomeFiles {
         }
         if self.face {
             entries.push((FACE_MARK, "face\n".to_owned(), 0o600));
+        }
+        if self.fingerprint {
+            entries.push((FINGERPRINT_MARK, "fingerprint\n".to_owned(), 0o600));
         }
         entries
     }
@@ -635,6 +641,7 @@ mod tests {
             lang: Some("zh_CN.UTF-8".into()),
             fcitx_profile: fcitx_profile(&[InputSource::Abc]),
             face: true,
+            fingerprint: true,
         };
         write_home_files(&home, &files).unwrap();
         let language = fs::read_to_string(home.join(LANGUAGE_FILE)).unwrap();
@@ -651,6 +658,7 @@ mod tests {
             ".config/environment.d",
             ".local/state/buntos",
             FACE_MARK,
+            FINGERPRINT_MARK,
         ] {
             assert_eq!(
                 fs::metadata(home.join(path)).unwrap().uid(),
@@ -692,6 +700,7 @@ mod tests {
             lang: None,
             fcitx_profile: None,
             face: false,
+            fingerprint: false,
         };
         assert!(files.entries().is_empty());
         write_home_files(&home, &files).unwrap();
@@ -708,6 +717,7 @@ mod tests {
             lang: Some("ko_KR.UTF-8".into()),
             fcitx_profile: None,
             face: false,
+            fingerprint: false,
         };
         assert!(write_home_files(&home, &files).is_err());
         assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);

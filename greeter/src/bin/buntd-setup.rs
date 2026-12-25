@@ -10,6 +10,8 @@
 //! - SetLanguage: 시스템 언어(/etc/locale.conf, /etc/default/locale). 로그인 화면과 새 계정의 세션 언어가 된다
 //! - SetTimezone: 시간대(timedatectl)
 //! - JoinWifi: NetworkManager 시스템 연결로 Wi-Fi에 잇는다(새 계정도 쓴다). 실패하면 만든 연결을 지운다
+//! - AddUser: another account, for "Add User" in System Settings. The only method that any user can call. polkit asks
+//!   for an administrator, with the same action that AccountsService uses to create users
 //! - CreateFirstAccount: CreateAccount에 입력 소스를 더 받고, 새 홈에 세션 언어·입력 소스·얼굴 등록 표시를 남긴다
 //!
 //! `--credential`: 시험·개발용 계정을 systemd 자격 증명 buntos.account에서 같은 규칙으로 만든다
@@ -46,6 +48,11 @@ const DONE_EXIT: Duration = Duration::from_secs(3);
 const LOCK_PATH: &str = "/run/buntd-setup.lock";
 /// 새 계정이 드는 그룹: 관리자(sudo. Debian polkit도 이 그룹을 관리자로 본다), 화면·GPU·입력 장치
 const GROUPS: [&str; 4] = ["sudo", "video", "render", "input"];
+/// The part of GROUPS for a standard account
+const ADMINISTRATORS: &str = "sudo";
+const POLKIT: &str = "org.freedesktop.PolicyKit1";
+/// The action of AccountsService for the same work
+const ADD_USER_ACTION: &str = "org.freedesktop.accounts.user-administration";
 const SHELL: &str = "/bin/bash";
 const CREDENTIAL: &str = "buntos.account";
 
@@ -156,11 +163,14 @@ impl Setup {
             .guarded(async {
                 // 바뀐 곳(2026-12-12): 부른 쪽 확인을 check_caller로 옮겼다(새 메서드들과 같이 쓴다)
                 check_caller(&header, connection, "CreateAccount").await?;
-                create(&NewAccount {
-                    account_name: account_name.to_owned(),
-                    full_name: full_name.to_owned(),
-                    password: password.to_owned(),
-                })
+                create(
+                    &NewAccount {
+                        account_name: account_name.to_owned(),
+                        full_name: full_name.to_owned(),
+                        password: password.to_owned(),
+                    },
+                    Kind::First,
+                )
             })
             .await;
         self.update(|activity| activity.created |= result.is_ok());
@@ -185,16 +195,20 @@ impl Setup {
                 let sources = setup::parse_input_sources(&input_sources).ok_or_else(|| {
                     Error::InvalidArgument(format!("unknown input sources {input_sources:?}"))
                 })?;
-                let uid = create(&NewAccount {
-                    account_name: account_name.to_owned(),
-                    full_name: full_name.to_owned(),
-                    password: password.to_owned(),
-                })?;
+                let uid = create(
+                    &NewAccount {
+                        account_name: account_name.to_owned(),
+                        full_name: full_name.to_owned(),
+                        password: password.to_owned(),
+                    },
+                    Kind::First,
+                )?;
                 let files = HomeFiles {
                     // 시스템 언어는 SetLanguage가 정했다. 목록에 없는 값(C.UTF-8 등)이면 세션 기본을 따른다
                     lang: setup::system_lang().filter(|lang| supported_locale(lang)),
                     fcitx_profile: setup::fcitx_profile(&sources),
                     face: true,
+                    fingerprint: true,
                 };
                 if let Err(err) = write_first_run_files(account_name, uid, &files) {
                     eprintln!(
@@ -206,6 +220,43 @@ impl Setup {
             .await;
         self.update(|activity| activity.created |= result.is_ok());
         result
+    }
+
+    /// Create another account and return its uid. polkit asks the caller for an administrator. The new account gets
+    /// the cards of the first login, as the first account does
+    async fn add_user(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        full_name: &str,
+        account_name: &str,
+        password: &str,
+        administrator: bool,
+    ) -> Result<u32, Error> {
+        self.guarded(async {
+            check_administrator(&header, connection).await?;
+            let uid = create(
+                &NewAccount {
+                    account_name: account_name.to_owned(),
+                    full_name: full_name.to_owned(),
+                    password: password.to_owned(),
+                },
+                Kind::Another { administrator },
+            )?;
+            let files = HomeFiles {
+                lang: setup::system_lang().filter(|lang| supported_locale(lang)),
+                fcitx_profile: None,
+                face: true,
+                fingerprint: true,
+            };
+            if let Err(err) = write_first_run_files(account_name, uid, &files) {
+                eprintln!(
+                    "buntd-setup: could not write the first-run files of {account_name}: {err}"
+                );
+            }
+            Ok(uid)
+        })
+        .await
     }
 
     /// 시스템 언어를 바꾼다. `locale`은 bunt_i18n::LANGUAGES의 로캘이어야 한다
@@ -311,6 +362,46 @@ async fn check_caller(
         ));
     }
     Ok(())
+}
+
+/// polkit decides whether the caller may add accounts, and asks for the password of an administrator
+async fn check_administrator(
+    header: &Header<'_>,
+    connection: &zbus::Connection,
+) -> Result<(), Error> {
+    let sender = header
+        .sender()
+        .ok_or_else(|| Error::AccessDenied("no sender".into()))?;
+    let subject = (
+        "system-bus-name",
+        HashMap::from([("name", Value::from(sender.as_str()))]),
+    );
+    let interactive = header
+        .primary()
+        .flags()
+        .contains(zbus::message::Flags::AllowInteractiveAuth);
+    let reply = connection
+        .call_method(
+            Some(POLKIT),
+            "/org/freedesktop/PolicyKit1/Authority",
+            Some("org.freedesktop.PolicyKit1.Authority"),
+            "CheckAuthorization",
+            &(
+                subject,
+                ADD_USER_ACTION,
+                HashMap::<&str, &str>::new(),
+                u32::from(interactive),
+                "",
+            ),
+        )
+        .await?;
+    let (authorized, _, _): (bool, bool, HashMap<String, String>) = reply.body().deserialize()?;
+    if authorized {
+        Ok(())
+    } else {
+        eprintln!("buntd-setup: polkit refused AddUser");
+        Err(Error::AccessDenied("not authorized".into()))
+    }
 }
 
 /// 처음 켜기 중인지: 정규 계정이 하나도 없다. 계정이 생긴 뒤에는 앞 단계를 받지 않는다
@@ -535,7 +626,7 @@ fn from_credential() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match create(&new) {
+    match create(&new, Kind::First) {
         Ok(uid) => {
             eprintln!(
                 "buntd-setup: created the account {} (uid {uid}) from the {CREDENTIAL} credential",
@@ -554,9 +645,32 @@ fn from_credential() -> ExitCode {
     }
 }
 
+/// Which account to create
+#[derive(Clone, Copy)]
+enum Kind {
+    /// Only while there is no regular account
+    First,
+    /// Only while there is one
+    Another { administrator: bool },
+}
+
+impl Kind {
+    fn groups(self) -> impl Iterator<Item = &'static str> {
+        let standard = matches!(
+            self,
+            Self::Another {
+                administrator: false
+            }
+        );
+        GROUPS
+            .into_iter()
+            .filter(move |name| !(standard && *name == ADMINISTRATORS))
+    }
+}
+
 /// 계정을 만든다: useradd(홈 폴더, 같은 이름의 그룹, 관리자·장치 그룹, 별칭), chpasswd(암호).
 /// AccountsService는 별칭(GECOS)과 계정을 /etc/passwd에서 스스로 읽는다
-fn create(new: &NewAccount) -> Result<u32, Error> {
+fn create(new: &NewAccount, kind: Kind) -> Result<u32, Error> {
     let lock = fs::File::options()
         .create(true)
         .truncate(false)
@@ -565,10 +679,18 @@ fn create(new: &NewAccount) -> Result<u32, Error> {
     lock.lock()?;
 
     let passwd = fs::read_to_string(account::PASSWD)?;
-    if !account::regular_users(&passwd).is_empty() {
-        return Err(Error::AccountExists(
-            "a regular account already exists".into(),
-        ));
+    let first = account::regular_users(&passwd).is_empty();
+    match kind {
+        Kind::First if !first => {
+            return Err(Error::AccountExists(
+                "a regular account already exists".into(),
+            ));
+        }
+        // the first account is an administrator, and comes from the first-boot setup
+        Kind::Another { .. } if first => {
+            return Err(Error::AccessDenied("there is no account yet".into()));
+        }
+        _ => {}
     }
     let full_name = account::check_full_name(&new.full_name)?;
     account::check_account_name(&new.account_name)?;
@@ -577,8 +699,8 @@ fn create(new: &NewAccount) -> Result<u32, Error> {
     if account::is_name_taken(&new.account_name, &passwd, &group) {
         return Err(Invalid::AccountNameTaken.into());
     }
-    let groups: Vec<&str> = GROUPS
-        .into_iter()
+    let groups: Vec<&str> = kind
+        .groups()
         .filter(|name| account::group_exists(name, &group))
         .collect();
 
@@ -694,6 +816,24 @@ mod tests {
             assert!(!section.contains_key("psk"));
             assert_eq!(section.get("wep-key-type"), Some(&Value::U32(key_type)));
         }
+    }
+
+    #[test]
+    fn only_a_standard_account_is_not_in_sudo() {
+        let groups = |kind: Kind| kind.groups().collect::<Vec<_>>();
+        assert_eq!(groups(Kind::First), GROUPS);
+        assert_eq!(
+            groups(Kind::Another {
+                administrator: true
+            }),
+            GROUPS
+        );
+        assert_eq!(
+            groups(Kind::Another {
+                administrator: false
+            }),
+            ["video", "render", "input"]
+        );
     }
 
     #[test]
