@@ -53,3 +53,25 @@ users-password-unchanged = The new password is the same as the old one.
 users-password-rejected = The new password can’t be used: { $error }
 users-password-failed = Couldn’t change the password: { $error }
 users-password-changed = Password changed.
+
+# Add User sheet
+users-add = Add User…
+users-add-row = Another person uses this device
+users-add-row-text = Each user has their own files, settings and password.
+users-fingerprints = Fingerprints…
+users-add-title = Add User
+users-add-description = The new user logs in with this name and password. An administrator must agree.
+users-add-full-name = Full Name
+users-add-password = Password
+users-add-admin = This user can administer this device
+users-add-confirm = Add User
+users-add-cancel = Cancel
+users-add-invalid-full-name = Enter a full name without colons (:) and commas (,).
+users-add-invalid-account-name = The account name must start with a small letter and have only small letters, digits, “-” and “_”.
+users-add-name-taken = This account name is in use. Choose another one.
+users-add-password-short = The password is too short.
+users-add-password-invalid = This password can’t be used.
+users-add-password-mismatch = The passwords don’t match.
+users-add-denied = An administrator did not agree, so no user was added.
+users-add-failed = Couldn’t add the user: { $error }
+users-added = { $name } can now log in.

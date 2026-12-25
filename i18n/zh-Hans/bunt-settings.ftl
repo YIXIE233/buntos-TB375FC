@@ -42,7 +42,7 @@ page-default-apps-keywords = 默认应用 默认程序 打开方式 文件类型
 page-agent = AI 智能体
 page-agent-keywords = 人工智能 智能体 控制 访问 权限 允许 阻止 应用 artificial intelligence agent control access permission allow block apps
 page-users = 用户与群组
-page-users-keywords = 账户 用户 名称 密码 个人资料 头像 照片 登录 account user name password profile picture login
+page-users-keywords = 账户 用户 名称 密码 个人资料 头像 照片 登录 account user name password profile picture login 指纹 手指 添加用户 fingerprint finger
 page-about = 关于
 page-about-keywords = 关于 设备名称 操作系统 版本 内存 储存空间 device name operating system version memory storage
 

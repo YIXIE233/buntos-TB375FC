@@ -53,3 +53,25 @@ users-password-unchanged = 새 암호가 이전 암호와 같습니다.
 users-password-rejected = 새 암호를 쓸 수 없습니다: { $error }
 users-password-failed = 암호를 바꾸지 못했습니다: { $error }
 users-password-changed = 암호를 바꿨습니다.
+
+# Add User sheet
+users-add = 사용자 추가…
+users-add-row = 이 기기를 함께 쓰는 사람
+users-add-row-text = 사용자마다 자기 파일과 설정, 암호를 가집니다.
+users-fingerprints = 지문…
+users-add-title = 사용자 추가
+users-add-description = 새 사용자는 이 이름과 암호로 로그인합니다. 관리자의 허락이 필요합니다.
+users-add-full-name = 이름
+users-add-password = 암호
+users-add-admin = 이 사용자가 이 기기를 관리할 수 있음
+users-add-confirm = 사용자 추가
+users-add-cancel = 취소
+users-add-invalid-full-name = 콜론(:)과 쉼표(,)가 없는 이름을 입력하십시오.
+users-add-invalid-account-name = 계정 이름은 영문 소문자로 시작하고 영문 소문자, 숫자, “-”, “_”만 쓸 수 있습니다.
+users-add-name-taken = 이미 쓰는 계정 이름입니다. 다른 이름을 고르십시오.
+users-add-password-short = 암호가 너무 짧습니다.
+users-add-password-invalid = 쓸 수 없는 암호입니다.
+users-add-password-mismatch = 암호가 서로 다릅니다.
+users-add-denied = 관리자가 허락하지 않아 사용자를 추가하지 않았습니다.
+users-add-failed = 사용자를 추가하지 못했습니다: { $error }
+users-added = 이제 { $name } 계정으로 로그인할 수 있습니다.

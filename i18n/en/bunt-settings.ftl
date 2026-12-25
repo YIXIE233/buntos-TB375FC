@@ -42,7 +42,7 @@ page-default-apps-keywords = default programs open with file type extension asso
 page-agent = AI Agents
 page-agent-keywords = artificial intelligence agent control access permission allow block apps
 page-users = Users & Groups
-page-users-keywords = account user name password profile picture login
+page-users-keywords = account user name password profile picture login fingerprint finger touch add user
 page-about = About
 page-about-keywords = device name operating system version memory storage
 

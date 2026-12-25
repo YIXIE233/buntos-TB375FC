@@ -9,7 +9,13 @@
 # 지워서, 카드가 죽거나 사용자가 닫아도 다음 로그인 때 다시 뜨지 않는다. 얼굴 서비스가 없거나 이미 등록했으면 카드는
 # 스스로 아무것도 띄우지 않고 끝난다(settings/src/first_run_face.rs)
 
-mark="$HOME/.local/state/buntos/first-run-face"
-[ -f "$mark" ] || exit 0
-rm -f "$mark" || exit 0
-exec bunt-settings --first-run-face
+#
+# The fingerprint card comes first (settings/src/first_run_fingerprint.rs), then the face card. Each one ends by itself
+# if the tablet does not have the hardware
+
+for card in fingerprint face; do
+    mark="$HOME/.local/state/buntos/first-run-$card"
+    [ -f "$mark" ] || continue
+    rm -f "$mark" || continue
+    bunt-settings "--first-run-$card"
+done

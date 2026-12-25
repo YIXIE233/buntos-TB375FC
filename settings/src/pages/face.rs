@@ -919,7 +919,7 @@ fn full_tile(text: &str) -> gtk::Widget {
 }
 
 /// 등록·시험 시트의 창. Sheet(widgets.rs)와 같은 모달 창이지만 단계마다 내용이 바뀐다
-fn sheet_window(context: &Context, width: i32) -> gtk::Window {
+pub(crate) fn sheet_window(context: &Context, width: i32) -> gtk::Window {
     let window = gtk::Window::builder()
         .modal(true)
         .resizable(false)
@@ -952,13 +952,13 @@ fn sheet_window(context: &Context, width: i32) -> gtk::Window {
 /// 등록 시트의 한 단계를 마친다. 시트는 처음부터 가장 큰 단계(스캔)의 크기라(스택의 vhomogeneous) 단계가 바뀌어도
 /// 커지거나 줄지 않는다. 그래서 컴포지터가 처음 가운데에 놓은 자리에서 화면 밖으로 나가지 않는다. 작은 단계는 내용을
 /// 가운데에, 단추를 아래에 둔다
-fn finish_page(page: &gtk::Box, buttons: &gtk::Box) {
+pub(crate) fn finish_page(page: &gtk::Box, buttons: &gtk::Box) {
     page.prepend(&gtk::Box::builder().vexpand(true).build());
     page.append(&gtk::Box::builder().vexpand(true).build());
     page.append(buttons);
 }
 
-fn page_box() -> gtk::Box {
+pub(crate) fn page_box() -> gtk::Box {
     gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
@@ -1016,7 +1016,7 @@ fn camera_note(text: &str, live: bool) -> gtk::Box {
     note
 }
 
-fn suggested(label: &str) -> gtk::Button {
+pub(crate) fn suggested(label: &str) -> gtk::Button {
     gtk::Button::builder()
         .label(label)
         .css_classes(["suggested-action"])

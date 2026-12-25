@@ -8,6 +8,8 @@
 mod dbus;
 // 처음 켜기의 마지막 단계, 얼굴 인식 카드 (--first-run-face)
 mod first_run_face;
+// The fingerprint card of the first login (--first-run-fingerprint)
+mod first_run_fingerprint;
 mod network_manager;
 mod pages;
 mod system;
@@ -42,6 +44,7 @@ const STYLE: &str = concat!(
     include_str!("../data/sound.css"),
     include_str!("../data/notifications.css"),
     include_str!("../data/face.css"),
+    include_str!("../data/fingerprint.css"),
     include_str!("../data/update.css")
 );
 /// 페이지가 많은 문자열은 따로 둔다 (사용자 및 그룹, AI 에이전트, 키보드 단축키, 사운드, 알림, 얼굴 인식,
@@ -57,6 +60,7 @@ const TRANSLATIONS: &Sources = &[
             include_str!("../../i18n/ko/bunt-settings-sound.ftl"),
             include_str!("../../i18n/ko/bunt-settings-notifications.ftl"),
             include_str!("../../i18n/ko/bunt-settings-face.ftl"),
+            include_str!("../../i18n/ko/bunt-settings-fingerprint.ftl"),
             include_str!("../../i18n/ko/bunt-settings-update.ftl"),
         ),
     ),
@@ -70,6 +74,7 @@ const TRANSLATIONS: &Sources = &[
             include_str!("../../i18n/en/bunt-settings-sound.ftl"),
             include_str!("../../i18n/en/bunt-settings-notifications.ftl"),
             include_str!("../../i18n/en/bunt-settings-face.ftl"),
+            include_str!("../../i18n/en/bunt-settings-fingerprint.ftl"),
             include_str!("../../i18n/en/bunt-settings-update.ftl"),
         ),
     ),
@@ -83,6 +88,7 @@ const TRANSLATIONS: &Sources = &[
             include_str!("../../i18n/zh-Hans/bunt-settings-sound.ftl"),
             include_str!("../../i18n/zh-Hans/bunt-settings-notifications.ftl"),
             include_str!("../../i18n/zh-Hans/bunt-settings-face.ftl"),
+            include_str!("../../i18n/zh-Hans/bunt-settings-fingerprint.ftl"),
             include_str!("../../i18n/zh-Hans/bunt-settings-update.ftl"),
         ),
     ),
@@ -115,6 +121,10 @@ fn main() -> glib::ExitCode {
             first_run_face::show(app, &tr);
             return glib::ExitCode::SUCCESS;
         }
+        if arguments.first_run_fingerprint {
+            first_run_fingerprint::show(app, &tr);
+            return glib::ExitCode::SUCCESS;
+        }
         let mut window = window.borrow_mut();
         let window = window.get_or_insert_with(|| SettingsWindow::new(app, &tr));
         match arguments.client {
@@ -128,12 +138,14 @@ fn main() -> glib::ExitCode {
 
 /// 명령줄: `bunt-settings [페이지] [--add-client <실행 파일> [--script <스크립트>]]`
 /// (예: `bunt-settings about`). --add-client는 셸의 AI 접근 요청 창이 넘기며, AI 에이전트 페이지에서
-/// 그 AI를 고른 채로 연다. `bunt-settings --first-run-face`는 처음 켜기의 얼굴 인식 카드만 띄운다
+/// 그 AI를 고른 채로 연다. `bunt-settings --first-run-face`는 처음 켜기의 얼굴 인식 카드만 띄운다.
+/// `--first-run-fingerprint` does the same for the fingerprint card
 #[derive(Debug, Default, PartialEq)]
 struct Arguments {
     page: Option<Page>,
     client: Option<ClientChoice>,
     first_run_face: bool,
+    first_run_fingerprint: bool,
 }
 
 impl Arguments {
@@ -142,10 +154,12 @@ impl Arguments {
         let mut exe = None;
         let mut script = None;
         let mut first_run_face = false;
+        let mut first_run_fingerprint = false;
         let mut rest = arguments.iter().skip(1);
         while let Some(argument) = rest.next() {
             match argument.to_str() {
                 Some("--first-run-face") => first_run_face = true,
+                Some("--first-run-fingerprint") => first_run_fingerprint = true,
                 Some("--add-client") => exe = rest.next().map(PathBuf::from),
                 Some("--script") => script = rest.next().map(PathBuf::from),
                 Some(name) => page = page.or(Page::from_name(name)),
@@ -162,6 +176,7 @@ impl Arguments {
             page,
             client,
             first_run_face,
+            first_run_fingerprint,
         }
     }
 }
@@ -223,5 +238,7 @@ mod tests {
         );
         assert!(parse(&["bunt-settings", "--first-run-face"]).first_run_face);
         assert!(!parse(&["bunt-settings", "face"]).first_run_face);
+        let arguments = parse(&["bunt-settings", "--first-run-fingerprint"]);
+        assert!(arguments.first_run_fingerprint && !arguments.first_run_face);
     }
 }

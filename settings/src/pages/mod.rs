@@ -16,7 +16,11 @@ mod desktop_dock;
 mod display;
 mod display_layout;
 // 사용자 및 그룹의 얼굴 인식 묶음 (페이지가 아니다). 바뀐 곳: 처음 켜기의 얼굴 카드(first_run_face.rs)도 쓴다
+// Add User, a sheet of the same page
+mod add_user;
 pub(crate) mod face;
+// The fingerprint group of the same page. The card of the first login uses it too (first_run_fingerprint.rs)
+pub(crate) mod fingerprint;
 mod keyboard;
 mod language;
 // 모든 앱 패널: 클립보드 기록 (macOS의 Spotlight 설정에 해당)

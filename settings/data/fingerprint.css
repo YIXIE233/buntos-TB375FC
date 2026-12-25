@@ -1,0 +1,24 @@
+/*
+ * SPDX-FileCopyrightText: 2026 buntOS contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Fingerprints in Users & Groups (settings/src/pages/fingerprint.rs). The sheets have the look of the face sheets
+ * (face.css)
+ */
+
+.fingerprint-glyph {
+  color: var(--accent);
+}
+
+.fingerprint-glyph.good {
+  color: var(--green);
+}
+
+.fingerprint-glyph.bad {
+  color: var(--red);
+}
+
+/* two lines: a longer hint does not move the picture */
+.fingerprint-hint {
+  min-height: 34px;
+}

@@ -53,3 +53,25 @@ users-password-unchanged = 新密码与旧密码相同。
 users-password-rejected = 无法使用新密码：{ $error }
 users-password-failed = 无法更改密码：{ $error }
 users-password-changed = 密码已更改。
+
+# Add User sheet
+users-add = 添加用户…
+users-add-row = 其他人使用此设备
+users-add-row-text = 每位用户都有自己的文件、设置和密码。
+users-fingerprints = 指纹…
+users-add-title = 添加用户
+users-add-description = 新用户使用此名称和密码登录。需要管理员授权。
+users-add-full-name = 全名
+users-add-password = 密码
+users-add-admin = 此用户可以管理此设备
+users-add-confirm = 添加用户
+users-add-cancel = 取消
+users-add-invalid-full-name = 请输入不含冒号（:）和逗号（,）的全名。
+users-add-invalid-account-name = 账户名称必须以小写字母开头，且只能包含小写字母、数字、“-”和“_”。
+users-add-name-taken = 此账户名称已被使用。请选择其他名称。
+users-add-password-short = 密码太短。
+users-add-password-invalid = 无法使用此密码。
+users-add-password-mismatch = 两次输入的密码不一致。
+users-add-denied = 未获得管理员授权，因此未添加用户。
+users-add-failed = 无法添加用户：{ $error }
+users-added = { $name } 现在可以登录。

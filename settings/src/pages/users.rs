@@ -6,15 +6,23 @@
 //! 이름과 사진은 AccountsService로 바꾼다. 암호는 passwd를 가상 터미널(script)에서 돌려 바꾸므로
 //! 시스템 설정은 root 권한을 받지 않는다 (passwd가 지금 암호를 확인한다)
 
-use std::{cell::RefCell, ffi::OsStr, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::OsStr,
+    rc::Rc,
+    time::Duration,
+};
 
 use bunt_i18n::FluentArgs;
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 
-use super::Context;
+use super::{
+    Context, add_user,
+    fingerprint::{self, Target},
+};
 use crate::{
     widgets::{
-        BadgeSize, Sheet, Tint, badge, group, info_row, keep_alive, page, rich_row, row,
+        BadgeSize, Sheet, Tint, badge, clear, group, info_row, keep_alive, page, rich_row, row,
         set_group_visible,
     },
     window::account::{self, Account, DEFAULT_PICTURES},
@@ -45,6 +53,8 @@ struct UsersPage {
     account_type: gtk::Label,
     home: gtk::Label,
     others: gtk::ListBox,
+    /// Counts the times that the list was filled, so that an old one stops
+    listing: Cell<u64>,
 }
 
 pub fn build(context: &Rc<Context>) -> gtk::Widget {
@@ -118,6 +128,9 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
     // 얼굴 인식 (ADR-016): 로그인 암호 바로 아래
     let face = super::face::build(context, &column);
 
+    // The own fingerprints. Not there without a reader
+    let fingerprints = fingerprint::build(context, &column, Target::me());
+
     let others = group(&column, Some(&tr.get("users-others")), None);
     set_group_visible(&others, false);
 
@@ -133,6 +146,7 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         account_type,
         home,
         others,
+        listing: Cell::new(0),
     });
     page.connect();
     let weak = Rc::downgrade(&page);
@@ -142,9 +156,9 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         }
     });
     page.load();
-    page.load_others();
     keep_alive(&scroller, page);
     keep_alive(&scroller, face);
+    keep_alive(&scroller, fingerprints);
     scroller.upcast()
 }
 
@@ -203,11 +217,13 @@ impl UsersPage {
                         page.reload();
                     });
                     keep_alive(&page.name, subscription);
+                    page.load_others();
                 }
                 Err(err) => {
                     eprintln!("bunt-settings: account: {}", err.message());
                     page.kind
                         .set_text(&page.context.tr.get("users-unavailable"));
+                    page.load_others();
                 }
             }
         });
@@ -295,7 +311,7 @@ impl UsersPage {
         });
     }
 
-    /// 다른 정규 계정 (이 사용자 말고). 고치지는 않고 보이기만 한다
+    /// 다른 정규 계정 (이 사용자 말고). An administrator can also change their fingerprints and add a user
     fn load_others(self: &Rc<Self>) {
         let me = glib::user_name().to_string_lossy().into_owned();
         let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
@@ -311,14 +327,25 @@ impl UsersPage {
                 ((1000..60000).contains(&uid) && login && name != me).then(|| name.to_owned())
             })
             .collect();
-        if others.is_empty() {
-            return;
+        let administrator = self
+            .account
+            .borrow()
+            .as_ref()
+            .is_some_and(|account| account.administrator);
+        let listing = self.listing.get() + 1;
+        self.listing.set(listing);
+        clear(&self.others);
+        set_group_visible(&self.others, administrator);
+        if administrator {
+            self.others.append(&self.add_user_row());
         }
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            for name in others {
+            for (index, name) in others.into_iter().enumerate() {
                 let account = Account::find(&name).await.ok();
-                let Some(page) = weak.upgrade() else {
+                // The service checks again who may do it
+                let fingerprints = administrator && fingerprint::fingers(&name).await.is_some();
+                let Some(page) = weak.upgrade().filter(|page| page.listing.get() == listing) else {
                     return;
                 };
                 let tr = &page.context.tr;
@@ -335,15 +362,50 @@ impl UsersPage {
                     None => (name.clone(), None, String::new()),
                 };
                 let picture = account::avatar(&display, icon.as_deref(), OTHER_AVATAR_SIZE);
-                let (row, _) = rich_row(
+                let (row, accessories) = rich_row(
                     Some(picture.upcast_ref()),
                     &display,
                     (!kind.is_empty()).then_some(kind.as_str()),
                 );
-                page.others.append(&row);
+                if fingerprints {
+                    let button = gtk::Button::with_label(&tr.get("users-fingerprints"));
+                    let context = page.context.clone();
+                    button.connect_clicked(move |_| {
+                        fingerprint::open_other(&context, &name, &display);
+                    });
+                    accessories.append(&button);
+                }
+                // before the row of "Add User"
+                page.others.insert(&row, index as i32);
                 set_group_visible(&page.others, true);
             }
         });
+    }
+
+    fn add_user_row(self: &Rc<Self>) -> gtk::ListBoxRow {
+        let tr = &self.context.tr;
+        let (row, accessories) = rich_row(
+            None,
+            &tr.get("users-add-row"),
+            Some(&tr.get("users-add-row-text")),
+        );
+        let button = gtk::Button::with_label(&tr.get("users-add"));
+        let weak = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            let Some(page) = weak.upgrade() else {
+                return;
+            };
+            let weak = weak.clone();
+            add_user::open(&page.context, move |user, name| {
+                if let Some(page) = weak.upgrade() {
+                    page.load_others();
+                    // the optional last step. Without a reader nothing comes
+                    fingerprint::open_for_new_user(&page.context, user, name);
+                }
+            });
+        });
+        accessories.append(&button);
+        row
     }
 
     /// 사진 고르기 (macOS의 사진 편집): 미리 보기, 모노그램과 기본 사진, 사진 파일 고르기
