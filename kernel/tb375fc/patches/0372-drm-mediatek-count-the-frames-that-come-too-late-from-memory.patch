@@ -1,0 +1,79 @@
+From: buntOS contributors
+Subject: [PATCH] drm/mediatek: count the frames that come too late from memory
+
+A DSI host sets bit 12 of its status register when the overlays do not
+deliver the picture in time. A lower memory clock or core voltage can cause
+that, and a person sees it as a short flicker, or not at all.
+
+Look at the bit of both links in the interrupt of each frame and count in
+the parameter "underruns" of mediatek_drm. The other bits of the register
+are polled for this chip, so only this one is cleared, and the interrupt of
+the hosts stays off.
+
+With a still picture there are no frame interrupts. The bit waits for the
+next one then, so many late frames in a row count as one.
+---
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c	2026-12-25 10:51:53.914443209 +1100
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c	2026-12-25 10:57:36.580984271 +1100
+@@ -1249,6 +1249,9 @@
+ 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
+ 	struct mtk_drm_private *priv = crtc->dev->dev_private;
+ 
++	if (mtk_crtc->second_pipe)
++		mtk_dsi_count_underrun(mtk_crtc->ddp_comp[mtk_crtc->second_pipe - 1]->dev);
++
+ 	if (mtk_crtc->write_at_commit) {
+ 		mtk_crtc_latched_irq(mtk_crtc);
+ 		return;
+--- a/drivers/gpu/drm/mediatek/mtk_disp_drv.h	2026-12-25 10:51:53.914443209 +1100
++++ b/drivers/gpu/drm/mediatek/mtk_disp_drv.h	2026-12-25 10:57:36.580984271 +1100
+@@ -60,6 +60,7 @@
+ struct drm_dsc_config *mtk_dsi_get_dsc_config(struct device *dev);
+ void mtk_dsi_set_second_link(struct device *dev, struct device *second);
+ void mtk_dsi_set_vfront_porch(struct device *dev, u32 lines);
++void mtk_dsi_count_underrun(struct device *dev);
+ 
+ int mtk_gamma_clk_enable(struct device *dev);
+ void mtk_gamma_clk_disable(struct device *dev);
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c	2026-12-25 10:51:53.918443242 +1100
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c	2026-12-25 10:57:36.580984271 +1100
+@@ -48,6 +48,7 @@
+ #define EXT_TE_RDY_INT_FLAG		BIT(4)
+ #define FRAME_DONE_INT_FLAG		BIT(4)
+ #define VM_CMD_DONE_INT_FLAG		BIT(5)
++#define BUFFER_UNDERRUN_INT_FLAG	BIT(12)
+ #define DSI_BUSY			BIT(31)
+ 
+ #define DSI_CON_CTRL		0x10
+@@ -1546,6 +1547,31 @@
+ 		writel(lines, dsi->second_link->regs + DSI_VFP_NL);
+ }
+ 
++static unsigned int underruns;
++module_param(underruns, uint, 0444);
++MODULE_PARM_DESC(underruns, "Frames for which the built-in screen got its data too late");
++
++/* The bit stays set until a 0 is written. A written 1 leaves the polled ones as they are */
++static bool mtk_dsi_clear_underrun(struct mtk_dsi *dsi)
++{
++	if (!(readl(dsi->regs + DSI_INTSTA) & BUFFER_UNDERRUN_INT_FLAG))
++		return false;
++	writel(~(u32)BUFFER_UNDERRUN_INT_FLAG, dsi->regs + DSI_INTSTA);
++
++	return true;
++}
++
++/* From the interrupt of a frame, so the hosts have power */
++void mtk_dsi_count_underrun(struct device *dev)
++{
++	struct mtk_dsi *dsi = dev_get_drvdata(dev);
++	bool late = mtk_dsi_clear_underrun(dsi);
++
++	if (dsi->second_link)
++		late |= mtk_dsi_clear_underrun(dsi->second_link);
++	underruns += late;
++}
++
+ static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)
+ {
+ 	int ret;
