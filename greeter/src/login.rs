@@ -228,6 +228,12 @@ impl Login {
     }
 
     fn select(&self, index: usize) {
+        self.show_selected(index);
+        self.entry.grab_focus();
+        self.watch_fingerprint();
+    }
+
+    fn show_selected(&self, index: usize) {
         self.selected.set(index);
         for (position, (_, _, button)) in self.tiles.borrow().iter().enumerate() {
             if let Some(button) = button {
@@ -248,8 +254,6 @@ impl Login {
         }
         self.entry.set_text("");
         self.hide_message();
-        self.entry.grab_focus();
-        self.watch_fingerprint();
     }
 
     fn connect(self: &Rc<Self>) {
@@ -294,15 +298,50 @@ impl Login {
             self.fingerprint.borrow().as_ref(),
             self.users.get(self.selected.get()),
         ) {
-            fingerprint.start(&user.name);
+            // Several users: the finger says who it is
+            if self.users.len() > 1 {
+                fingerprint.start_any(&user.name);
+            } else {
+                fingerprint.start(&user.name);
+            }
         }
     }
 
     /// A finger on the reader. After a match the service lets PAM (/etc/pam.d/greetd) accept this
-    /// user once without a password
+    /// user once without a password. That holds only for the user of the finger, so the wrong name
+    /// here would only ask for a password
     fn fingerprint(self: &Rc<Self>, event: fingerprint::Event) {
         match event {
             fingerprint::Event::Match => self.sign_in(String::new()),
+            fingerprint::Event::User(name) => {
+                // not while a typed password is on its way: that login goes first
+                if self.spinner.is_visible() {
+                    return;
+                }
+                match self.users.iter().position(|user| user.name == name) {
+                    Some(index) => {
+                        self.show_selected(index);
+                        self.sign_in(String::new());
+                    }
+                    // an account that this screen does not list
+                    None => {
+                        self.watch_fingerprint();
+                        self.show_message(&self.shared.tr().get("fingerprint-no-match"));
+                    }
+                }
+            }
+            fingerprint::Event::First(name) => {
+                if self.spinner.is_visible() {
+                    return;
+                }
+                if let Some(index) = self.users.iter().position(|user| user.name == name) {
+                    self.select(index);
+                }
+                self.show_message(&self.shared.tr().get("fingerprint-first-login"));
+            }
+            fingerprint::Event::Wait => {
+                self.show_message(&self.shared.tr().get("fingerprint-wait"));
+            }
             fingerprint::Event::NoMatch => {
                 self.show_message(&self.shared.tr().get("fingerprint-no-match"));
             }

@@ -11,6 +11,8 @@ login-password-for = { $name } 的密码
 login-wrong-password = 密码不正确。
 fingerprint-no-match = 无法识别指纹。请重试或输入密码。
 fingerprint-blocked = 指纹多次不匹配。请输入密码。
+fingerprint-first-login = 首次登录请输入密码。之后即可使用指纹。
+fingerprint-wait = 指纹多次不匹配。请输入密码，或稍后再试指纹。
 login-failed = 无法登录：{ $error }
 # 时钟（GLib 日期格式）。大时钟不显示上午/下午
 clock-date-format = %-m月%-d日 %A

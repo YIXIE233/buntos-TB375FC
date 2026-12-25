@@ -608,6 +608,10 @@ impl LockScreen {
             fingerprint::Event::Blocked => {
                 self.show_message(&self.tr.get("fingerprint-blocked"));
             }
+            // Only for the login screen. The finger of another user never opens this session
+            fingerprint::Event::User(_)
+            | fingerprint::Event::First(_)
+            | fingerprint::Event::Wait => {}
         }
     }
 
