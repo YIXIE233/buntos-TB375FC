@@ -344,7 +344,7 @@ pub fn is_nm_path(path: &str, kind: &str) -> bool {
 }
 
 /// 새 계정의 홈에 남기는 처음 켜기의 결과
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HomeFiles {
     /// 세션 언어(LANG). 시스템 설정의 언어 페이지와 같은 파일에 적는다. None이면 적지 않는다(세션 기본)
     pub lang: Option<String>,
@@ -387,8 +387,10 @@ impl HomeFiles {
     }
 }
 
-/// root가 새 계정의 홈(`home`)에 파일을 쓰고 그 계정의 것으로 만든다. 홈은 방금 useradd가 만든 것이지만,
+/// 새 계정의 홈(`home`)에 파일을 쓰고 그 계정의 것으로 만든다. 홈은 방금 useradd가 만든 것이지만,
 /// 이미 있는 항목이 심볼릭 링크이거나 그 계정의 것이 아니면 따라가지 않고 멈춘다. 이미 있는 파일은 덮지 않는다
+/// buntd-setup runs this with the rights of the new account, not as root: a process that is left from a deleted
+/// account with the same number could change a folder for a link between the check and the use
 pub fn write_home_files(home: &Path, files: &HomeFiles) -> io::Result<()> {
     let meta = fs::symlink_metadata(home)?;
     if !meta.is_dir() {

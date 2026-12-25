@@ -22,7 +22,7 @@ use std::{
     fs,
     future::Future,
     io::Write,
-    os::unix::fs::MetadataExt,
+    os::unix::{fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     sync::{Arc, Mutex},
@@ -53,6 +53,8 @@ const POLKIT: &str = "org.freedesktop.PolicyKit1";
 const ADD_USER_ACTION: &str = "org.freedesktop.accounts.user-administration";
 const SHELL: &str = "/bin/bash";
 const CREDENTIAL: &str = "buntos.account";
+/// Our own argument for the child that writes into a new home
+const HOME_FILES: &str = "--home-files";
 
 /// Wi-Fi 연결을 기다리는 최대 시간. 로그인 화면에는 비밀 에이전트가 없어 암호가 틀리면 NetworkManager가
 /// 곧바로 포기한다. 이 시간은 DHCP가 늦을 때를 위한 것이다
@@ -128,6 +130,7 @@ fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         None => serve(),
         Some("--credential") => from_credential(),
+        Some(HOME_FILES) => home_files(),
         Some(other) => {
             eprintln!("buntd-setup: unknown argument {other}");
             ExitCode::from(2)
@@ -428,13 +431,46 @@ fn write_first_run_files(account_name: &str, uid: u32, files: &HomeFiles) -> std
         .find(|user| user.name == account_name && user.uid == uid)
         .ok_or_else(|| std::io::Error::other("the new account is missing from /etc/passwd"))?;
     let home = PathBuf::from(&user.home);
-    if fs::symlink_metadata(&home)?.uid() != uid {
+    let owner = fs::symlink_metadata(&home)?;
+    if owner.uid() != uid {
         return Err(std::io::Error::other(format!(
             "{} does not belong to uid {uid}",
             home.display()
         )));
     }
-    setup::write_home_files(&home, files)
+    // not as root: see setup::write_home_files
+    let files = serde_json::to_string(files)?;
+    run(
+        Command::new(std::env::current_exe()?)
+            .arg(HOME_FILES)
+            .arg(&home)
+            .uid(uid)
+            .gid(owner.gid())
+            .current_dir("/"),
+        Some(&files),
+    )
+    .map_err(|err| std::io::Error::other(err.to_string()))
+}
+
+/// The child of [`write_first_run_files`], as the new account: the folder is the argument, the files come on stdin
+fn home_files() -> ExitCode {
+    let written = || -> std::io::Result<()> {
+        let home = std::env::args_os()
+            .nth(2)
+            .ok_or_else(|| std::io::Error::other("no folder"))?;
+        if fs::metadata("/proc/self")?.uid() == 0 {
+            return Err(std::io::Error::other("this is not for root"));
+        }
+        let files: HomeFiles = serde_json::from_reader(std::io::stdin().lock())?;
+        setup::write_home_files(Path::new(&home), &files)
+    };
+    match written() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// NetworkManager 객체의 속성 하나
