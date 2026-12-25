@@ -1162,10 +1162,19 @@ impl BuntState {
                 edid: has_edid,
             },
         );
-        if crate::idle::plug_stays_dark(self.idle.blanked, self.idle.sleeping, self.lid.closed) {
+        let came_back = self.idle.monitor_came_back(&name, Instant::now());
+        if crate::idle::plug_stays_dark(
+            self.idle.blanked,
+            self.idle.sleeping,
+            self.lid.closed,
+            came_back,
+        ) {
             self.set_output_power(crtc, false);
             // The wake-up turns it on (idle_wake), also if it is the only screen
             self.idle.blanked = true;
+        } else if self.idle.blanked {
+            // A new monitor at a closed lid is a wake-up. Without it the idle clock would never turn it off again
+            self.idle_wake();
         }
     }
 
@@ -1350,6 +1359,8 @@ impl BuntState {
             return;
         };
         tracing::info!("output {} disconnected", surface.output.name());
+        self.idle
+            .monitor_gone(surface.output.name(), Instant::now());
         if let Some((token, _)) = surface.redraw_timer {
             self.loop_handle.remove(token);
         }

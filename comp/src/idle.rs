@@ -34,7 +34,7 @@
 //! 이 파일은 정하는 규칙과 상태만 가진다. 화면을 끄고 켜는 것은 udev.rs가 한다
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -142,11 +142,14 @@ pub fn wake_press(sleeping: bool, resumed_at: Option<Instant>, now: Instant) -> 
 }
 
 /// A screen that is plugged in while the others are off stays off too, until something wakes them: a dock also reports
-/// its monitor anew by itself. With a closed lid it comes on, because it can make a clamshell, but never in the middle
-/// of a sleep: if the sleep ends for that screen, the end turns it on
-pub fn plug_stays_dark(blanked: bool, sleeping: bool, lid_closed: bool) -> bool {
-    sleeping || (blanked && !lid_closed)
+/// its monitor anew by itself. With a closed lid a new one comes on, because it can make a clamshell, but not one that
+/// only `came_back`, and never in the middle of a sleep: if the sleep ends for that screen, the end turns it on
+pub fn plug_stays_dark(blanked: bool, sleeping: bool, lid_closed: bool, came_back: bool) -> bool {
+    sleeping || (blanked && (!lid_closed || came_back))
 }
+
+/// A monitor that goes while the screens are off and is there again within this time has only reported itself anew
+const CAME_BACK: Duration = Duration::from_secs(30);
 
 /// 뗀 전원 키가 짧은 누름(잠자기나 화면 끄기)인가. 메뉴를 띄웠거나 너무 오래 눌렀으면 아니다
 pub fn short_press(held: Duration, menu_shown: bool) -> bool {
@@ -336,6 +339,8 @@ pub struct Idle {
     pub resumed_at: Option<Instant>,
     /// 전원 키가 누름과 뗌을 바로 알리게 해 두었다 (전원 메뉴를 쓰고 키를 가진 동안)
     pub press_report: Option<PressReport>,
+    /// The connectors that lost their monitor while the screens were off, and when
+    gone: HashMap<String, Instant>,
 }
 
 impl Idle {
@@ -378,11 +383,26 @@ impl Default for Idle {
             sleeping: false,
             resumed_at: None,
             press_report: None,
+            gone: HashMap::new(),
         }
     }
 }
 
 impl Idle {
+    /// The monitor at this connector went away
+    pub fn monitor_gone(&mut self, connector: String, now: Instant) {
+        if self.blanked {
+            self.gone.insert(connector, now);
+        }
+    }
+
+    /// Whether the monitor that is at this connector now was there a moment ago too, while the screens were off
+    pub fn monitor_came_back(&mut self, connector: &str, now: Instant) -> bool {
+        self.gone
+            .remove(connector)
+            .is_some_and(|at| now.saturating_duration_since(at) < CAME_BACK)
+    }
+
     /// 살아 있는 창이 끄지 말라고 하는 중이다
     pub fn inhibited(&mut self) -> bool {
         self.inhibitors.retain(|surface| surface.is_alive());
@@ -410,16 +430,41 @@ mod tests {
     #[test]
     fn a_plugged_screen_stays_dark_with_the_others() {
         // The screens are on: a new one comes on
-        assert!(!plug_stays_dark(false, false, false));
-        assert!(!plug_stays_dark(false, false, true));
+        assert!(!plug_stays_dark(false, false, false, false));
+        assert!(!plug_stays_dark(false, false, true, false));
         // Off, or asleep and up for a moment
-        assert!(plug_stays_dark(true, false, false));
-        assert!(plug_stays_dark(true, true, false));
+        assert!(plug_stays_dark(true, false, false, false));
+        assert!(plug_stays_dark(true, true, false, false));
         // Clamshell: on, but not in the middle of a sleep
-        assert!(!plug_stays_dark(true, false, true));
-        assert!(plug_stays_dark(true, true, true));
+        assert!(!plug_stays_dark(true, false, true, false));
+        assert!(plug_stays_dark(true, true, true, false));
         // No screen was on when the sleep began: lid closed, monitor switched off
-        assert!(plug_stays_dark(false, true, true));
+        assert!(plug_stays_dark(false, true, true, false));
+        // Clamshell with dark screens: the monitor reports itself anew, nobody plugged it in
+        assert!(plug_stays_dark(true, false, true, true));
+        assert!(!plug_stays_dark(false, false, true, true));
+    }
+
+    #[test]
+    fn a_monitor_comes_back_only_soon_and_only_after_it_went_in_the_dark() {
+        let start = Instant::now();
+        let mut idle = Idle {
+            blanked: true,
+            ..Idle::default()
+        };
+        assert!(!idle.monitor_came_back("DP-1", start));
+        idle.monitor_gone("DP-1".into(), start);
+        assert!(!idle.monitor_came_back("HDMI-A-1", start));
+        assert!(idle.monitor_came_back("DP-1", at(start, 5)));
+        // Each time counts once
+        assert!(!idle.monitor_came_back("DP-1", at(start, 6)));
+        // Another desk, some time later
+        idle.monitor_gone("DP-1".into(), start);
+        assert!(!idle.monitor_came_back("DP-1", at(start, 30)));
+        // Taken out while the screens were on
+        idle.blanked = false;
+        idle.monitor_gone("DP-1".into(), start);
+        assert!(!idle.monitor_came_back("DP-1", at(start, 1)));
     }
 
     fn at(start: Instant, secs: u64) -> Instant {
