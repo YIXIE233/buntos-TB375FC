@@ -41,8 +41,8 @@ min-fps-max-mhz = 0
 [display]
 # The built-in screen waits for the next picture instead of showing the old one again at the full refresh rate. That saves
 # power while little moves. It needs a driver that says the screen can do it (the DRM property vrr_capable, on the TB375FC
-# from 30 to 120 Hz). Set it to false if the brightness of a still picture is not even
-variable-refresh = true
+# from 30 to 120 Hz). Off for now: a person has to look at it first (docs/issues/frames.md). It counts from the next login
+variable-refresh = false
 
 [agent]
 # AI 에이전트(bunt agent)와 사람이 함께 쓸 때 사람이 먼저다. 사람이 키, 포인터, 터치를 쓴 뒤 이만큼(ms) 지나기

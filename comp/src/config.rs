@@ -37,21 +37,13 @@ pub struct Config {
 }
 
 /// The built-in screen
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Display {
     /// Let the screen wait for the next picture instead of showing the old one again at the full rate. Only where the
-    /// driver says that the screen can do it (the DRM property `vrr_capable`)
-    #[serde(default = "enabled")]
+    /// driver says that the screen can do it (the DRM property `vrr_capable`). Off by default
+    #[serde(default)]
     pub variable_refresh: bool,
-}
-
-impl Default for Display {
-    fn default() -> Self {
-        Self {
-            variable_refresh: enabled(),
-        }
-    }
 }
 
 /// GPU (frame_floor.rs)
