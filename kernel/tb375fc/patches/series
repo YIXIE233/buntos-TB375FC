@@ -473,3 +473,5 @@
 0391-wifi-mt76-mt7921-let-the-SoC-firmware-sleep-between-packets.patch
 # 0392: does that for some seconds (/sys/kernel/debug/mt7921soc/runtime_test) and counts what happens (runtime_report)
 0392-wifi-mt76-mt7921-test-the-sleep-between-packets-for-some-seconds.patch
+# 0395: Wi-Fi stopped sending after 512 voice frames (each SSH session has about 16): the pages went back to the wrong group
+0395-wifi-mt76-mt7921-give-the-pages-back-to-the-group-they-came-from-in-the-SoC-variant.patch
