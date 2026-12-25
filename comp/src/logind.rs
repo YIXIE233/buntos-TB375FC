@@ -8,7 +8,7 @@
 //! Unlock 신호(loginctl unlock-session)는 듣지 않는다. 화면 잠금을 푸는 것은 잠금 화면에서 사람이 친 암호뿐이다
 //! (session_lock.rs).
 
-use std::{os::fd::OwnedFd, sync::mpsc, thread};
+use std::{os::fd::OwnedFd, sync::mpsc, thread, time::Duration};
 
 use smithay::reexports::calloop::channel::Sender as LoopSender;
 use zbus::{
@@ -21,6 +21,10 @@ const LOGIN1: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION: &str = "org.freedesktop.login1.Session";
+
+/// A program that fades the brightness (buntos-auto-brightness on the TB375FC) can have one more write on its way when
+/// the screen gets dark. So look again this long after
+const DARK_CHECK: Duration = Duration::from_millis(100);
 
 /// logind가 알린 일
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +130,27 @@ fn run(events: LoopSender<Event>, requests: mpsc::Receiver<Request>) {
     }
     let mut inhibitor = take_inhibitor(&connection);
     let mut darkened: Option<(String, u32)> = None;
-    for request in requests {
+    let mut check_dark = false;
+    loop {
+        let request = if check_dark {
+            requests.recv_timeout(DARK_CHECK)
+        } else {
+            requests.recv().map_err(Into::into)
+        };
+        let request = match request {
+            Ok(request) => request,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                check_dark = false;
+                if let (Some(session), Some((name, _))) = (&session, &darkened)
+                    && backlight().is_some_and(|(_, level)| level != 0)
+                {
+                    tracing::info!("a program turned the backlight on in the dark; turning it off");
+                    set_brightness(&connection, session, name, 0);
+                }
+                continue;
+            }
+        };
         match request {
             Request::LockedHint(locked) => {
                 let Some(session) = &session else {
@@ -162,6 +186,7 @@ fn run(events: LoopSender<Event>, requests: mpsc::Receiver<Request>) {
                     && set_brightness(&connection, session, &name, 0)
                 {
                     darkened = Some((name, level));
+                    check_dark = true;
                 }
             }
         }
