@@ -156,6 +156,16 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         }
     });
     page.load();
+    // the service of the reader started or stopped: the buttons of the other users come and go with it
+    let weak = Rc::downgrade(&page);
+    let reader = Cell::new(None);
+    fingerprints.on_state(move |state| {
+        let there = state != fingerprint::State::Unavailable;
+        let before = reader.replace(Some(there));
+        if let Some(page) = weak.upgrade().filter(|_| before == Some(!there)) {
+            page.load_others();
+        }
+    });
     keep_alive(&scroller, page);
     keep_alive(&scroller, face);
     keep_alive(&scroller, fingerprints);
