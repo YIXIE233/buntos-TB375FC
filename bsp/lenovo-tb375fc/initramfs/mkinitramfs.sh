@@ -21,7 +21,7 @@ umask 022
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
-out="$HOME/buntos-build/tb375fc/images/initramfs.cpio.lz4"
+out="${BUNTOS_BUILD_DIR:-$HOME/buntos-build}/tb375fc/images/initramfs.cpio.lz4"
 modroot=
 extra_modules=/dev/null
 busybox=/bin/busybox
