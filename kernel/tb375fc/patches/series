@@ -458,3 +458,5 @@
 0356-wifi-mt76-mt7921-test-the-sleep-of-the-SoC-firmware-in-an-awake-system.patch
 # 0360: spmlog, clkoff, apuboot and usbback as modules of the kernel. Nothing loads them by itself. The deep-sleep service does
 0360-soc-mediatek-add-the-helpers-for-the-deepest-sleep-of-the-TB375FC.patch
+# 0375: DVFSRC of the MT6897 with less than the top level of voltage and memory speed. Off by default (mtk_dvfsrc.scale)
+0375-soc-mediatek-mtk-dvfsrc-let-the-memory-of-the-MT6897-scale.patch
