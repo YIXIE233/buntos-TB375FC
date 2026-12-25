@@ -10,7 +10,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::app::{Input, Key};
@@ -82,13 +82,32 @@ fn key_bits(f: &File) -> Option<[u8; KEY_BYTES]> {
     (r >= 0).then_some(bits)
 }
 
-/// 지금 눌려 있는 키 가운데 code가 있나(켤 때 음량 아래 키를 누르고 있는지 본다)
+/// sysfs의 capabilities/key(64비트 16진수 낱말, 마지막이 맨 아래)에 code가 있나
+fn listed(words: &str, code: u16) -> bool {
+    words
+        .split_ascii_whitespace()
+        .rev()
+        .nth(code as usize / 64)
+        .and_then(|word| u64::from_str_radix(word, 16).ok())
+        .is_some_and(|word| word >> (code % 64) & 1 == 1)
+}
+
+/// 이 장치에 code 키가 있을 수 있나. sysfs를 읽지 못하면 있다고 본다
+fn may_have(path: &Path, code: u16) -> bool {
+    path.file_name()
+        .map(|n| Path::new("/sys/class/input").join(n))
+        .and_then(|d| std::fs::read_to_string(d.join("device/capabilities/key")).ok())
+        .is_none_or(|words| listed(&words, code))
+}
+
+/// 지금 눌려 있는 키 가운데 code가 있나(켤 때 음량 아래 키를 누르고 있는지 본다). 그 키가 있는 장치만 연다: 입력
+/// 장치를 닫을 때마다 커널이 RCU를 기다려(TB375FC에서 10-43ms) 부팅이 그만큼 늦어진다
 pub fn held(code: u16) -> bool {
-    for path in event_devices() {
+    for path in event_devices().iter().filter(|path| may_have(path, code)) {
         let Ok(f) = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_CLOEXEC | libc::O_NONBLOCK)
-            .open(&path)
+            .open(path)
         else {
             continue;
         };
@@ -311,6 +330,17 @@ mod tests {
             none.filter(Input::Release(Key::Power)),
             Some(Input::Release(Key::Power))
         );
+    }
+
+    #[test]
+    fn sysfs_key_words_are_read_from_the_last_one() {
+        // TB375FC: mt6779-keypad(음량 아래), mtk-pmic-keys(음량 위, 전원), gpio-keys(키 없음)
+        assert!(listed("4000000000000 0\n", KEY_VOLUMEDOWN));
+        assert!(!listed("18000000000000 0\n", KEY_VOLUMEDOWN));
+        assert!(listed("18000000000000 0\n", KEY_POWER));
+        assert!(!listed("0\n", KEY_VOLUMEDOWN));
+        assert!(!listed("", KEY_VOLUMEDOWN));
+        assert!(may_have(Path::new("/dev/input/event-none"), KEY_VOLUMEDOWN));
     }
 
     #[test]

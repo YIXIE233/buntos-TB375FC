@@ -120,12 +120,10 @@ keep_pstore() {
 # uevent의 값으로 블록 장치를 찾는다. udev가 없어 /dev/disk/by-*가 없다
 part_by() {
 	local u
-	for u in /sys/class/block/*/uevent; do
-		grep -qxF "$1=$2" "$u" 2>/dev/null || continue
-		echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
-		return 0
-	done
-	return 1
+	# grep을 한 번만 띄운다: 파티션 100개마다 하나씩 띄우면 부팅이 0.1초 늦어진다
+	u=$(grep -lxF "$1=$2" /sys/class/block/*/uevent 2>/dev/null | head -n 1)
+	[ -n "$u" ] || return 1
+	echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
 }
 
 # GPT 파티션 이름으로 블록 장치를 찾는다
