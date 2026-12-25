@@ -460,7 +460,7 @@
 0360-soc-mediatek-add-the-helpers-for-the-deepest-sleep-of-the-TB375FC.patch
 # 0370: a still picture on the built-in screen goes out at 60 or 30 Hz (mediatek_drm.idle_hz). Off by default. Test: scripts/kernel-test/still-picture in the root repo
 0370-drm-mediatek-show-a-still-picture-at-a-lower-refresh-rate.patch
-# 0372: mediatek_drm.underruns counts late frames of the built-in screen, to test a lower memory clock (0375)
+# 0372: mediatek_drm.underruns counts late frames of the built-in screen while mediatek_drm.count_underruns is on, to test a lower memory clock (0375). Off by default
 0372-drm-mediatek-count-the-frames-that-come-too-late-from-memory.patch
 # 0375: DVFSRC of the MT6897 with less than the top level of voltage and memory speed. Off by default (mtk_dvfsrc.scale)
 0375-soc-mediatek-mtk-dvfsrc-let-the-memory-of-the-MT6897-scale.patch

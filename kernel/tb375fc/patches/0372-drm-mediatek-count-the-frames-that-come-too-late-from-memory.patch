@@ -5,17 +5,26 @@ A DSI host sets bit 12 of its status register when the overlays do not
 deliver the picture in time. A lower memory clock or core voltage can cause
 that, and a person sees it as a short flicker, or not at all.
 
-Look at the bit of both links in the interrupt of each frame and count in
-the parameter "underruns" of mediatek_drm. The other bits of the register
-are polled for this chip, so only this one is cleared, and the interrupt of
-the hosts stays off.
+With count_underruns=1, look at the bit of both links in the interrupt of
+each frame and count in the parameter "underruns". Off by default: then no
+register is read. While it counts, the interrupt of the bit is on in the
+host, as in the vendor's driver, in case the host keeps the bit only then.
+The interrupt line of these hosts is never enabled, so nothing comes from it.
 
-With a still picture there are no frame interrupts. The bit waits for the
-next one then, so many late frames in a row count as one.
+The other bits of the register are polled. A clear of one of them read the
+register first and wrote it back, and could so take away a bit that came in
+between. Write only a 0 for the bit to clear, as the vendor does: a written
+1 leaves a bit as it is.
+
+A count of 0 proves nothing until the count was seen to go up on this
+chip. With a still picture there are no frame interrupts. The bit waits for
+the next one then, so many late frames in a row count as one.
+
+Not tested on the tablet yet.
 ---
---- a/drivers/gpu/drm/mediatek/mtk_crtc.c	2026-12-25 10:51:53.914443209 +1100
-+++ b/drivers/gpu/drm/mediatek/mtk_crtc.c	2026-12-25 10:57:36.580984271 +1100
-@@ -1249,6 +1249,9 @@
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -1285,6 +1285,9 @@
  	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
  	struct mtk_drm_private *priv = crtc->dev->dev_private;
  
@@ -25,8 +34,8 @@ next one then, so many late frames in a row count as one.
  	if (mtk_crtc->write_at_commit) {
  		mtk_crtc_latched_irq(mtk_crtc);
  		return;
---- a/drivers/gpu/drm/mediatek/mtk_disp_drv.h	2026-12-25 10:51:53.914443209 +1100
-+++ b/drivers/gpu/drm/mediatek/mtk_disp_drv.h	2026-12-25 10:57:36.580984271 +1100
+--- a/drivers/gpu/drm/mediatek/mtk_disp_drv.h
++++ b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
 @@ -60,6 +60,7 @@
  struct drm_dsc_config *mtk_dsi_get_dsc_config(struct device *dev);
  void mtk_dsi_set_second_link(struct device *dev, struct device *second);
@@ -35,8 +44,8 @@ next one then, so many late frames in a row count as one.
  
  int mtk_gamma_clk_enable(struct device *dev);
  void mtk_gamma_clk_disable(struct device *dev);
---- a/drivers/gpu/drm/mediatek/mtk_dsi.c	2026-12-25 10:51:53.918443242 +1100
-+++ b/drivers/gpu/drm/mediatek/mtk_dsi.c	2026-12-25 10:57:36.580984271 +1100
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
 @@ -48,6 +48,7 @@
  #define EXT_TE_RDY_INT_FLAG		BIT(4)
  #define FRAME_DONE_INT_FLAG		BIT(4)
@@ -45,35 +54,126 @@ next one then, so many late frames in a row count as one.
  #define DSI_BUSY			BIT(31)
  
  #define DSI_CON_CTRL		0x10
-@@ -1546,6 +1547,31 @@
+@@ -305,6 +306,7 @@
+ 	bool lanes_ready;
+ 	/* The bridge has both links on: it only turns them off then */
+ 	bool links_up;
++	bool underruns_on;
+ 	int irq;
+ 	u32 irq_data;
+ 	wait_queue_head_t irq_wait_queue;
+@@ -329,6 +331,15 @@
+ }
+ 
+ /*
++ * For the hosts whose status is polled. A written 0 clears a bit and a written 1 leaves
++ * it as it is, so no other bit gets lost, also not one that comes at this moment.
++ */
++static void mtk_dsi_clear_status(struct mtk_dsi *dsi, u32 flag)
++{
++	writel(~flag, dsi->regs + DSI_INTSTA);
++}
++
++/*
+  * The way the vendor gets the timing of the N4 and N5 hosts. It takes the rate
+  * its panel asks for, 1004 Mbps, not the one the PLL gets, so this has the cycle
+  * of that rate instead of the real one. The upper limit of hs_prep is then off
+@@ -931,6 +942,7 @@
+ 
+ 	if (dsi->driver_data->polled) {
+ 		inten = 0;
++		dsi->underruns_on = false;
+ 		writel(0, dsi->regs + DSI_INTSTA);
+ 	}
+ 
+@@ -1065,7 +1077,7 @@
+ 	int ret, ret2 = 0;
+ 	u32 val;
+ 
+-	mtk_dsi_mask(dsi, DSI_INTSTA, FRAME_DONE_INT_FLAG, 0);
++	mtk_dsi_clear_status(dsi, FRAME_DONE_INT_FLAG);
+ 	readl_poll_timeout(dsi->regs + DSI_INTSTA, val, val & FRAME_DONE_INT_FLAG,
+ 			   100, 70 * USEC_PER_MSEC);
+ 
+@@ -1546,6 +1558,50 @@
  		writel(lines, dsi->second_link->regs + DSI_VFP_NL);
  }
  
++static bool count_underruns;
++module_param(count_underruns, bool, 0644);
++MODULE_PARM_DESC(count_underruns, "Look with each frame if the built-in screen got its data too late (default off)");
++
 +static unsigned int underruns;
 +module_param(underruns, uint, 0444);
-+MODULE_PARM_DESC(underruns, "Frames for which the built-in screen got its data too late");
++MODULE_PARM_DESC(underruns, "Frames with data that came too late, while count_underruns is on");
 +
-+/* The bit stays set until a 0 is written. A written 1 leaves the polled ones as they are */
-+static bool mtk_dsi_clear_underrun(struct mtk_dsi *dsi)
++static bool mtk_dsi_late(struct mtk_dsi *dsi, bool on)
 +{
-+	if (!(readl(dsi->regs + DSI_INTSTA) & BUFFER_UNDERRUN_INT_FLAG))
-+		return false;
-+	writel(~(u32)BUFFER_UNDERRUN_INT_FLAG, dsi->regs + DSI_INTSTA);
++	bool late = readl(dsi->regs + DSI_INTSTA) & BUFFER_UNDERRUN_INT_FLAG;
 +
-+	return true;
++	/*
++	 * Like the vendor, in case the host only keeps the bit with its interrupt on. The
++	 * interrupt line of a polled host is never enabled, so no interrupt comes.
++	 */
++	if (on != dsi->underruns_on) {
++		writel(on ? BUFFER_UNDERRUN_INT_FLAG : 0, dsi->regs + DSI_INTEN);
++		dsi->underruns_on = on;
++		/* It can be from a time without the count */
++		mtk_dsi_clear_status(dsi, BUFFER_UNDERRUN_INT_FLAG);
++		return false;
++	}
++	if (late)
++		mtk_dsi_clear_status(dsi, BUFFER_UNDERRUN_INT_FLAG);
++
++	return late;
 +}
 +
 +/* From the interrupt of a frame, so the hosts have power */
 +void mtk_dsi_count_underrun(struct device *dev)
 +{
 +	struct mtk_dsi *dsi = dev_get_drvdata(dev);
-+	bool late = mtk_dsi_clear_underrun(dsi);
++	bool on = READ_ONCE(count_underruns), late;
 +
++	if (!dsi->driver_data->polled || (!on && !dsi->underruns_on))
++		return;
++
++	late = mtk_dsi_late(dsi, on);
 +	if (dsi->second_link)
-+		late |= mtk_dsi_clear_underrun(dsi->second_link);
++		late |= mtk_dsi_late(dsi->second_link, on);
 +	underruns += late;
 +}
 +
  static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)
  {
  	int ret;
+@@ -1797,7 +1853,7 @@
+ 	}
+ 
+ 	writel(con, dsi->regs + reg_vm_cmd);
+-	mtk_dsi_mask(dsi, DSI_INTSTA, VM_CMD_DONE_INT_FLAG, 0);
++	mtk_dsi_clear_status(dsi, VM_CMD_DONE_INT_FLAG);
+ 	mtk_dsi_mask(dsi, DSI_START, VM_CMD_START, 0);
+ }
+ 
+@@ -1827,10 +1883,10 @@
+ 		ret = readl_poll_timeout(second->regs + DSI_INTSTA, val,
+ 					 val & VM_CMD_DONE_INT_FLAG, 100, 70000);
+ 
+-	mtk_dsi_mask(dsi, DSI_INTSTA, VM_CMD_DONE_INT_FLAG, 0);
++	mtk_dsi_clear_status(dsi, VM_CMD_DONE_INT_FLAG);
+ 	mtk_dsi_mask(dsi, DSI_START, VM_CMD_START, 0);
+ 	if (second) {
+-		mtk_dsi_mask(second, DSI_INTSTA, VM_CMD_DONE_INT_FLAG, 0);
++		mtk_dsi_clear_status(second, VM_CMD_DONE_INT_FLAG);
+ 		mtk_dsi_mask(second, DSI_START, VM_CMD_START, 0);
+ 	}
+ 
+@@ -1866,7 +1922,7 @@
+ 	if (is_read) {
+ 		ret = readl_poll_timeout(dsi->regs + DSI_INTSTA, val,
+ 					 val & LPRX_RD_RDY_INT_FLAG, 100, USEC_PER_SEC);
+-		mtk_dsi_mask(dsi, DSI_INTSTA, LPRX_RD_RDY_INT_FLAG, 0);
++		mtk_dsi_clear_status(dsi, LPRX_RD_RDY_INT_FLAG);
+ 		mtk_dsi_mask(dsi, DSI_RACK, RACK, RACK);
+ 		if (ret)
+ 			return ret;
