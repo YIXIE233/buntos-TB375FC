@@ -141,6 +141,13 @@ pub fn wake_press(sleeping: bool, resumed_at: Option<Instant>, now: Instant) -> 
     sleeping || resumed_at.is_some_and(|at| now.saturating_duration_since(at) < WAKE_PRESS_GRACE)
 }
 
+/// A screen that is plugged in while the others are off stays off too, until something wakes them: a dock also reports
+/// its monitor anew by itself. With a closed lid it comes on, because it can make a clamshell, but never in the middle
+/// of a sleep: if the sleep ends for that screen, the end turns it on
+pub fn plug_stays_dark(blanked: bool, sleeping: bool, lid_closed: bool) -> bool {
+    sleeping || (blanked && !lid_closed)
+}
+
 /// 뗀 전원 키가 짧은 누름(잠자기나 화면 끄기)인가. 메뉴를 띄웠거나 너무 오래 눌렀으면 아니다
 pub fn short_press(held: Duration, menu_shown: bool) -> bool {
     !menu_shown && held <= POWER_CLICK_MAX
@@ -399,6 +406,21 @@ delegate_idle_inhibit!(BuntState);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugged_screen_stays_dark_with_the_others() {
+        // The screens are on: a new one comes on
+        assert!(!plug_stays_dark(false, false, false));
+        assert!(!plug_stays_dark(false, false, true));
+        // Off, or asleep and up for a moment
+        assert!(plug_stays_dark(true, false, false));
+        assert!(plug_stays_dark(true, true, false));
+        // Clamshell: on, but not in the middle of a sleep
+        assert!(!plug_stays_dark(true, false, true));
+        assert!(plug_stays_dark(true, true, true));
+        // No screen was on when the sleep began: lid closed, monitor switched off
+        assert!(plug_stays_dark(false, true, true));
+    }
 
     fn at(start: Instant, secs: u64) -> Instant {
         start + Duration::from_secs(secs)

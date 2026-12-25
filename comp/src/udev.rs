@@ -329,7 +329,8 @@ impl UdevData {
         &mut self,
         attempt: impl Fn(&mut Self, bool) -> Result<T, CompositorError>,
     ) -> Result<T, CompositorError> {
-        for surface in self.outputs.values_mut() {
+        // A frame would turn on a screen that is off
+        for surface in self.outputs.values_mut().filter(|surface| !surface.off) {
             blank_frame(&mut surface.compositor, &mut self.renderer);
         }
         match attempt(self, false) {
@@ -469,6 +470,8 @@ struct OutputSurface {
     /// 덮개를 닫아 끈 화면 (lid.rs). 그리지 않고 CRTC를 끈다. 다른 화면이 Space에 있으면 Space에서도 빼고(wl_output
     /// 없음), 혼자 남은 화면이면 Space에 둔 채 어둡게만 둔다
     off: bool,
+    /// The kernel had an EDID for this screen when it came
+    edid: bool,
 }
 
 impl OutputSurface {
@@ -985,6 +988,7 @@ impl BuntState {
         let primary = crtc.card == self.backend.primary;
         let card_name = card.name.clone();
         let edid = edid_blob(&card.drm, info.handle());
+        let has_edid = edid.is_some();
         // 다른 장치에는 주 평면만 쓴다. 커서와 앱 창은 주 GPU가 화면 버퍼에 함께 그린다: 커서 버퍼를 그 장치에
         // 따로 만들 필요가 없고, 앱 버퍼를 그 장치에 바로 올리지도 않는다
         let planes = card.drm.planes(&crtc.handle).ok().map(|planes| {
@@ -1155,8 +1159,14 @@ impl BuntState {
                 mirror_of: None,
                 mirror: None,
                 off: false,
+                edid: has_edid,
             },
         );
+        if crate::idle::plug_stays_dark(self.idle.blanked, self.idle.sleeping, self.lid.closed) {
+            self.set_output_power(crtc, false);
+            // The wake-up turns it on (idle_wake), also if it is the only screen
+            self.idle.blanked = true;
+        }
     }
 
     /// 화면을 꽂거나 뺐거나 화면이 권하는 모드가 바뀌었을 때(udev change 이벤트). 사용자가 모드를
@@ -1184,7 +1194,29 @@ impl BuntState {
                 }
             };
             let modes = sorted_modes(&info);
+            let edid = self
+                .backend
+                .cards
+                .get(&crtc.card)
+                .is_some_and(|card| edid_blob(&card.drm, connector).is_some());
             let surface = self.backend.outputs.get_mut(&crtc).unwrap();
+            match edid_change(surface.builtin, surface.edid, edid) {
+                // The modes are a guess of the kernel. The real ones are known, and it tells when it can read them again
+                EdidChange::Lost => {
+                    tracing::warn!(
+                        "output {}: the EDID cannot be read now, keeping the modes",
+                        surface.output.name()
+                    );
+                    continue;
+                }
+                // Size, name, scale and modes were a guess. Set the screen up again, with the saved settings
+                EdidChange::Found => {
+                    tracing::info!("output {}: the EDID is there now", surface.output.name());
+                    removed.push(crtc);
+                    continue;
+                }
+                EdidChange::Same => {}
+            }
             if modes
                 .iter()
                 .map(mode_key)
@@ -2325,7 +2357,10 @@ impl BuntState {
                 self.lid.closed = closed;
                 self.update_lid();
                 // 덮개를 여닫는 것도 사람이 한 일이다: 쓰지 않을 때 끈 화면을 깨운다
-                self.idle_wake();
+                // A lid that closed during a sleep does not end it, so the screens stay off (idle_event)
+                if !(closed && self.idle.sleeping) {
+                    self.idle_wake();
+                }
             }
             if event.switch() == Some(Switch::TabletMode) {
                 self.auto_rotate.tablet_mode = event.switch_state() == SwitchState::On;
@@ -2472,7 +2507,7 @@ impl BuntState {
             }
         }
         // The touch controller runs on with a screen that is only dark. A hand on it must not wake the device
-        if self.idle.blanked && self.idle.dark {
+        if self.idle.blanked && (self.idle.dark || self.idle.sleeping) {
             match event {
                 InputEvent::TouchDown { event } => {
                     self.idle.swallowed.insert(event.slot());
@@ -2532,6 +2567,16 @@ impl BuntState {
         let Some(press) = press else {
             return false;
         };
+        // The device sleeps, and is up for a moment only: the charger is looked at, or a dock woke it. Screens that
+        // come on now would still be on when it sleeps again, which let_system_sleep must prevent. A wake-up that
+        // a person caused ends the sleep, and that turns them on. Releases go on, as below
+        if self.idle.blanked && self.idle.sleeping {
+            return press
+                || !matches!(
+                    event,
+                    InputEvent::Keyboard { .. } | InputEvent::PointerButton { .. }
+                );
+        }
         let was_blank = self.idle.blanked;
         self.idle.last_input = Instant::now();
         if !was_blank {
@@ -2855,6 +2900,8 @@ impl BuntState {
             }
         }
         if crtcs.is_empty() && !dark {
+            // Nothing is on (lid closed, monitor off). A screen that comes during the sleep stays off until its end
+            self.idle.blanked |= self.idle.sleeping;
             return;
         }
         tracing::info!("idle: turning {} screen(s) off", crtcs.len());
@@ -4205,6 +4252,23 @@ fn edid_blob(device: &impl ControlDevice, connector: connector::Handle) -> Optio
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum EdidChange {
+    Same,
+    Lost,
+    Found,
+}
+
+/// A monitor that stays plugged in can lose its EDID for a moment, for example when the device wakes up
+fn edid_change(builtin: bool, before: bool, now: bool) -> EdidChange {
+    match (before, now) {
+        _ if builtin => EdidChange::Same,
+        (true, false) => EdidChange::Lost,
+        (false, true) => EdidChange::Found,
+        _ => EdidChange::Same,
+    }
+}
+
 /// EDID에서 제조사 코드(예: RHT)와 모니터 이름(예: QEMU Monitor)을 읽는다
 fn parse_edid(edid: &[u8]) -> (String, String) {
     if edid.len() < 128 || edid[..8] != [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0] {
@@ -4573,6 +4637,15 @@ mod tests {
             handle: handle(81),
         };
         assert_ne!(main.key(), other.key());
+    }
+
+    #[test]
+    fn a_monitor_keeps_its_modes_while_its_edid_cannot_be_read() {
+        assert_eq!(edid_change(false, true, false), EdidChange::Lost);
+        assert_eq!(edid_change(false, false, true), EdidChange::Found);
+        assert_eq!(edid_change(false, true, true), EdidChange::Same);
+        assert_eq!(edid_change(false, false, false), EdidChange::Same);
+        assert_eq!(edid_change(true, true, false), EdidChange::Same);
     }
 
     #[test]
