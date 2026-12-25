@@ -362,6 +362,10 @@ impl Login {
     /// 암호가 맞았다. 암호 칸과 단추를 치우고 칸 자리에 로딩 막대를 띄운 뒤 끝난다
     fn signed_in(&self) {
         self.spinner.set_spinning(false);
+        // No fade: the login screen ends before it would (LOADING_TIME), and its last picture stays on the screen until the
+        // session draws. A fade left the password field and the bar half visible over each other
+        self.slot
+            .set_transition_type(gtk::StackTransitionType::None);
         self.slot.set_visible_child(&self.loading);
         self.power.set_opacity(0.0);
         self.power.set_can_target(false);
