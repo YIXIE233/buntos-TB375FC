@@ -9,6 +9,8 @@
 #
 # - 첫 계정은 input 그룹에 든다(buntd-setup). 로그인 화면의 컴포지터(_greetd)는 들지 않아 click 그대로 쓴다: 짧은
 #   누름은 되고 전원 메뉴만 없다.
+# - A standard account is not in that group either, because the group can read every key press of everybody
+#   (buntd-setup): there too the short press works, and only the power menu of the long press is missing.
 # - 컴포지터가 죽으면 press가 남는다. 다음 컴포지터가 키를 가질 때 다시 맞춘다.
 # - 10초 누르면 꺼지는 드라이버의 안전장치는 이 값과 상관없이 그대로다. 충전 화면과 복구 메뉴는 root로 이 값을
 #   스스로 press로 둔다.

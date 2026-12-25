@@ -48,8 +48,6 @@ const DONE_EXIT: Duration = Duration::from_secs(3);
 const LOCK_PATH: &str = "/run/buntd-setup.lock";
 /// 새 계정이 드는 그룹: 관리자(sudo. Debian polkit도 이 그룹을 관리자로 본다), 화면·GPU·입력 장치
 const GROUPS: [&str; 4] = ["sudo", "video", "render", "input"];
-/// The part of GROUPS for a standard account
-const ADMINISTRATORS: &str = "sudo";
 const POLKIT: &str = "org.freedesktop.PolicyKit1";
 /// The action of AccountsService for the same work
 const ADD_USER_ACTION: &str = "org.freedesktop.accounts.user-administration";
@@ -655,16 +653,20 @@ enum Kind {
 }
 
 impl Kind {
-    fn groups(self) -> impl Iterator<Item = &'static str> {
-        let standard = matches!(
-            self,
+    /// None for a standard account. The groups open the devices also when somebody else is at the
+    /// computer: a program that goes on after a logout could read the password from the keyboard
+    /// (input) or look through the camera (video). While a user is at the computer, logind opens
+    /// the screen, the GPU and the camera (uaccess) and gives the input devices to the compositor
+    fn groups(self) -> &'static [&'static str] {
+        match self {
+            Self::First
+            | Self::Another {
+                administrator: true,
+            } => &GROUPS,
             Self::Another {
-                administrator: false
-            }
-        );
-        GROUPS
-            .into_iter()
-            .filter(move |name| !(standard && *name == ADMINISTRATORS))
+                administrator: false,
+            } => &[],
+        }
     }
 }
 
@@ -701,6 +703,8 @@ fn create(new: &NewAccount, kind: Kind) -> Result<u32, Error> {
     }
     let groups: Vec<&str> = kind
         .groups()
+        .iter()
+        .copied()
         .filter(|name| account::group_exists(name, &group))
         .collect();
 
@@ -819,21 +823,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_standard_account_is_not_in_sudo() {
-        let groups = |kind: Kind| kind.groups().collect::<Vec<_>>();
-        assert_eq!(groups(Kind::First), GROUPS);
-        assert_eq!(
-            groups(Kind::Another {
-                administrator: true
-            }),
-            GROUPS
-        );
-        assert_eq!(
-            groups(Kind::Another {
-                administrator: false
-            }),
-            ["video", "render", "input"]
-        );
+    fn a_standard_account_has_no_groups() {
+        let another = |administrator| Kind::Another { administrator }.groups();
+        assert_eq!(Kind::First.groups(), GROUPS);
+        assert_eq!(another(true), GROUPS);
+        assert!(another(false).is_empty());
     }
 
     #[test]
