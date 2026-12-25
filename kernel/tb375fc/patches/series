@@ -481,3 +481,5 @@
 0400-drm-mediatek-dp-bring-the-monitor-of-a-USB-C-port-back-after-a-system-sleep.patch
 # 0410: mtk_dvfsrc.scale (0375) can leave the memory on its second bank; the tablet lost its power in a deep sleep after that once. Repairs the bank before a sleep, and allows stage 3 after use only with mtk_dvfsrc.scale_deep=1. Not tested on the tablet
 0410-soc-mediatek-mtk-dvfsrc-put-the-memory-back-on-its-first-bank-before-a-sleep.patch
+# 0420: finds out why the pen reports a random pressure: pen_mode, pen_probe and pen_log of the touch controller in sysfs, and novatek_nvt_spi.pen_fixed_pressure as a way out. All off by default. Test: scripts/pen-test in the root repo. Not tested on the tablet
+0420-Input-novatek-nvt-spi-choose-the-stylus-mode-and-log-its-radio-words.patch
