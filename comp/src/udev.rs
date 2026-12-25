@@ -3365,15 +3365,18 @@ impl BuntState {
         feedback
     }
 
-    /// 셸의 배경화면(Background 레이어)이나 창이 버퍼를 올렸는지, 또는 화면이 잠겼는지
-    fn output_has_content(&self, output: &Output) -> bool {
+    /// 셸의 배경화면(Background 레이어)이나 창이 버퍼를 올렸는지, 또는 화면이 잠겼는지. The shell has one wallpaper window,
+    /// on the primary screen. So a wallpaper on any screen counts: another screen would wait for one that never comes
+    fn session_has_content(&self) -> bool {
         let drawn = |surface: &WlSurface| {
             with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
         };
         self.session_lock.is_locked()
-            || layer_map_for_output(output)
-                .layers()
-                .any(|layer| layer.layer() == Layer::Background && drawn(layer.wl_surface()))
+            || self.space.outputs().any(|output| {
+                layer_map_for_output(output)
+                    .layers()
+                    .any(|layer| layer.layer() == Layer::Background && drawn(layer.wl_surface()))
+            })
             || self.space.elements().any(|window| {
                 window
                     .toplevel()
@@ -3383,15 +3386,7 @@ impl BuntState {
 
     /// 이 화면을 지금 그릴지 정한다. 기다리는 동안 앞 세션이 남긴 화면이나 부팅 화면이 그대로 있다
     fn hold_decision(&mut self, crtc: CrtcId) -> Hold {
-        let Some(output) = self
-            .backend
-            .outputs
-            .get(&crtc)
-            .map(|surface| surface.output.clone())
-        else {
-            return Hold::Draw;
-        };
-        let has_content = self.output_has_content(&output);
+        let has_content = self.session_has_content();
         let exit_with_shell = self.config.session.exit_with_shell;
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return Hold::Draw;
