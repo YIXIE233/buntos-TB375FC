@@ -49,10 +49,19 @@
  * the application has a better software decoder. Not so for HEVC, where Chromium
  * has none, and for a video that only changes its size: those begin in software here.
  *
+ * After 10 s without a picture a context gives its session away also if nobody asks.
+ * The decoder then has no power, and another program can use it.
+ *
+ * On the TB375FC a decoder that gets its power while the built-in screen is off can
+ * reset the tablet (docs/tb375fc/video-decode.md 7.4). So no session begins then:
+ * the application or the software decoder here does the work.
+ *
  * MT6897_VA_DEBUG=1 writes messages, MT6897_VA_NODE names the video device,
  * MT6897_VA_REORDER the reorder depth in the parameter sets (0), and
  * MT6897_VA_COPY=1 copies every frame of a surface that owns its memory, and
  * MT6897_VA_REST the milliseconds after which a context is at rest (500).
+ * MT6897_VA_IDLE does the same for the 10 s, and MT6897_VA_PANEL names a file that
+ * holds "enabled" while the built-in screen is on.
  *
  * The structure follows vaapi-mtk-vcp of the MT6895-Mainline project (MIT),
  * which does the same for the sibling SoC and its own kernel driver.
@@ -60,6 +69,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -120,6 +130,7 @@
 #define CLOSE_WAIT_MS	100
 #define FENCE_WAIT_MS	1000
 #define MAX_UNIT	(8u << 20)	/* the largest picture that the decoder takes */
+#define IDLE_MS		10000	/* no picture for this long: the session goes away by itself */
 #define REST_MS		500	/* no picture for this long: the session is free for others */
 #define HISTORY_MAX	(64u << 20)	/* what a context keeps of its stream */
 #define HISTORY_UNITS	400	/* to decode them again takes 1 to 3 s in 4K */
@@ -287,6 +298,10 @@ struct driver {
 	unsigned int gen;
 	uint64_t owns;
 	uint64_t ended;		/* when a context that had decoded something went away */
+	int panel;		/* tells whether the built-in screen is on, or -1 */
+	pthread_t idle;		/* takes the session from a context without work */
+	pthread_cond_t opened;
+	bool idle_runs, stop;
 	struct config configs[N_CONFIG];
 	struct context contexts[N_CONTEXT];
 	struct surface surfaces[N_SURFACE];
@@ -1359,17 +1374,39 @@ static int context_lost(struct context *c)
 	return -1;
 }
 
-static unsigned int rest_ms(void)
+static unsigned int env_ms(const char *name, unsigned int otherwise)
 {
-	const char *e = getenv("MT6897_VA_REST");
+	const char *e = getenv(name);
 
-	return e && *e ? strtoul(e, NULL, 10) : REST_MS;
+	return e && *e ? strtoul(e, NULL, 10) : otherwise;
+}
+
+/* The file stays open from the start: later the sandbox of a browser may forbid to open it */
+static int open_panel(void)
+{
+	const char *e = getenv("MT6897_VA_PANEL");
+	glob_t g;
+	int fd = -1;
+
+	if (e && *e)
+		return open(e, O_RDONLY | O_CLOEXEC);
+	if (!glob("/sys/class/drm/card*-DSI-*/enabled", 0, NULL, &g) && g.gl_pathc)
+		fd = open(g.gl_pathv[0], O_RDONLY | O_CLOEXEC);
+	globfree(&g);
+	return fd;
+}
+
+static bool panel_on(const struct driver *d)
+{
+	char b[8];
+
+	return d->panel < 0 || pread(d->panel, b, sizeof(b), 0) < 7 || !memcmp(b, "enabled", 7);
 }
 
 /* Take the session from @c, if it is at rest and can go on later as if nothing had been */
 static bool context_park(struct driver *d, struct context *c)
 {
-	if (c->target >= 0 || now_ms() < c->last_use + rest_ms())
+	if (c->target >= 0 || now_ms() < c->last_use + env_ms("MT6897_VA_REST", REST_MS))
 		return false;
 	if (c->failed) {	/* it only waits for its end */
 		context_detach(d, c);
@@ -1387,11 +1424,60 @@ static bool context_park(struct driver *d, struct context *c)
 	return true;
 }
 
+/* Gives the session of a context without work away, so that the decoder has no power for it */
+static void *idle_thread(void *arg)
+{
+	struct driver *d = arg;
+	unsigned int idle = env_ms("MT6897_VA_IDLE", IDLE_MS);
+
+	pthread_mutex_lock(&d->lock);
+	while (!d->stop) {
+		uint64_t next = 0, due;
+		int i;
+
+		for (i = 0; i < N_CONTEXT; i++) {
+			struct context *c = &d->contexts[i];
+
+			if (!c->used || c->fd < 0)
+				continue;
+			due = c->last_use + idle;
+			if (now_ms() >= due) {
+				if (context_park(d, c))
+					continue;
+				due = now_ms() + idle + 1;	/* not now: look again later */
+			}
+			if (!next || due < next)
+				next = due;
+		}
+		if (next) {
+			struct timespec ts = { .tv_sec = next / 1000, .tv_nsec = next % 1000 * 1000000 };
+
+			pthread_cond_timedwait(&d->opened, &d->lock, &ts);
+		} else {
+			pthread_cond_wait(&d->opened, &d->lock);
+		}
+	}
+	pthread_mutex_unlock(&d->lock);
+	return NULL;
+}
+
+/* A context has a session: from now on somebody has to look whether it uses it */
+static void idle_watch(struct driver *d)
+{
+	if (!d->idle_runs)
+		d->idle_runs = !pthread_create(&d->idle, NULL, idle_thread, d);
+	pthread_cond_signal(&d->opened);
+}
+
 /* Whether the one session is free for @want, as far as this driver has it */
 static bool make_room(struct driver *d, struct context *want)
 {
 	int i;
 
+	if (!panel_on(d)) {
+		dbg("the built-in screen is off: no session now");
+		return false;
+	}
 	for (i = 0; i < N_CONTEXT; i++) {
 		struct context *c = &d->contexts[i];
 
@@ -1453,6 +1539,10 @@ static int context_again(struct driver *d, struct context *c)
 {
 	VAStatus st = make_room(d, c) ? context_open(d, c) : VA_STATUS_ERROR_HW_BUSY;
 
+	if (st == VA_STATUS_SUCCESS) {
+		c->last_use = now_ms();
+		idle_watch(d);
+	}
 	if (st == VA_STATUS_SUCCESS || context_soft(d, c))
 		return 0;
 	return context_lost(c);
@@ -2017,6 +2107,8 @@ static VAStatus va_CreateContext(VADriverContextP ctx, VAConfigID config, int wi
 		c->last_use = now_ms();
 		c->gen = ++d->gen;
 		*id = ID_CONTEXT + i;
+		if (c->fd >= 0)
+			idle_watch(d);
 		dbg("context %d: %dx%d, profile %d", i, width, height, cfg->profile);
 		break;
 	}
@@ -2964,6 +3056,12 @@ static VAStatus va_Terminate(VADriverContextP ctx)
 	int i;
 
 	pthread_mutex_lock(&d->lock);
+	d->stop = true;
+	pthread_cond_signal(&d->opened);
+	pthread_mutex_unlock(&d->lock);
+	if (d->idle_runs)
+		pthread_join(d->idle, NULL);
+	pthread_mutex_lock(&d->lock);
 	for (i = 0; i < N_CONTEXT; i++)
 		if (d->contexts[i].used)
 			context_close(d, &d->contexts[i]);
@@ -2974,6 +3072,9 @@ static VAStatus va_Terminate(VADriverContextP ctx)
 		free(d->buffers[i].data);
 	pthread_mutex_unlock(&d->lock);
 	pthread_mutex_destroy(&d->lock);
+	pthread_cond_destroy(&d->opened);
+	if (d->panel >= 0)
+		close(d->panel);
 	free(d);
 	ctx->pDriverData = NULL;
 	return VA_STATUS_SUCCESS;
@@ -2983,6 +3084,7 @@ static VAStatus driver_init(VADriverContextP ctx)
 {
 	struct VADriverVTable *vt = ctx->vtable;
 	struct driver *d = calloc(1, sizeof(*d));
+	pthread_condattr_t monotonic;
 
 	if (!d)
 		return VA_STATUS_ERROR_ALLOCATION_FAILED;
@@ -2992,6 +3094,11 @@ static VAStatus driver_init(VADriverContextP ctx)
 		return VA_STATUS_ERROR_UNKNOWN;
 	}
 	pthread_mutex_init(&d->lock, NULL);
+	pthread_condattr_init(&monotonic);
+	pthread_condattr_setclock(&monotonic, CLOCK_MONOTONIC);
+	pthread_cond_init(&d->opened, &monotonic);
+	pthread_condattr_destroy(&monotonic);
+	d->panel = open_panel();
 	d->va = ctx;
 
 	vt->vaTerminate = va_Terminate;

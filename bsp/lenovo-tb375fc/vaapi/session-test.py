@@ -29,6 +29,7 @@ CASES = {
                 "el('b').play();0", 3],
     "resumed-both": ["add('a',A)", 3, "el('a').pause()", 1, "add('b',B)", 3, "el('a').play();0", 3],
     "long": ["add('a',A)", 10, "el('a').pause()", 1, "add('b',B)", 3, "el('b').pause()", 1, "el('a').play();0", 3],
+    "idle": ["add('a',A)", 3, "el('a').pause()", 13, "el('a').play();0", 3],
     "preview": ["add('a',A)", 3, "add('b',B)", 3, "gone('b')", 3],
 }
 

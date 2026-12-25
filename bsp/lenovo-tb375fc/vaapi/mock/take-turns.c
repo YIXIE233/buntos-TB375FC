@@ -5,12 +5,14 @@
  * as a second video in a browser does while the first is paused. The program must not notice anything: test.sh
  * compares its frames. Loaded with LD_PRELOAD. With TURNS_KEEP=<n> the other context keeps the session for n pictures,
  * as a second video that plays on: the driver then has to decode the first one in software. With TURNS_FIRST=1 the other
- * context is there before the program's one, and plays until picture 9.
+ * context is there before the program's one, and plays until picture 9. With TURNS_IDLE=1 there is no other context: the
+ * program rests for 40 ms, and with TURNS_KEEP=<n> the built-in screen (MT6897_VA_PANEL) is off for the next n pictures.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <va/va.h>
 
 #define REAL(name) ({ static __typeof__(name) *p_; if (!p_) p_ = dlsym(RTLD_NEXT, #name); p_; })
@@ -54,6 +56,16 @@ VAStatus vaBeginPicture(VADisplay dpy, VAContextID ctx, VASurfaceID s)
 	return REAL(vaBeginPicture)(dpy, ctx, s);
 }
 
+static void panel(const char *state)
+{
+	FILE *f = fopen(getenv("MT6897_VA_PANEL"), "r+");
+
+	if (!f)
+		abort();
+	fputs(state, f);
+	fclose(f);
+}
+
 VAStatus vaEndPicture(VADisplay dpy, VAContextID ctx)
 {
 	VAStatus st = REAL(vaEndPicture)(dpy, ctx);
@@ -62,7 +74,20 @@ VAStatus vaEndPicture(VADisplay dpy, VAContextID ctx)
 		return st;
 	inside = 1;
 	pictures++;
-	if (back && pictures >= back) {
+	if (number("TURNS_IDLE", 0)) {
+		if (back && pictures >= back) {
+			panel("enabled\n");
+			back = 0;
+		} else if (!back && !(pictures % number("TURNS", 17))) {
+			vaSyncSurface(dpy, target);
+			usleep(40000);
+			turns++;
+			if (number("TURNS_KEEP", 0)) {
+				panel("disabled\n");
+				back = pictures + number("TURNS_KEEP", 0);
+			}
+		}
+	} else if (back && pictures >= back) {
 		REAL(vaDestroyContext)(dpy, other);
 		back = 0;
 	} else if (!back && !(pictures % number("TURNS", 17))) {
@@ -87,7 +112,7 @@ VAStatus vaEndPicture(VADisplay dpy, VAContextID ctx)
 
 VAStatus vaDestroyContext(VADisplay dpy, VAContextID ctx)
 {
-	if (back && !inside) {
+	if (back && !inside && !number("TURNS_IDLE", 0)) {
 		REAL(vaDestroyContext)(dpy, other);
 		back = 0;
 	}

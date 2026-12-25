@@ -14,6 +14,8 @@
 #   soft    the other context keeps the decoder for some pictures: the driver goes on in software and comes back
 #   ownsft  the same with exported memory
 #   other   as turns, and another program has the decoder at some of the starts
+#   idle    the program rests, and the driver gives its session back by itself
+#   dark    the same, and then the built-in screen is off for some pictures: no session may begin
 #   late    only HEVC: the other context has the decoder already when the program starts
 # usage: mock/test.sh [folder for streams]	needs ffmpeg with encoders, libavcodec-dev, libdrm-dev, libva-dev
 # With REAL=1 it uses the real decoder: the streams have to be there, and "copy" is forced in the driver.
@@ -54,8 +56,8 @@ fi
 one() {	# <file> <way>
 	local f=$1 way=$2 pre=() env=() log="$t/$2-${1##*/}"
 	[ -z "${REAL:-}" ] && pre=("$here/mock-vdec.so")
-	case $way in plain|turns|soft|other|late) ;; *) pre+=("$here/export-first.so");; esac
-	case $way in turns|owntrn) pre+=("$here/take-turns.so");; soft|ownsft) pre+=("$here/take-turns.so"); env=(TURNS_KEEP=9);; other) pre+=("$here/take-turns.so"); env=(MOCK_OTHER=,3,4,6,8,9,);; late) pre+=("$here/take-turns.so"); env=(TURNS_FIRST=1 TURNS=100000);; esac
+	case $way in plain|turns|soft|other|idle|dark|late) ;; *) pre+=("$here/export-first.so");; esac
+	case $way in turns|owntrn) pre+=("$here/take-turns.so");; soft|ownsft) pre+=("$here/take-turns.so"); env=(TURNS_KEEP=9);; other) pre+=("$here/take-turns.so"); env=(MOCK_OTHER=,3,4,6,8,9,);; idle|dark) pre+=("$here/take-turns.so"); echo enabled >"$log.panel"; env=(TURNS_IDLE=1 MT6897_VA_REST=0 MT6897_VA_IDLE=15 MT6897_VA_PANEL="$log.panel"); [ "$way" = idle ] || env+=(TURNS_KEEP=9);; late) pre+=("$here/take-turns.so"); env=(TURNS_FIRST=1 TURNS=100000);; esac
 	case $way in
 	copy) [ -n "${REAL:-}" ] && env=(MT6897_VA_COPY=1) || env=(MOCK_ALIGN=192,96);;
 	again) env=(EXPORT_AGAIN=1);;
@@ -67,9 +69,10 @@ one() {	# <file> <way>
 		echo "ffmpeg failed" >>"$log.err"
 	fi
 	if grep -q '^0' "$log.hw" 2>/dev/null && cmp -s <(grep -v '^#' "$log.hw") <(grep -v '^#' "$t/${f##*/}.sw") &&
-		{ [[ ! $way =~ ^(turns|owntrn|soft|ownsft|other|late)$ ]] || grep -qE 'take-turns: [0-9]+ pictures, [1-9]' "$log.err"; } &&
+		{ [[ ! $way =~ ^(turns|owntrn|soft|ownsft|other|idle|dark|late)$ ]] || grep -qE 'take-turns: [0-9]+ pictures, [1-9]' "$log.err"; } &&
+		{ [[ ! $way =~ ^(idle|dark)$ ]] || grep -qE 'mock: sessions ([2-9]|[1-9][0-9])' "$log.err"; } &&
 		{ [[ ! $way =~ ^(turns|owntrn|soft|ownsft)$ ]] || grep -q ' 0 refused' "$log.err"; } &&
-		{ [[ $way =~ ^(plain|turns|soft|other|late)$ ]] || grep -qE 'export-first: [1-9][0-9]* pictures, 0 late, 0 moved, 0 errors' "$log.err"; } && ! grep -q "ffmpeg failed" "$log.err"; then
+		{ [[ $way =~ ^(plain|turns|soft|other|idle|dark|late)$ ]] || grep -qE 'export-first: [1-9][0-9]* pictures, 0 late, 0 moved, 0 errors' "$log.err"; } && ! grep -q "ffmpeg failed" "$log.err"; then
 		echo "ok   $way ${f##*/} $(grep -oE 'memory [0-9]+, into own [0-9]+' "$log.err" || true) $(grep -oE '[0-9]+ turns, [0-9]+ refused' "$log.err" || true)"
 	else
 		echo "FAIL $way ${f##*/}: $(grep -c '^0' "$log.hw" 2>/dev/null) of $(grep -c '^0' "$t/${f##*/}.sw") frames"
@@ -83,7 +86,7 @@ for f in "$v"/*; do
 done
 wait
 for f in "${files[@]}"; do
-	for way in plain own again copy turns owntrn soft ownsft late ${REAL:-other small}; do
+	for way in plain own again copy turns owntrn soft ownsft late ${REAL:-other idle dark small}; do
 		[[ $way != late || ${f##*/} =~ ^(hevc|h265) ]] || continue
 		[ "$way" != "${REAL:-}" ] || continue
 		if [ -z "${REAL:-}" ]; then one "$f" $way & else one "$f" $way; fi	# the real decoder takes one at a time
