@@ -2,18 +2,18 @@
 # SPDX-FileCopyrightText: 2026 buntOS contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# 비디오 디코더(mt6897-vdec)를 VA-API로 내는 libva 드라이버를 꾸러미로 만든다(mt6897_va.c, mt6897_ps.c, mt6897_av1.c, MIT).
+# 비디오 디코더(mt6897-vdec)를 VA-API로 내는 libva 드라이버를 꾸러미로 만든다(mt6897_va.c, mt6897_ps.c, mt6897_av1.c, mt6897_soft.c, MIT).
 # libva는 드라이버를 DRM 드라이버의 이름으로 찾는다. 이 기기의 GPU 드라이버는 panthor라서, 같은 파일을
 # panthor_drv_video.so라는 이름으로도 둔다. 그러면 환경 변수 없이 잡힌다. 디코더 드라이버가 올라와 있지 않으면
 # 초기화에서 물러나므로, 그때 응용 프로그램은 소프트웨어로 푼다.
 # Firefox는 시스템 libavcodec의 VA-API로 이 드라이버를 쓴다(arm64의 Firefox에는 내장 VA-API가 없다).
-# 그 libavcodec은 mkosi.conf가 넣는다.
+# 그 libavcodec은 mkosi.conf가 넣는다. 드라이버도 하드웨어를 다른 비디오에 내준 비디오를 이어 풀 때 dlopen으로 쓴다.
 # 이미지와 같은 Debian 스냅숏(image/mkosi.conf의 Snapshot=)의 컨테이너에서 빌드한다.
 # 사용법: bsp/lenovo-tb375fc/vaapi/build.sh   (빌드 VM에서)
 # 출력: ~/buntos-build/tb375fc/vaapi-deb/buntos-tb375fc-vaapi_<판>_arm64.deb (mkosi.conf의 PackageDirectories)
 set -euo pipefail
 
-package_version=0.4+buntos1
+package_version=0.5+buntos1
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
@@ -66,13 +66,13 @@ PIN
 export DEBIAN_FRONTEND=noninteractive
 apt-get -q update
 apt-get -q -y --allow-downgrades dist-upgrade
-apt-get -q -y --no-install-recommends install ca-certificates build-essential dpkg-dev pkg-config libva-dev linux-libc-dev
+apt-get -q -y --no-install-recommends install ca-certificates build-essential dpkg-dev pkg-config libva-dev libavcodec-dev linux-libc-dev
 ' || { docker rm "$name" >/dev/null 2>&1 || true; exit 1; }
 	docker commit "$name" "$image" >/dev/null
 	docker rm "$name" >/dev/null
 fi
 
-cp "$here/mt6897_va.c" "$here/mt6897_ps.c" "$here/mt6897_ps.h" "$here/mt6897_av1.c" "$here/mt6897_av1.h" "$here/Makefile" "$repo/LICENSES/MIT.txt" "$work/"
+cp "$here/mt6897_va.c" "$here/mt6897_ps.c" "$here/mt6897_ps.h" "$here/mt6897_av1.c" "$here/mt6897_av1.h" "$here/mt6897_soft.c" "$here/mt6897_soft.h" "$here/Makefile" "$repo/LICENSES/MIT.txt" "$work/"
 
 # shellcheck disable=SC2016 # 컨테이너 안의 bash가 펼친다
 docker run --rm --volume "$work:/work" --volume "$out:/out" --workdir /work \

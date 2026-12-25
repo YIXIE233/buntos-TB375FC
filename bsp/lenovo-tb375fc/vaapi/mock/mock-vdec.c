@@ -457,6 +457,16 @@ static int v4l2(unsigned long req, void *arg)
 			s.cap.on = true;
 			deliver();
 		} else {
+			/* MOCK_OTHER=,3,5,: another program has the session at these starts */
+			static int starts;
+			const char *e = getenv("MOCK_OTHER");
+			char want[16];
+
+			snprintf(want, sizeof(want), ",%d,", ++starts);
+			if (e && strstr(e, want)) {
+				errno = EBUSY;
+				return -1;
+			}
 			s.out.on = true;
 			sessions++;
 		}

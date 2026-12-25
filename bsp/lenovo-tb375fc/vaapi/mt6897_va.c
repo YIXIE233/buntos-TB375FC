@@ -39,9 +39,20 @@
  * the frame straight into it, or it is copied if the decoder lays its frames out
  * in another way. vaEndPicture() then comes back only when the frame is there.
  *
+ * The decoder has one session, and a browser keeps the context of a video that
+ * is paused. So a context that has been at rest for a moment gives its session to
+ * the next one that asks. It keeps what it sent since the last key frame. For its
+ * next picture it gets a session again the same way, and the decoder reads those
+ * pictures once more, so the application notices nothing. If the other video still
+ * plays then, the driver decodes in software (mt6897_soft.c) up to a key frame that
+ * finds the decoder free. A video that starts while another one plays is refused:
+ * the application has a better software decoder. Not so for HEVC, where Chromium
+ * has none, and for a video that only changes its size: those begin in software here.
+ *
  * MT6897_VA_DEBUG=1 writes messages, MT6897_VA_NODE names the video device,
  * MT6897_VA_REORDER the reorder depth in the parameter sets (0), and
- * MT6897_VA_COPY=1 copies every frame of a surface that owns its memory.
+ * MT6897_VA_COPY=1 copies every frame of a surface that owns its memory, and
+ * MT6897_VA_REST the milliseconds after which a context is at rest (500).
  *
  * The structure follows vaapi-mtk-vcp of the MT6895-Mainline project (MIT),
  * which does the same for the sibling SoC and its own kernel driver.
@@ -71,6 +82,7 @@
 
 #include "mt6897_av1.h"
 #include "mt6897_ps.h"
+#include "mt6897_soft.h"
 
 #define DECODER_NAME	"mt6897-vdec"
 #define MAX_W		4096
@@ -79,8 +91,8 @@
 #define MIN_H		64
 
 #define N_CONFIG	16
-#define N_CONTEXT	4
-#define N_SURFACE	128
+#define N_CONTEXT	16
+#define N_SURFACE	512
 #define N_BUFFER	1024
 #define N_IMAGE		16
 #define N_OUT		6	/* buffers for the stream */
@@ -107,6 +119,11 @@
 #define EXPORT_WAIT_MS	2000
 #define CLOSE_WAIT_MS	100
 #define FENCE_WAIT_MS	1000
+#define MAX_UNIT	(8u << 20)	/* the largest picture that the decoder takes */
+#define REST_MS		500	/* no picture for this long: the session is free for others */
+#define HISTORY_MAX	(64u << 20)	/* what a context keeps of its stream */
+#define HISTORY_UNITS	400	/* to decode them again takes 1 to 3 s in 4K */
+#define CHANGE_MS	1000	/* a context this soon after another one ended is the same video, in another size */
 #define HOLD_MS		500	/* no news from the decoder for this long: it holds a frame back */
 
 enum { S_EMPTY, S_PENDING, S_READY, S_FAILED };
@@ -167,6 +184,38 @@ struct slice {
 	VASliceParameterBufferH264 h264;
 };
 
+/* What the decoder gets for a picture */
+struct picture {
+	const uint8_t *data;
+	size_t len;
+	bool start;		/* the stream can begin here */
+	bool other;		/* it begins another sequence */
+	bool shown;		/* a frame comes out for it */
+	uint8_t again;		/* VP9: the frame that shows a hidden one, or 0 */
+	bool hold;		/* AV1: do not send it yet */
+	struct surface *s;	/* AV1: where the frame goes, if not into the target */
+	const uint8_t *cra;	/* HEVC: a CRA picture with its parameter sets, or NULL */
+	size_t cra_len;
+	bool leading;		/* HEVC: see struct unit */
+	VAStatus st;		/* if it cannot be used */
+};
+
+/* What went to the decoder since the last picture it can begin with */
+struct unit {
+	size_t offset, len;
+	uint64_t cookie;
+	bool leading;		/* HEVC: shown before the last CRA picture, and needs what came before that */
+};
+
+struct history {
+	uint8_t *data;
+	size_t len, cap;
+	struct unit *units;
+	int n;
+	int point;		/* HEVC: 1 + the unit of a CRA picture that the stream can begin with later, or 0 */
+	bool broken;		/* too much: the session cannot be given away until the next key frame */
+};
+
 struct context {
 	bool used;
 	unsigned int gen;
@@ -194,6 +243,11 @@ struct context {
 	size_t au_len, au_cap;
 	bool failed;
 	uint64_t news;		/* when something last went to the decoder or came from it */
+	uint64_t last_use;	/* when the application last had a picture decoded */
+	bool parked;		/* another context has the session */
+	bool replayed;		/* the session began with old pictures: frames are copied */
+	struct soft *soft;	/* the decoder in place of a session, or NULL */
+	struct history history;
 	int drain;
 
 	/* The picture being put together, and what the decoder was told (not VP9) */
@@ -228,9 +282,11 @@ struct context {
 
 struct driver {
 	pthread_mutex_t lock;
+	VADriverContextP va;
 	char node[32];
 	unsigned int gen;
 	uint64_t owns;
+	uint64_t ended;		/* when a context that had decoded something went away */
 	struct config configs[N_CONFIG];
 	struct context contexts[N_CONTEXT];
 	struct surface surfaces[N_SURFACE];
@@ -856,8 +912,131 @@ static int pump(struct driver *d, struct context *c, int timeout_ms, bool want_o
 	return 1;
 }
 
+static bool grow(uint8_t **p, size_t *cap, size_t want)
+{
+	uint8_t *q;
+
+	if (want <= *cap)
+		return true;
+	q = realloc(*p, want * 2);
+	if (!q)
+		return false;
+	*p = q;
+	*cap = want * 2;
+	return true;
+}
+
+static void history_clear(struct context *c)
+{
+	c->history.len = 0;
+	c->history.n = 0;
+	c->history.point = 0;
+	c->history.broken = false;
+}
+
+static void history_free(struct context *c)
+{
+	free(c->history.data);
+	free(c->history.units);
+	memset(&c->history, 0, sizeof(c->history));
+}
+
+static void history_add(struct context *c, const struct picture *p, const uint8_t *data, size_t len, uint64_t cookie)
+{
+	struct history *h = &c->history;
+
+	if (p->cra) {
+		/* It gets its parameter sets here, which the decoder has already */
+		data = p->cra;
+		len = p->cra_len;
+		if (h->broken)
+			h->n = h->len = 0;
+		h->point = h->n + 1;
+	} else if (h->broken && !h->point) {
+		return;
+	}
+	if (!h->units)
+		h->units = calloc(HISTORY_UNITS, sizeof(*h->units));
+	if (!h->units || h->n >= HISTORY_UNITS || h->len + len > HISTORY_MAX || !grow(&h->data, &h->cap, h->len + len)) {
+		dbg("too much since the last key frame: this context keeps its session");
+		history_free(c);
+		h->broken = true;
+		return;
+	}
+	memcpy(h->data + h->len, data, len);
+	h->units[h->n++] = (struct unit){ .offset = h->len, .len = len, .cookie = cookie, .leading = p->leading };
+	h->len += len;
+}
+
+/*
+ * Many HEVC streams have one IDR picture only, and then CRA pictures. The pictures
+ * that are shown before a CRA picture may need older ones, but nothing after them
+ * needs those or them. So with the first picture after them the stream can begin at
+ * the CRA picture. Returns whether that is now.
+ */
+static bool history_point(struct context *c, const struct picture *p)
+{
+	struct history *h = &c->history;
+	size_t from;
+	int i, n = 0;
+
+	if (!h->point || p->leading || p->cra || p->start)
+		return false;
+	from = h->units[h->point - 1].offset;
+	memmove(h->data, h->data + from, h->len - from);
+	for (i = h->point - 1; i < h->n; i++) {
+		if (h->units[i].leading)
+			continue;
+		h->units[n] = h->units[i];
+		h->units[n++].offset -= from;
+	}
+	h->n = n;
+	h->len -= from;
+	h->point = 0;
+	h->broken = false;
+	return true;
+}
+
+/* The software decoder: the frame goes into the surface that waits for it at once */
+static int submit_soft(struct driver *d, struct context *c, const uint8_t *data, size_t len, uint64_t cookie)
+{
+	const struct AVFrame *f = soft_decode(c->soft, data, len);
+	int ci = c - d->contexts, k;
+	struct surface *s = NULL;
+	uint8_t *dst;
+
+	c->news = now_ms();
+	if (!f)
+		return 0;
+	for (k = 0; k < N_SURFACE && !s; k++) {
+		s = &d->surfaces[k];
+		if (!s->used || s->state != S_PENDING || s->ctx != ci || s->ctx_gen != c->gen || s->cookie != cookie)
+			s = NULL;
+	}
+	if (!s)
+		return 0;	/* an old picture once more */
+	s->state = S_FAILED;
+	if (s->fd < 0) {
+		/* Memory for this frame only: the surface does not own it, as with a buffer of the decoder */
+		if (surface_own(d->va, d, s) < 0)
+			return -1;
+		s->own = 0;
+	}
+	dst = mmap(NULL, s->size, PROT_READ | PROT_WRITE, MAP_SHARED, s->fd, 0);
+	if (dst == MAP_FAILED)
+		return -1;
+	if (!cpu_access(s->fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE)) {
+		if (!soft_write(f, dst, s->stride, s->lines))
+			s->state = S_READY;
+		if (cpu_access(s->fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE) < 0)
+			s->state = S_FAILED;
+	}
+	munmap(dst, s->size);
+	return s->state == S_READY ? 0 : -1;
+}
+
 /* Queue @len bytes of the stream with the number @cookie */
-static int submit(struct driver *d, struct context *c, const uint8_t *data, size_t len, uint64_t cookie)
+static int submit_only(struct driver *d, struct context *c, const uint8_t *data, size_t len, uint64_t cookie)
 {
 	int ci = c - d->contexts;
 	uint64_t end = now_ms() + SUBMIT_WAIT_MS;
@@ -868,6 +1047,8 @@ static int submit(struct driver *d, struct context *c, const uint8_t *data, size
 	};
 	int slot;
 
+	if (c->soft)
+		return submit_soft(d, c, data, len, cookie);
 	if (!len || len > c->out_len) {
 		dbg("a picture of %zu bytes does not fit in %zu", len, c->out_len);
 		return -1;
@@ -901,6 +1082,17 @@ static int submit(struct driver *d, struct context *c, const uint8_t *data, size
 	return 0;
 }
 
+/* The same, for a picture that comes from the application: it may be needed again */
+static int submit(struct driver *d, struct context *c, const struct picture *p, const uint8_t *data, size_t len,
+		  uint64_t cookie)
+{
+	int r = submit_only(d, c, data, len, cookie);
+
+	if (!r)
+		history_add(c, p, data, len, cookie);
+	return r;
+}
+
 static int count_pending(struct driver *d, struct context *c)
 {
 	int ci = c - d->contexts, n = 0, k;
@@ -926,7 +1118,7 @@ static void feed_frames(struct driver *d, struct context *c, int extra)
 		if (queue_own(c, s) < 0)
 			c->failed = true;
 	}
-	if (c->import)
+	if (c->import || c->soft)
 		return;
 	while (c->capturing && c->queued < pending && !add_cap(c))
 		;
@@ -940,7 +1132,7 @@ static void drain(struct driver *d, struct context *c)
 {
 	struct v4l2_decoder_cmd cmd = { .cmd = V4L2_DEC_CMD_STOP };
 
-	if (in_order(c) || c->drain != D_NO || !c->capturing || c->failed)
+	if (in_order(c) || c->drain != D_NO || !c->capturing || c->failed || c->soft)
 		return;
 	if (c->import) {	/* the application has the frame already, in its idea: too late */
 		dbg("the decoder holds a frame back");
@@ -956,20 +1148,6 @@ static void drain(struct driver *d, struct context *c)
 	dbg("the decoder holds frames back: drained");
 	c->drain = D_SENT;
 	c->news = now_ms();
-}
-
-static bool grow(uint8_t **p, size_t *cap, size_t want)
-{
-	uint8_t *q;
-
-	if (want <= *cap)
-		return true;
-	q = realloc(*p, want * 2);
-	if (!q)
-		return false;
-	*p = q;
-	*cap = want * 2;
-	return true;
 }
 
 /*
@@ -1019,7 +1197,7 @@ static void av1_send_held(struct driver *d, struct context *c, unsigned int refr
 		return;
 	}
 	feed_frames(d, c, 0);
-	if (submit(d, c, c->es, len, c->last_cookie) < 0)
+	if (submit(d, c, &(struct picture){ 0 }, c->es, len, c->last_cookie) < 0)
 		c->failed = true;
 }
 
@@ -1082,9 +1260,14 @@ static void context_close(struct driver *d, struct context *c)
 	free(c->av1.tiles);
 	free(c->last.tiles);
 	free(c->again);
+	history_free(c);
+	soft_close(c->soft);
 	memset(c, 0, sizeof(*c));
 }
 
+static void context_detach(struct driver *d, struct context *c);
+
+/* A session for @c. If there is none, @c is as before */
 static VAStatus context_open(struct driver *d, struct context *c)
 {
 	struct v4l2_format f = { .type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE };
@@ -1132,14 +1315,147 @@ static VAStatus context_open(struct driver *d, struct context *c)
 		VAStatus st = errno == EBUSY ? VA_STATUS_ERROR_HW_BUSY : VA_STATUS_ERROR_OPERATION_FAILED;
 
 		dbg("start of the stream: %s", strerror(errno));
-		context_close(d, c);
+		context_detach(d, c);
 		return st;
 	}
 	return VA_STATUS_SUCCESS;
 fail:
 	dbg("set-up of the decoder: %s", strerror(errno));
-	context_close(d, c);
+	context_detach(d, c);
 	return VA_STATUS_ERROR_OPERATION_FAILED;
+}
+
+/* End the session of a context that lives on */
+static void context_detach(struct driver *d, struct context *c)
+{
+	struct context old = *c;
+
+	c->au = c->es = c->again = NULL;
+	c->av1.tiles = c->last.tiles = NULL;
+	c->slices = NULL;
+	memset(&c->history, 0, sizeof(c->history));
+	context_close(d, c);
+
+	*c = old;
+	c->gen = ++d->gen;
+	c->fd = -1;
+	c->nout = c->ncap = c->queued = 0;
+	memset(c->out_busy, 0, sizeof(c->out_busy));
+	c->capturing = c->import = c->replayed = false;
+	c->soft = NULL;
+	memset(c->slot_own, 0, sizeof(c->slot_own));
+	memset(c->slot_used, 0, sizeof(c->slot_used));
+	memset(c->slot_busy, 0, sizeof(c->slot_busy));
+	c->drain = D_NO;
+}
+
+/* The session did not come, but the application still has the number of the context */
+static int context_lost(struct context *c)
+{
+	c->used = true;
+	c->failed = true;
+	c->parked = false;
+	c->fd = -1;
+	return -1;
+}
+
+static unsigned int rest_ms(void)
+{
+	const char *e = getenv("MT6897_VA_REST");
+
+	return e && *e ? strtoul(e, NULL, 10) : REST_MS;
+}
+
+/* Take the session from @c, if it is at rest and can go on later as if nothing had been */
+static bool context_park(struct driver *d, struct context *c)
+{
+	if (c->target >= 0 || now_ms() < c->last_use + rest_ms())
+		return false;
+	if (c->failed) {	/* it only waits for its end */
+		context_detach(d, c);
+		return true;
+	}
+	if (c->last_state == L_HELD || c->history.broken)
+		return false;
+	pump(d, c, 0, false);
+	if (c->failed || count_pending(d, c))
+		return false;
+	dbg("context %d gives its session away, %d pictures and %zu bytes kept", (int)(c - d->contexts), c->history.n,
+	    c->history.len);
+	context_detach(d, c);
+	c->parked = true;
+	return true;
+}
+
+/* Whether the one session is free for @want, as far as this driver has it */
+static bool make_room(struct driver *d, struct context *want)
+{
+	int i;
+
+	for (i = 0; i < N_CONTEXT; i++) {
+		struct context *c = &d->contexts[i];
+
+		if (c != want && c->used && c->fd >= 0 && !context_park(d, c)) {
+			dbg("context %d plays: no session for another one", i);
+			return false;
+		}
+	}
+	return true;
+}
+
+/* After the first picture: wait until the decoder has read the headers and frames can flow */
+static int wait_headers(struct driver *d, struct context *c)
+{
+	uint64_t end = now_ms() + HEADER_WAIT_MS;
+	int k;
+
+	while (!c->capturing && !c->failed) {
+		bool busy = false;
+
+		if (now_ms() >= end) {
+			dbg("the decoder did not find the headers in time");
+			c->failed = true;
+			break;
+		}
+		if (pump(d, c, 50, true) < 0)
+			usleep(1000);
+		for (k = 0; k < c->nout; k++)
+			busy |= c->out_busy[k];
+		if (!c->capturing && !busy) {
+			dbg("no headers in the first picture");
+			return -1;
+		}
+	}
+	return c->failed ? -1 : 0;
+}
+
+static bool picture_starts(const struct context *c);
+
+/* Go on without a session */
+static bool context_soft(struct driver *d, struct context *c)
+{
+	const char *why;
+
+	c->soft = soft_open(c->fourcc, &why);
+	if (!c->soft) {
+		dbg("no way to go on: %s", why);
+		return false;
+	}
+	dbg("context %d goes on in software", (int)(c - d->contexts));
+	c->out_len = MAX_UNIT;
+	c->capturing = true;
+	c->fd = -1;
+	return true;
+}
+
+/* A session for a context that is in use, or else the software decoder: another context or program may have the session */
+static int context_again(struct driver *d, struct context *c)
+{
+	VAStatus st = make_room(d, c) ? context_open(d, c) : VA_STATUS_ERROR_HW_BUSY;
+
+	if (st == VA_STATUS_SUCCESS || context_soft(d, c))
+		return 0;
+	return context_lost(c);
 }
 
 /*
@@ -1149,32 +1465,43 @@ fail:
  */
 static int context_restart(struct driver *d, struct context *c)
 {
-	struct context old;
-
 	dbg("the decoder starts anew");
 	context_settle(d, c, SUBMIT_WAIT_MS);
-	old = *c;
-	c->au = c->es = c->again = NULL;
-	c->av1.tiles = c->last.tiles = NULL;
-	c->slices = NULL;
-	context_close(d, c);
+	context_detach(d, c);
+	return context_again(d, c);
+}
 
-	*c = old;
-	c->gen = ++d->gen;
-	c->nout = c->ncap = c->queued = 0;
-	memset(c->out_busy, 0, sizeof(c->out_busy));
-	c->capturing = c->import = false;
-	memset(c->slot_own, 0, sizeof(c->slot_own));
-	memset(c->slot_used, 0, sizeof(c->slot_used));
-	memset(c->slot_busy, 0, sizeof(c->slot_busy));
-	c->drain = D_NO;
-	if (context_open(d, c) == VA_STATUS_SUCCESS)
+/* A session again for a context that gave its own away, with the decoder where it was */
+static int context_unpark(struct driver *d, struct context *c)
+{
+	uint64_t begin = now_ms();
+	int i;
+
+	if (context_again(d, c) < 0)
+		return -1;
+	c->parked = false;
+	c->first = -1;
+	if (picture_starts(c)) {
+		history_clear(c);
 		return 0;
-	/* The application still has the number of the context */
-	c->used = true;
-	c->failed = true;
-	c->fd = -1;
-	return -1;
+	}
+	/* Nobody waits for these frames: their buffers go straight back */
+	for (i = 0; i < c->history.n; i++) {
+		const struct unit *u = &c->history.units[i];
+
+		if (submit_only(d, c, c->history.data + u->offset, u->len, u->cookie) < 0 ||
+		    (!c->capturing && wait_headers(d, c) < 0)) {
+			dbg("the old pictures do not decode again");
+			c->failed = true;
+			return -1;
+		}
+		if (!c->soft)
+			take_frames(d, c, c - d->contexts);
+	}
+	c->replayed = c->history.n > 0 && !c->soft;
+	dbg("context %d goes on, %d pictures decoded once more in %d ms", (int)(c - d->contexts), c->history.n,
+	    (int)(now_ms() - begin));
+	return 0;
 }
 
 /* What a surface holds goes away, and its frame buffer goes back to the decoder. Its own memory stays */
@@ -1216,7 +1543,9 @@ static VAStatus surface_wait(struct driver *d, struct surface *s, uint64_t timeo
 
 		if (c && s->cookie == c->last_cookie)
 			av1_send_held(d, c, 0, L_UNKEPT);
-		if (!c || c->failed) {
+		if (s->state != S_PENDING)
+			break;
+		if (!c || c->failed || c->soft) {	/* in software it would be there already */
 			s->state = S_FAILED;
 			break;
 		}
@@ -1678,10 +2007,14 @@ static VAStatus va_CreateContext(VADriverContextP ctx, VAConfigID config, int wi
 		c->width = width;
 		c->height = height;
 		c->target = c->first = -1;
-		st = context_open(d, c);
+		st = make_room(d, c) ? context_open(d, c) : VA_STATUS_ERROR_HW_BUSY;
+		if (st == VA_STATUS_ERROR_HW_BUSY &&
+		    (cfg->profile == VAProfileHEVCMain || now_ms() < d->ended + CHANGE_MS) && context_soft(d, c))
+			st = VA_STATUS_SUCCESS;
 		if (st != VA_STATUS_SUCCESS)
 			break;
 		c->used = true;
+		c->last_use = now_ms();
 		c->gen = ++d->gen;
 		*id = ID_CONTEXT + i;
 		dbg("context %d: %dx%d, profile %d", i, width, height, cfg->profile);
@@ -1698,8 +2031,11 @@ static VAStatus va_DestroyContext(VADriverContextP ctx, VAContextID id)
 
 	pthread_mutex_lock(&d->lock);
 	c = get_context(d, id);
-	if (c)
+	if (c) {
+		if (c->seq)
+			d->ended = now_ms();
 		context_close(d, c);
+	}
 	pthread_mutex_unlock(&d->lock);
 	return c ? VA_STATUS_SUCCESS : VA_STATUS_ERROR_INVALID_CONTEXT;
 }
@@ -1994,19 +2330,6 @@ static VAStatus va_RenderPicture(VADriverContextP ctx, VAContextID context, VABu
 	return st;
 }
 
-/* What the decoder gets for a picture */
-struct picture {
-	const uint8_t *data;
-	size_t len;
-	bool start;		/* the stream can begin here */
-	bool other;		/* it begins another sequence */
-	bool shown;		/* a frame comes out for it */
-	uint8_t again;		/* VP9: the frame that shows a hidden one, or 0 */
-	bool hold;		/* AV1: do not send it yet */
-	struct surface *s;	/* AV1: where the frame goes, if not into the target */
-	VAStatus st;		/* if it cannot be used */
-};
-
 static bool vp9_picture(struct context *c, struct picture *p)
 {
 	struct vp9_head h;
@@ -2060,7 +2383,7 @@ static bool nal_picture(struct context *c, struct picture *p)
 	uint8_t sps[PS_MAX], pps[PS_MAX];
 	const char *why = "a picture with a part missing";
 	bool l0_known = false, l1_known = false;
-	int i;
+	int type = 0, i;
 
 	if (!c->have_pic || !c->nslices || c->slices_filled != c->nslices)
 		goto refuse;
@@ -2110,6 +2433,8 @@ static bool nal_picture(struct context *c, struct picture *p)
 		} else {
 			struct ps_hevc_slice s;
 
+			if (!i)
+				type = nal[0] >> 1 & 63;
 			n = ps_hevc_slice(&c->pic.hevc, nal, n, &s, out, total - slices, &why);
 			if (!n)
 				goto refuse;
@@ -2131,6 +2456,7 @@ static bool nal_picture(struct context *c, struct picture *p)
 		refs |= h264 ? !(c->pic.h264.ReferenceFrames[i].flags & VA_PICTURE_H264_INVALID) :
 			i < 15 && !(c->pic.hevc.ReferenceFrames[i].flags & VA_PICTURE_HEVC_INVALID);
 	p->start = idr || (intra && !refs);
+	p->leading = type >= 6 && type <= 9;	/* RADL and RASL */
 
 	if (h264) {
 		const VAIQMatrixBufferH264 *iq = c->have_iq ? &c->iq.h264 : NULL;
@@ -2162,6 +2488,8 @@ static bool nal_picture(struct context *c, struct picture *p)
 	if (p->start) {
 		c->pps_len = 0;
 		n = sps_len;
+	} else if (c->history.point && !p->leading) {
+		c->pps_len = 0;		/* history_point() may drop the picture that had it */
 	}
 	if (pps_len != c->pps_len || memcmp(pps, c->pps, pps_len))
 		n += pps_len;
@@ -2171,6 +2499,12 @@ static bool nal_picture(struct context *c, struct picture *p)
 		memcpy(c->es + 2 * PS_MAX - n, sps, sps_len);
 	if (n > (p->start ? sps_len : 0))
 		memcpy(c->es + 2 * PS_MAX - pps_len, pps, pps_len);
+	if (type == 21 && !p->start) {
+		p->cra_len = sps_len + pps_len + slices;
+		p->cra = c->es + 2 * PS_MAX - pps_len - sps_len;
+		memcpy(c->es + 2 * PS_MAX - pps_len - sps_len, sps, sps_len);
+		memcpy(c->es + 2 * PS_MAX - pps_len, pps, pps_len);
+	}
 	memcpy(c->sps, sps, sps_len);
 	memcpy(c->pps, pps, pps_len);
 	c->sps_len = sps_len;
@@ -2330,6 +2664,26 @@ refuse:
 	return false;
 }
 
+/* Whether the picture that was put together surely needs nothing from before. "No" costs only time */
+static bool picture_starts(const struct context *c)
+{
+	const VADecPictureParameterBufferAV1 *av1 = &c->pic.av1;
+	struct vp9_head h;
+	const uint8_t *nal;
+	size_t len;
+
+	if (c->fourcc == V4L2_PIX_FMT_VP9)
+		return !vp9_parse(c->au, c->au_len, &h) && !h.show_existing && h.key;
+	if (!c->have_pic || !c->nslices || c->slices_filled != c->nslices)
+		return false;
+	if (c->fourcc == V4L2_PIX_FMT_AV1)
+		return !av1->pic_info_fields.bits.frame_type && av1->pic_info_fields.bits.show_frame;
+	nal = slice_nal(c, &c->slices[0], &len);
+	if (!len)
+		return false;
+	return c->fourcc == V4L2_PIX_FMT_H264 ? (nal[0] & 31) == 5 : (nal[0] >> 1 & 63) == 19 || (nal[0] >> 1 & 63) == 20;
+}
+
 static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 {
 	struct driver *d = drv(ctx);
@@ -2337,10 +2691,10 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 	struct picture p = { .st = VA_STATUS_ERROR_DECODING_ERROR };
 	struct context *c;
 	struct surface *s;
-	uint64_t cookie, end;
+	uint64_t cookie;
 	unsigned int gen;
-	int ci, k;
-	bool vp9, ok;
+	int ci;
+	bool vp9, ok, again;
 
 	pthread_mutex_lock(&d->lock);
 	c = get_context(d, context);
@@ -2357,6 +2711,11 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 			s->state = S_FAILED;
 		goto out;
 	}
+	if (c->parked && context_unpark(d, c) < 0) {
+		s->state = S_FAILED;
+		goto out;
+	}
+	c->last_use = now_ms();
 	if (c->fourcc == V4L2_PIX_FMT_AV1)
 		ok = av1_picture(d, c, &p);
 	else
@@ -2382,9 +2741,20 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 		s->state = S_FAILED;
 		goto out;
 	}
-	if (c->capturing && (c->drain != D_NO || p.other) && context_restart(d, c) < 0) {
+	/* A key frame is the chance to go back from software, or from copies after old pictures */
+	again = c->soft ? p.start && make_room(d, c) :
+		c->drain != D_NO || p.other || (p.start && c->replayed && s->own);
+	if (c->capturing && again && context_restart(d, c) < 0) {
 		s->state = S_FAILED;
 		goto out;
+	}
+	if (history_point(c, &p) && c->soft && make_room(d, c)) {
+		context_detach(d, c);
+		c->parked = true;
+		if (context_unpark(d, c) < 0) {
+			s->state = S_FAILED;
+			goto out;
+		}
 	}
 	s->ctx = ci;
 	s->ctx_gen = gen = c->gen;
@@ -2407,7 +2777,9 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 			goto out;
 		}
 	}
-	if (submit(d, c, p.data, p.len, cookie) < 0) {
+	if (p.start)
+		history_clear(c);
+	if (submit(d, c, &p, p.data, p.len, cookie) < 0) {
 		/* The pictures after it would refer to it, or get into the memory queued for it */
 		if (!vp9 || c->import)
 			c->failed = true;
@@ -2416,33 +2788,15 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 	}
 	if (p.again) {
 		/* Decoded and not shown: have the decoder put it out all the same */
-		if (submit(d, c, &p.again, 1, cookie) < 0) {
+		if (submit(d, c, &p, &p.again, 1, cookie) < 0) {
 			c->failed |= c->import;
 			s->state = S_FAILED;
 			goto out;
 		}
 	}
-	/* The first picture: wait until the decoder has read the headers and frames can flow */
-	end = now_ms() + HEADER_WAIT_MS;
-	while (!c->capturing && !c->failed) {
-		bool busy = false;
-
-		if (now_ms() >= end) {
-			dbg("the decoder did not find the headers in time");
-			c->failed = true;
-			break;
-		}
-		if (pump(d, c, 50, true) < 0)
-			usleep(1000);
-		for (k = 0; k < c->nout; k++)
-			busy |= c->out_busy[k];
-		if (!c->capturing && !busy) {
-			dbg("no headers in the first picture");
-			s->state = S_FAILED;
-			goto out;
-		}
-	}
-	if (c->failed) {
+	if (c->soft && s->state == S_PENDING)	/* damaged: there will be no frame */
+		s->state = S_FAILED;
+	if (wait_headers(d, c) < 0) {
 		s->state = S_FAILED;
 		goto out;
 	}
@@ -2458,6 +2812,7 @@ wait:
 		st = VA_STATUS_ERROR_DECODING_ERROR;
 	}
 out:
+	c->last_use = now_ms();
 	pthread_mutex_unlock(&d->lock);
 	return st;
 }
@@ -2637,6 +2992,7 @@ static VAStatus driver_init(VADriverContextP ctx)
 		return VA_STATUS_ERROR_UNKNOWN;
 	}
 	pthread_mutex_init(&d->lock, NULL);
+	d->va = ctx;
 
 	vt->vaTerminate = va_Terminate;
 	vt->vaQueryConfigProfiles = va_QueryConfigProfiles;

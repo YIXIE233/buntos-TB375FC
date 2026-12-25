@@ -9,6 +9,12 @@
 #   again   the same, and the exported memory comes back as another surface (Chromium after a change of the stream)
 #   copy    the same, with a decoder that lays its frames out larger than expected
 #   small   the same, smaller than expected
+#   turns   plain, and another context takes the decoder again and again (a second video while the first is paused)
+#   owntrn  the same with exported memory
+#   soft    the other context keeps the decoder for some pictures: the driver goes on in software and comes back
+#   ownsft  the same with exported memory
+#   other   as turns, and another program has the decoder at some of the starts
+#   late    only HEVC: the other context has the decoder already when the program starts
 # usage: mock/test.sh [folder for streams]	needs ffmpeg with encoders, libavcodec-dev, libdrm-dev, libva-dev
 # With REAL=1 it uses the real decoder: the streams have to be there, and "copy" is forced in the driver.
 set -euo pipefail
@@ -19,7 +25,7 @@ trap 'rm -rf "$t"' EXIT
 mkdir -p "$v" "$t/dri"
 make -s -C "$here/.." mt6897_vdec_drv_video.so mock
 cp "$here/../mt6897_vdec_drv_video.so" "$t/dri/panthor_drv_video.so"
-export LIBVA_DRIVERS_PATH=$t/dri LIBVA_MESSAGING_LEVEL=1 MOCK_LOG=1
+export LIBVA_DRIVERS_PATH=$t/dri LIBVA_MESSAGING_LEVEL=1 MOCK_LOG=1 MT6897_VA_DEBUG=${MT6897_VA_DEBUG:-}
 
 make_stream() {	# <file> <size> <frames> <encoder options...>
 	local f=$1 size=$2 n=$3
@@ -35,6 +41,7 @@ if [ -z "${REAL:-}" ]; then
 	make_stream h264-854.mp4 854x480 60 -c:v libx264 -preset fast -bf 2 -slices 4 &
 	make_stream hevc-1080.mp4 1920x1080 40 -c:v libx265 -preset ultrafast -bf 3 -x265-params log-level=none &
 	make_stream hevc-opengop.mp4 1280x720 40 -c:v libx265 -preset ultrafast -x265-params log-level=none:open-gop=1:keyint=12:slices=2 &
+	make_stream hevc-long.mp4 320x192 600 -c:v libx265 -preset ultrafast -bf 4 -x265-params log-level=none:keyint=100:min-keyint=100:open-gop=1 &
 	make_stream vp9-720.webm 1280x720 60 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 2M &
 	make_stream vp9-hidden.webm 640x360 60 -c:v libvpx-vp9 -deadline good -cpu-used 5 -b:v 500k -auto-alt-ref 1 -lag-in-frames 16 &
 	make_stream av1-svt-720.mp4 1280x720 60 -c:v libsvtav1 -preset 12 -svtav1-params film-grain=0 &
@@ -47,7 +54,8 @@ fi
 one() {	# <file> <way>
 	local f=$1 way=$2 pre=() env=() log="$t/$2-${1##*/}"
 	[ -z "${REAL:-}" ] && pre=("$here/mock-vdec.so")
-	[ "$way" = plain ] || pre+=("$here/export-first.so")
+	case $way in plain|turns|soft|other|late) ;; *) pre+=("$here/export-first.so");; esac
+	case $way in turns|owntrn) pre+=("$here/take-turns.so");; soft|ownsft) pre+=("$here/take-turns.so"); env=(TURNS_KEEP=9);; other) pre+=("$here/take-turns.so"); env=(MOCK_OTHER=,3,4,6,8,9,);; late) pre+=("$here/take-turns.so"); env=(TURNS_FIRST=1 TURNS=100000);; esac
 	case $way in
 	copy) [ -n "${REAL:-}" ] && env=(MT6897_VA_COPY=1) || env=(MOCK_ALIGN=192,96);;
 	again) env=(EXPORT_AGAIN=1);;
@@ -59,8 +67,10 @@ one() {	# <file> <way>
 		echo "ffmpeg failed" >>"$log.err"
 	fi
 	if grep -q '^0' "$log.hw" 2>/dev/null && cmp -s <(grep -v '^#' "$log.hw") <(grep -v '^#' "$t/${f##*/}.sw") &&
-		{ [ "$way" = plain ] || grep -qE 'export-first: [1-9][0-9]* pictures, 0 late, 0 moved, 0 errors' "$log.err"; } && ! grep -q "ffmpeg failed" "$log.err"; then
-		echo "ok   $way ${f##*/} $(grep -oE 'memory [0-9]+, into own [0-9]+' "$log.err" || true)"
+		{ [[ ! $way =~ ^(turns|owntrn|soft|ownsft|other|late)$ ]] || grep -qE 'take-turns: [0-9]+ pictures, [1-9]' "$log.err"; } &&
+		{ [[ ! $way =~ ^(turns|owntrn|soft|ownsft)$ ]] || grep -q ' 0 refused' "$log.err"; } &&
+		{ [[ $way =~ ^(plain|turns|soft|other|late)$ ]] || grep -qE 'export-first: [1-9][0-9]* pictures, 0 late, 0 moved, 0 errors' "$log.err"; } && ! grep -q "ffmpeg failed" "$log.err"; then
+		echo "ok   $way ${f##*/} $(grep -oE 'memory [0-9]+, into own [0-9]+' "$log.err" || true) $(grep -oE '[0-9]+ turns, [0-9]+ refused' "$log.err" || true)"
 	else
 		echo "FAIL $way ${f##*/}: $(grep -c '^0' "$log.hw" 2>/dev/null) of $(grep -c '^0' "$t/${f##*/}.sw") frames"
 		sed 's/^/       /' "$log.err" | head -8
@@ -73,7 +83,8 @@ for f in "$v"/*; do
 done
 wait
 for f in "${files[@]}"; do
-	for way in plain own again copy ${REAL:-small}; do
+	for way in plain own again copy turns owntrn soft ownsft late ${REAL:-other small}; do
+		[[ $way != late || ${f##*/} =~ ^(hevc|h265) ]] || continue
 		[ "$way" != "${REAL:-}" ] || continue
 		if [ -z "${REAL:-}" ]; then one "$f" $way & else one "$f" $way; fi	# the real decoder takes one at a time
 	done
