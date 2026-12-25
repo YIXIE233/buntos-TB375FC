@@ -36,11 +36,12 @@ REACH = 1.5         # a correction by the user fades out over this distance, in 
 
 CHECK = 1.0         # seconds between light readings, as often as the sensor hub makes one
 IDLE = 2.0          # ... between looks at the backlight while the screen is off or dark
-TICK = 1 / 30       # ... between writes in a fade
-UP, DOWN = 0.2, 0.25        # decades of light that count as a change: about 1.6x and 1.8x
+TICK = 1 / 60       # ... between writes in a fade
+UP, DOWN = 0.23, 0.25       # decades of light that count as a change: about 1.7x and 1.8x, and not 0 to 2 lux
 WAIT_UP, WAIT_DOWN = 0.9, 3.9   # seconds that a change must last, so 2 and 5 readings
-RATE_UP, RATE_DOWN = 60.0, 15.0     # percent per second in a fade
-FADE_UP, FADE_DOWN = (0.4, 1.5), (0.8, 4.0)     # shortest and longest fade, seconds
+# A fade speeds up, keeps its speed and slows down, like a spring without a swing. Percent per second, percent per second
+# squared, and how hard it pulls at the end (1 / seconds). A write is then a single level of the 400, not a visible step
+UP_FADE, DOWN_FADE = (25.0, 30.0, 3.5), (8.0, 8.0, 1.5)
 DEAD = 2.0          # percent: a smaller move is not worth a fade
 HOLD = 0.9          # seconds that a level of the user must hold still before it is learned
 GAP = 5.0           # seconds without a look at the light: the system slept
@@ -107,7 +108,8 @@ class Auto:
         self.mine = None        # the levels that count as ours: the last write, and the one before until it is done
         self.anchor = None      # the light that the level was last set for
         self.run = []           # (time, light) of the readings on one side of it
-        self.fading = None      # start, end, from, to
+        self.fading = None      # the level at the end of the fade
+        self.place, self.speed, self.last = 0.0, 0.0, None  # where the fade is, levels per second, and when that was
         self.foreign = None     # a level of somebody else, and since when
         self.since = None       # the end of the pause
 
@@ -119,7 +121,7 @@ class Auto:
         if self.since is None:
             self.since, self.mine = now, (raw,)
         if raw not in self.mine:
-            self.fading = None
+            self.stop()
             if self.foreign is None or self.foreign[0] != raw:
                 self.foreign = (raw, now)
         else:
@@ -129,6 +131,9 @@ class Auto:
         if lux is not None and now - self.since >= self.fresh:
             self.light(now, raw, decades(lux))
         return None if self.foreign else self.write(now)
+
+    def stop(self):
+        self.fading, self.speed = None, 0.0
 
     def light(self, now, raw, x):
         if self.foreign:
@@ -147,28 +152,38 @@ class Auto:
         if self.run and (self.run[-1][1] > self.anchor) != up:
             self.run = []
         self.run.append((now, x))
-        if now - self.run[0][0] >= (WAIT_UP if up else WAIT_DOWN):
+        # While it already gets darker, more of that needs no new wait: one long movement, not several with a stop
+        darker = self.fading is not None and self.fading < self.place
+        if now - self.run[0][0] >= (WAIT_UP if up or darker else WAIT_DOWN):
             # The middle one: a lamp that flickers or a shadow in between does not decide
             self.follow(now, raw, sorted(x for _, x in self.run)[len(self.run) // 2])
 
     def follow(self, now, raw, x):
         self.anchor, self.run = x, []
         want = max(1, min(self.top, round(self.curve.at(x) * self.top / 100)))
-        diff = 100 * (want - raw) / self.top
-        if abs(diff) < DEAD:
-            self.fading = None
-            return
-        rate, (least, most) = (RATE_UP, FADE_UP) if diff > 0 else (RATE_DOWN, FADE_DOWN)
-        self.fading = (now, now + min(most, max(least, abs(diff) / rate)), raw, want)
+        if self.fading is None:
+            if abs(want - raw) * 100 < DEAD * self.top:
+                return
+            self.place, self.speed, self.last = float(raw), 0.0, now
+        self.fading = want
 
     def write(self, now):
-        if not self.fading:
+        if self.fading is None:
             return None
-        start, end, a, b = self.fading
-        part = min(1.0, (now - start) / (end - start))
-        if part >= 1:
-            self.fading = None
-        level = round(a + (b - a) * part * part * (3 - 2 * part))
+        spent, self.last = min(0.1, now - self.last), now
+        way = self.fading - self.place
+        most, push, pull = UP_FADE if way > 0 else DOWN_FADE
+        most, push = most * self.top / 100, push * self.top / 100
+        force = pull * pull * way - 2 * pull * self.speed
+        # Slowly into the fade. The end is soft by itself
+        force = min(force, push) if way > 0 else max(force, -push)
+        self.speed = min(most, max(-most, self.speed + force * spent))
+        self.place += self.speed * spent
+        if abs(self.fading - self.place) < 0.5 and abs(self.speed) < most / 10:
+            self.place = self.fading
+        level = max(1, min(self.top, round(self.place)))
+        if self.place == self.fading:
+            self.stop()
         if level == self.mine[0]:
             return None
         self.mine = (level, self.mine[0])

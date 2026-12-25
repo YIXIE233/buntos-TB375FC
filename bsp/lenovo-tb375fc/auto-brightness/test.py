@@ -49,7 +49,7 @@ class Room:
         return self
 
     def settle(self):
-        return self.run(20)
+        return self.run(30)
 
 
 def reach(room, level):
@@ -118,12 +118,12 @@ class RulesTest(unittest.TestCase):
         room.settle()
         room.lux = 30
         down = reach(room, 41)
-        self.assertLess(up, 4)
+        self.assertLess(up, 6)
         self.assertGreater(down, 6)
-        self.assertLess(down, 11)
+        self.assertLess(down, 14)
 
     def test_fades_go_one_way_in_small_steps(self):
-        for top in (100, 1000, 4095):
+        for top in (100, 400, 4095):
             room = Room(raw=round(0.41 * top), top=top).settle()
             for lux in (3000, 0, 300, 5, 20000):
                 room.writes.clear()
@@ -133,7 +133,43 @@ class RulesTest(unittest.TestCase):
                 levels = [start] + [level for _, level in room.writes]
                 steps = [b - a for a, b in zip(levels, levels[1:])]
                 self.assertTrue(steps and (all(s > 0 for s in steps) or all(s < 0 for s in steps)), steps)
-                self.assertLessEqual(max(map(abs, steps)), 0.041 * top, (top, lux))
+                self.assertLessEqual(max(map(abs, steps)), max(1, math.ceil(0.0043 * top)) + (top > 100), (top, lux))
+
+    def speeds(self, room, seconds):
+        """The place of the fade in percent for each 0.1 s, and the largest change of speed in between"""
+        places = []
+        for _ in range(int(seconds * 10)):
+            room.run(0.1)
+            places.append(100 * room.raw / room.top)
+        speeds = [10 * (b - a) for a, b in zip(places, places[1:])]
+        return places, max(abs(b - a) for a, b in zip(speeds, speeds[1:]))
+
+    def test_light_that_goes_on_changing_gives_one_movement(self):
+        # A walk to a window: 30 to 3000 lux in 6 s, and back in 10 s
+        room = Room(lambda t: 30 * 100 ** min(1, max(0, (t - 40) / 6)), 164, 400).run(40)
+        room.writes.clear()
+        places, jerk = self.speeds(room, 20)
+        # The last bit can be too small a change to follow
+        self.assertAlmostEqual(places[-1], 90, delta=6)
+        self.assertEqual(places, sorted(places))
+        self.assertLess(jerk, 8)
+        room = Room(lambda t: 3000 / 100 ** min(1, max(0, (t - 40) / 10)), 360, 400).run(40)
+        places, jerk = self.speeds(room, 30)
+        self.assertAlmostEqual(places[-1], 41, delta=2.5)
+        self.assertEqual(places, sorted(places, reverse=True))
+        self.assertLess(jerk, 6)
+
+    def test_a_turn_in_a_fade_is_smooth(self):
+        room = Room(lambda t: 30 if t < 40 else 2 if t < 48 else 300, 164, 400).run(40)
+        places, jerk = self.speeds(room, 30)
+        self.assertLess(min(places), 38)
+        self.assertAlmostEqual(places[-1], 66, delta=1)
+        self.assertLessEqual(max(places), 66.5)
+        self.assertLess(jerk, 10)
+
+    def test_a_flash_in_a_fade_does_nothing(self):
+        room = Room(lambda t: 30 if t < 40 else 20000 if 42 <= t < 42.9 else 300, 164, 400).run(80)
+        self.assertLessEqual(max(level for _, level in room.writes), 266)
 
     def test_a_short_shadow_or_flash_does_nothing(self):
         room = Room(lambda t: 1 if 30 <= t < 33.5 else 2000 if 50 <= t < 50.9 else 30).run(80)
@@ -216,7 +252,7 @@ class PauseTest(unittest.TestCase):
         room.run(600)
         self.assertEqual((room.raw, room.writes), (0, []))
         room.raw = before
-        self.assertLess(reach(room, 90), 6)
+        self.assertLess(reach(room, 90), 8)
         self.assertFalse(room.auto.learned)
 
     def test_an_opened_cover_does_not_make_it_dark_first(self):
@@ -232,7 +268,7 @@ class PauseTest(unittest.TestCase):
 
     def test_first_start_takes_the_level_of_the_light(self):
         room = Room(raw=90)
-        self.assertLess(reach(room, 41), 8)
+        self.assertLess(reach(room, 41), 12)
         self.assertFalse(room.auto.learned)
 
 
