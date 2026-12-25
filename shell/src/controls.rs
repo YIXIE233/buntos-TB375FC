@@ -20,7 +20,7 @@ use crate::{
 /// 놓은 항목과 차례, 크기를 적는 셸 설정 키 (data/org.buntos.shell.gschema.xml)
 const LAYOUT_KEY: &str = "control-center-layout";
 /// 셸 설정이 없을 때(개발 중 이미지 밖에서 실행)의 배치. 스키마의 기본값과 같다
-const DEFAULT_LAYOUT: [&str; 10] = [
+const DEFAULT_LAYOUT: [&str; 12] = [
     "wifi:medium",
     "focus:medium",
     "bluetooth:medium",
@@ -29,6 +29,8 @@ const DEFAULT_LAYOUT: [&str; 10] = [
     "low-power:small",
     "screenshot:small",
     "lock-screen:small",
+    "auto-brightness:medium",
+    "auto-rotate:medium",
     "display:wide",
     "sound:wide",
 ];
