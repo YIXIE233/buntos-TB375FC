@@ -511,6 +511,8 @@ pub struct Sheet {
     pub window: gtk::Window,
     pub content: gtk::Box,
     pub confirm: gtk::Button,
+    /// Labels of one width, so that the fields line up
+    labels: gtk::SizeGroup,
 }
 
 impl Sheet {
@@ -623,6 +625,7 @@ impl Sheet {
             window,
             content,
             confirm,
+            labels: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
         }
     }
 
@@ -637,14 +640,14 @@ impl Sheet {
             entry.set_input_purpose(gtk::InputPurpose::Password);
         }
         let line = gtk::Box::builder().spacing(10).build();
-        line.append(
-            &gtk::Label::builder()
-                .label(label)
-                .xalign(1.0)
-                .width_chars(8)
-                .css_classes(["sheet-label"])
-                .build(),
-        );
+        let label = gtk::Label::builder()
+            .label(label)
+            .xalign(1.0)
+            .width_chars(8)
+            .css_classes(["sheet-label"])
+            .build();
+        self.labels.add_widget(&label);
+        line.append(&label);
         line.append(&entry);
         self.content.append(&line);
         entry

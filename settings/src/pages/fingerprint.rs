@@ -371,6 +371,15 @@ pub fn build(context: &Rc<Context>, column: &gtk::Box, target: Target) -> Rc<Fin
             section.refresh();
         }
     });
+    // a sheet closed: a finger of another user turns off the keyring link of this one too
+    let weak = Rc::downgrade(&section);
+    if let Some(window) = context.window() {
+        window.connect_is_active_notify(move |window| {
+            if let Some(section) = weak.upgrade().filter(|_| window.is_active()) {
+                section.refresh();
+            }
+        });
+    }
     section.refresh();
     section
 }
