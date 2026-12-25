@@ -464,3 +464,5 @@
 0372-drm-mediatek-count-the-frames-that-come-too-late-from-memory.patch
 # 0375: DVFSRC of the MT6897 with less than the top level of voltage and memory speed. Off by default (mtk_dvfsrc.scale)
 0375-soc-mediatek-mtk-dvfsrc-let-the-memory-of-the-MT6897-scale.patch
+# 0380: variable refresh rate from 30 to 120 Hz on the built-in screen. Off until the compositor turns it on (VRR_ENABLED). Then idle_hz of 0370 does nothing
+0380-drm-mediatek-let-the-TB375FC-wait-for-the-next-picture.patch
