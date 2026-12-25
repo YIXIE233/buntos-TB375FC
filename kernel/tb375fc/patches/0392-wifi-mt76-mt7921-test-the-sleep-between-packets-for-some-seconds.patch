@@ -1,0 +1,172 @@
+From: buntOS contributors
+Subject: [PATCH] wifi: mt76: mt7921: test the sleep between packets for some seconds
+
+A test over Wi-Fi of something that can end Wi-Fi has to stop by itself:
+
+  echo 10 > /sys/kernel/debug/mt7921soc/runtime_test
+  cat /sys/kernel/debug/mt7921soc/runtime_report
+
+The first lets the firmware sleep between packets for this many seconds,
+60 at most, without the module parameter. The interface has to be up. It
+fails if the chip did not come back. The second shows how often and why
+it slept, woke up or stayed awake, and how long a wake-up took.
+
+Compiled with W=1 and sparse. Not tested on hardware yet.
+---
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+index bf0086a..7cde7d0 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+@@ -19,6 +19,7 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm.h>
++#include <linux/seq_file.h>
+ #include <linux/soc/mediatek/mtk-connsys.h>
+ 
+ #include "mt7921.h"
+@@ -2862,6 +2863,133 @@ static int mt7921_soc_sleep_test(void *data, u64 ms)
+ DEFINE_DEBUGFS_ATTRIBUTE(mt7921_soc_sleep_test_fops, NULL,
+ 			 mt7921_soc_sleep_test, "%llu\n");
+ 
++static int mt7921_soc_runtime_report_show(struct seq_file *s, void *data)
++{
++	struct mt792x_dev *dev = s->private;
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	struct mt7921_soc_rt_stats *rt = &soc->rt;
++	u32 wakes = rt->wakes_irq + rt->wakes_host;
++
++	seq_printf(s, "state: %s%s, deep sleep %s, idle time %u ms\n",
++		   dev->pm.enable ? "on" : "off",
++		   READ_ONCE(soc->rt_blocked) ? " (blocked)" : "",
++		   dev->pm.ds_enable ? "on" : "off",
++		   jiffies_to_msecs(dev->pm.idle_timeout));
++	seq_printf(s, "sleeps: %u\n", rt->sleeps);
++	seq_printf(s, "wakes by interrupt: %u, for nothing: %u\n",
++		   rt->wakes_irq, rt->wakes_irq_empty);
++	seq_printf(s, "wakes by the host: %u\n", rt->wakes_host);
++	seq_printf(s, "wake-up time: %llu us on average, %u us at most\n",
++		   wakes ? div_u64(rt->wake_us_sum, wakes) : 0,
++		   rt->wake_us_max);
++	seq_printf(s, "no sleep: %u state, %u command, %u TX, %u RX\n",
++		   rt->busy_state, rt->busy_command, rt->busy_tx, rt->busy_rx);
++	seq_printf(s, "frames on the way to sleep: %u, without an interrupt: %u\n",
++		   rt->late_frames, rt->missed_frames);
++	seq_printf(s, "WFDMA: %u lost, %u TX places moved, %u started over\n",
++		   rt->dma_lost, rt->tx_synced, rt->dma_reinit);
++	seq_printf(s, "failed: %u\n", rt->failed);
++	seq_printf(s, "registers refused while asleep: %u\n",
++		   atomic_read(&rt->stray));
++	seq_printf(s, "low power events: %u\n", atomic_read(&rt->fw_idle));
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(mt7921_soc_runtime_report);
++
++/* The caller holds mt76.mutex */
++static int mt7921_soc_rt_set(struct mt792x_dev *dev, bool on, bool ds)
++{
++	struct mt76_connac_pm *pm = &dev->pm;
++	int err;
++
++	pm->enable = false;
++	err = mt76_connac_pm_wake(&dev->mphy, pm);
++	if (!err)
++		err = mt76_connac_mcu_set_deep_sleep(&dev->mt76, ds);
++
++	pm->ds_enable_user = ds;
++	pm->ds_enable = ds;
++	pm->enable_user = on && !err;
++	pm->enable = on && !err;
++
++	if (pm->enable) {
++		pm->stats.last_wake_event = jiffies;
++		pm->stats.last_doze_event = jiffies;
++		queue_delayed_work(system_freezable_wq,
++				   &mt7921_soc_of(dev)->rt_watch,
++				   MT_SOC_RT_WATCH_TIME);
++		mt76_connac_power_save_sched(&dev->mphy, pm);
++	}
++
++	return err;
++}
++
++#define MT_SOC_RUNTIME_TEST_MAX		60
++
++/*
++ * Sleeps between packets for this many seconds, with the interface up. It ends
++ * by itself, also when the one who started it over Wi-Fi is gone, and puts back
++ * the settings from before it, whatever else has changed them meanwhile.
++ */
++static int mt7921_soc_runtime_test(void *data, u64 seconds)
++{
++	struct mt792x_dev *dev = data;
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	struct mt76_connac_pm *pm = &dev->pm;
++	u32 sleeps, failed;
++	bool ds;
++	int ret;
++
++	if (!seconds || seconds > MT_SOC_RUNTIME_TEST_MAX)
++		return -EINVAL;
++
++	scoped_guard(mutex, &dev->mt76.mutex) {
++		if (!dev->hw_init_done ||
++		    !test_bit(MT76_STATE_RUNNING, &dev->mphy.state))
++			return -EAGAIN;
++		if (READ_ONCE(soc->rt_blocked))
++			return -EIO;
++		if (pm->enable || pm->suspended || dev->hw_full_reset ||
++		    work_busy(&dev->reset_work))
++			return -EBUSY;
++
++		ds = pm->ds_enable_user;
++		sleeps = soc->rt.sleeps;
++		failed = soc->rt.failed;
++		WRITE_ONCE(soc->rt_test, true);
++		ret = mt7921_soc_rt_set(dev, true, true);
++	}
++
++	if (!ret && msleep_interruptible(seconds * MSEC_PER_SEC))
++		ret = -EINTR;
++
++	scoped_guard(mutex, &dev->mt76.mutex) {
++		int err = 0;
++
++		/* A restart has turned it off already */
++		if (!READ_ONCE(soc->rt_blocked) || pm->enable)
++			err = mt7921_soc_rt_set(dev, false, ds);
++		WRITE_ONCE(soc->rt_test, false);
++		if (!ret)
++			ret = err;
++	}
++
++	if (!ret && (READ_ONCE(soc->rt_blocked) || soc->rt.failed != failed))
++		ret = -EIO;
++	/* A scan or a login not long ago, or never quiet for the idle time */
++	if (!ret && soc->rt.sleeps == sleeps)
++		ret = -ENODATA;
++
++	dev_info(dev->mt76.dev, "WF: runtime test: %u sleeps, result %d\n",
++		 soc->rt.sleeps - sleeps, ret);
++
++	return ret;
++}
++
++DEFINE_DEBUGFS_ATTRIBUTE(mt7921_soc_runtime_test_fops, NULL,
++			 mt7921_soc_runtime_test, "%llu\n");
++
+ static void mt7921_soc_debugfs_init(struct mt792x_dev *dev)
+ {
+ 	struct mt7921_soc *soc = mt7921_soc_of(dev);
+@@ -2869,6 +2997,10 @@ static void mt7921_soc_debugfs_init(struct mt792x_dev *dev)
+ 	soc->debugfs = debugfs_create_dir(KBUILD_MODNAME, NULL);
+ 	debugfs_create_file_unsafe("sleep_test", 0200, soc->debugfs, dev,
+ 				   &mt7921_soc_sleep_test_fops);
++	debugfs_create_file("runtime_test", 0200, soc->debugfs, dev,
++			    &mt7921_soc_runtime_test_fops);
++	debugfs_create_file("runtime_report", 0400, soc->debugfs, dev,
++			    &mt7921_soc_runtime_report_fops);
+ }
+ 
+ static DEFINE_SIMPLE_DEV_PM_OPS(mt7921_soc_pm_ops, mt7921_soc_suspend,

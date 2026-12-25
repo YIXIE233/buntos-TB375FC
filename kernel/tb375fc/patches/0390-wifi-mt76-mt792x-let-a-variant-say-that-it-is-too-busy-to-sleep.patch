@@ -1,0 +1,52 @@
+From: buntOS contributors
+Subject: [PATCH] wifi: mt76: mt792x: let a variant say that it is too busy to sleep
+
+A variant that has to look at its hardware before it gives the ownership
+to the firmware can find work there. Any error from .fw_own restarts the
+chip now, and 0 stops the MAC work and the tries for good. So -EAGAIN now
+means: still awake, try again after the idle time. No variant returns it
+yet.
+
+Also keep the beacon filter away from a firmware that the bootloader has
+loaded. The debugfs file runtime-pm sends it as a unified command. That
+firmware does not answer those, so after a timeout the chip would
+restart, and mac80211 would stop asking the access point if it is still
+there.
+---
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/main.c b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
+index 4f64150..088af56 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/main.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
+@@ -647,9 +647,15 @@ void mt7921_set_runtime_pm(struct mt792x_dev *dev)
+ 	bool monitor = !!(hw->conf.flags & IEEE80211_CONF_MONITOR);
+ 
+ 	pm->enable = pm->enable_user && !monitor;
+-	ieee80211_iterate_active_interfaces(hw,
+-					    IEEE80211_IFACE_ITER_RESUME_ALL,
+-					    mt7921_pm_interface_iter, dev);
++	/*
++	 * The beacon filter is a unified command. A firmware that the
++	 * bootloader has loaded doesn't answer those.
++	 */
++	if (!dev->hif_ops->load_firmware)
++		ieee80211_iterate_active_interfaces(hw,
++						    IEEE80211_IFACE_ITER_RESUME_ALL,
++						    mt7921_pm_interface_iter,
++						    dev);
+ 	pm->ds_enable = pm->ds_enable_user && !monitor;
+ 	mt76_connac_mcu_set_deep_sleep(&dev->mt76, pm->ds_enable);
+ }
+diff --git a/drivers/net/wireless/mediatek/mt76/mt792x_core.c b/drivers/net/wireless/mediatek/mt76/mt792x_core.c
+index f3e7656..2f8c9ea 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt792x_core.c
++++ b/drivers/net/wireless/mediatek/mt76/mt792x_core.c
+@@ -898,7 +898,8 @@ int mt792x_mcu_fw_pmctrl(struct mt792x_dev *dev)
+ out:
+ 	mutex_unlock(&pm->mutex);
+ 
+-	if (err)
++	/* -EAGAIN: the variant is busy, and still awake. ps_work tries again */
++	if (err && err != -EAGAIN)
+ 		mt792x_reset(&dev->mt76);
+ 
+ 	return err;

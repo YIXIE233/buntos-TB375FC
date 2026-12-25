@@ -468,3 +468,8 @@
 0380-drm-mediatek-let-the-TB375FC-wait-for-the-next-picture.patch
 # 0381: the overlays read a picture that the GPU has compressed. Not tested on the tablet. Off by default (mediatek_drm.afbc). mediatek_drm.underruns shows late frames
 0381-drm-mediatek-offer-compressed-pictures-on-the-MT6897.patch
+# 0390: 0390 to 0392 let the Wi-Fi chip sleep between packets while the tablet is awake (mt7921soc.runtime_pm). Off by default
+0390-wifi-mt76-mt792x-let-a-variant-say-that-it-is-too-busy-to-sleep.patch
+0391-wifi-mt76-mt7921-let-the-SoC-firmware-sleep-between-packets.patch
+# 0392: does that for some seconds (/sys/kernel/debug/mt7921soc/runtime_test) and counts what happens (runtime_report)
+0392-wifi-mt76-mt7921-test-the-sleep-between-packets-for-some-seconds.patch
