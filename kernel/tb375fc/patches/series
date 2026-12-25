@@ -479,3 +479,5 @@
 0396-wifi-mt76-mt7921-let-scans-not-hide-a-TX-stall-and-log-the-pages-in-use.patch
 # 0400: a monitor on a dock comes back after a sleep, and the dock no longer wakes the tablet for the lost link. Not tested on the tablet
 0400-drm-mediatek-dp-bring-the-monitor-of-a-USB-C-port-back-after-a-system-sleep.patch
+# 0410: mtk_dvfsrc.scale (0375) can leave the memory on its second bank; the tablet lost its power in a deep sleep after that once. Repairs the bank before a sleep, and allows stage 3 after use only with mtk_dvfsrc.scale_deep=1. Not tested on the tablet
+0410-soc-mediatek-mtk-dvfsrc-put-the-memory-back-on-its-first-bank-before-a-sleep.patch
