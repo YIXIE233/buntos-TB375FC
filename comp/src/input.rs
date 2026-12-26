@@ -36,12 +36,14 @@ use crate::{
     prefs::KeyRepeat,
     screenshot::AreaSelection,
     session_lock,
-    shortcuts::{self, Accel, Builtin, Hit, Key, Mods, Place, SwitcherKey, VolumeKey},
+    shortcuts::{
+        self, Accel, BrightnessKey, Builtin, Hit, Key, Mods, Place, SwitcherKey, VolumeKey,
+    },
     state::{BuntState, ClientState},
 };
 
-/// 음량 키를 누르고 있을 때 가장 빠른 되풀이 (칸이 16개뿐이라 글자 키처럼 빠르면 건너뛴다)
-const VOLUME_REPEAT: Duration = Duration::from_millis(100);
+/// 음량 키나 밝기 키를 누르고 있을 때 가장 빠른 되풀이 (칸이 16개뿐이라 글자 키처럼 빠르면 건너뛴다)
+const STEP_REPEAT: Duration = Duration::from_millis(100);
 
 /// 앱에 키를 옮겨 보낼 때 잠시 떼거나 누르는 수정 키
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -450,6 +452,9 @@ impl BuntState {
         if let Some(key) = VolumeKey::of(sym) {
             return Some(Hit::Run(Builtin::Volume(key)));
         }
+        if let Some(key) = BrightnessKey::of(sym) {
+            return Some(Hit::Run(Builtin::Brightness(key)));
+        }
         if let Some(key) = MediaKey::of(sym)
             && self.media.has_player()
         {
@@ -508,10 +513,13 @@ impl BuntState {
         match hit {
             Hit::Run(builtin) => {
                 self.run(builtin);
-                if let Builtin::Volume(key) = builtin
-                    && key.repeats()
-                {
-                    self.repeat_while_held(code, VOLUME_REPEAT, move |state| state.run(builtin));
+                let repeats = match builtin {
+                    Builtin::Volume(key) => key.repeats(),
+                    Builtin::Brightness(_) => true,
+                    _ => false,
+                };
+                if repeats {
+                    self.repeat_while_held(code, STEP_REPEAT, move |state| state.run(builtin));
                 }
             }
             Hit::Send { keys, repeat } => {
@@ -586,6 +594,7 @@ impl BuntState {
                 .send(Command::ShortcutActivated("session.log-out")),
             Builtin::LogOut { confirm: false } => self.log_out(),
             Builtin::Volume(key) => self.dbus.send(Command::ShortcutActivated(key.id())),
+            Builtin::Brightness(key) => self.dbus.send(Command::ShortcutActivated(key.id())),
             Builtin::Media(key) => self.media.control(key),
             Builtin::ForceQuit => self
                 .dbus

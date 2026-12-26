@@ -217,6 +217,8 @@ pub enum Builtin {
     ForceQuit,
     /// 음량 키 (표에 없는 고정 키). 셸이 음량을 바꾸고 표시를 띄운다
     Volume(VolumeKey),
+    /// Brightness keys (fixed, not in the table). The shell moves the built-in screen and shows the bar
+    Brightness(BrightnessKey),
     /// Media keys of a keyboard or a headset, while there is a media player (media.rs)
     Media(crate::media::MediaKey),
     /// AI 제어를 멈추거나 다시 한다 (agent_guard.rs). 에이전트의 키는 단축키를 거치지 않으므로 사람만 누른다
@@ -253,6 +255,31 @@ impl VolumeKey {
     /// 누르고 있으면 되풀이하는지
     pub fn repeats(self) -> bool {
         self != Self::Mute
+    }
+}
+
+/// The brightness keys of a keyboard
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrightnessKey {
+    Up,
+    Down,
+}
+
+impl BrightnessKey {
+    pub fn of(key: Keysym) -> Option<Self> {
+        match key {
+            Keysym::XF86_MonBrightnessUp => Some(Self::Up),
+            Keysym::XF86_MonBrightnessDown => Some(Self::Down),
+            _ => None,
+        }
+    }
+
+    /// The name for the shell (ShortcutActivated)
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Up => "display.brightness-up",
+            Self::Down => "display.brightness-down",
+        }
     }
 }
 
@@ -1234,6 +1261,19 @@ mod tests {
         assert_eq!(VolumeKey::of(Keysym::XF86_PowerOff), None);
         assert!(VolumeKey::Up.repeats() && VolumeKey::Down.repeats());
         assert!(!VolumeKey::Mute.repeats());
+    }
+
+    #[test]
+    fn brightness_keys_are_known_by_their_symbols() {
+        assert_eq!(
+            BrightnessKey::of(Keysym::XF86_MonBrightnessUp),
+            Some(BrightnessKey::Up)
+        );
+        assert_eq!(
+            BrightnessKey::of(Keysym::XF86_MonBrightnessDown),
+            Some(BrightnessKey::Down)
+        );
+        assert_eq!(BrightnessKey::of(Keysym::XF86_KbdBrightnessUp), None);
     }
 
     #[test]

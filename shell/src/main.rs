@@ -192,7 +192,7 @@ fn main() -> glib::ExitCode {
             minimized::share_effect(&settings);
         }
         add_control_actions(app, &screenshot_toolbar, &launcher);
-        // 음량 키의 표시
+        // 음량 키와 밝기 키의 표시
         let volume_hud = volume_hud::VolumeHud::start(app, &tr, &services.sound);
         compositor::follow_shortcuts(
             &launcher,

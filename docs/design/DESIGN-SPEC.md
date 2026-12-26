@@ -426,6 +426,11 @@ macOS 26의 제어 항목 편집을 따른다. 제어 센터 아래의 단추나
 - 움직임: 막대는 새 값까지 0.12초(`--duration-fast`) 동안 움직이고, 마지막 키에서 1.5초 뒤 0.2초(`--duration`) 동안 흐려져 사라진다. 포인터가 위에 있으면 사라지지 않는다.
 - 키: 한 번에 16분의 1칸. 누르고 있으면 키 반복 지연 뒤 0.1초마다 되풀이한다. 올림은 소리 끔을 풀고, 내림은 소리를 끈 동안 음량을 그대로 둔다. 소리 끔 키는 끄고 켠다. 출력 장치가 없으면 뜨지 않는다.
 
+**Brightness keys.** The same glass, place, movement and steps, with the brightness bar of the control center. The two bars never show at the same time.
+- A key acts as a hand on the slider, also with automatic brightness on: it stays on, and a level that holds still for 1 s bends its curve.
+- The darkest level is 1 %. While the built-in screen is off or dark, the keys do nothing. An external monitor stays as it is.
+- On the lock screen the keys work, but no bar shows. On the login screen they do nothing.
+
 ## 7. 모든 앱
 
 macOS 26의 응용 프로그램 창을 따른다.

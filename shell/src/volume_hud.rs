@@ -4,6 +4,8 @@
 //! 음량 키의 표시 (macOS 26). 키를 누르면 메뉴 막대 아래 오른쪽에 작은 음량 막대를
 //! 잠깐 띄운다. 키는 컴포지터가 받아 ShortcutActivated로 알린다. 막대를 끌어도
 //! 음량이 바뀌고, 포인터가 위에 있는 동안은 닫지 않는다. 출력 장치가 없으면 뜨지 않는다.
+//!
+//! The brightness keys use the same panel with the brightness bar: only one bar shows at a time.
 
 use std::{
     cell::{Cell, RefCell},
@@ -16,6 +18,7 @@ use gtk4::{self as gtk, glib, prelude::*};
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
 
 use crate::{
+    backlight::{Backlight, Bar},
     clip_input_to_child, layer_window,
     sound::{self, Sound},
 };
@@ -34,6 +37,9 @@ struct Inner {
     window: gtk::ApplicationWindow,
     panel: gtk::Box,
     sound: Sound,
+    volume_bar: gtk::Box,
+    /// None without a built-in screen
+    brightness: Option<Bar>,
     timer: RefCell<Option<glib::SourceId>>,
     hovered: Cell<bool>,
 }
@@ -50,12 +56,20 @@ impl VolumeHud {
             .width_request(WIDTH)
             .css_classes(["volume-hud"])
             .build();
-        panel.append(&sound::slider(tr, sound));
+        let volume_bar = sound::slider(tr, sound);
+        panel.append(&volume_bar);
+        let brightness = Backlight::find().map(|backlight| backlight.bar(tr));
+        if let Some(bar) = &brightness {
+            bar.row().set_visible(false);
+            panel.append(bar.row());
+        }
         window.set_child(Some(&panel));
         let hud = Self(Rc::new(Inner {
             window,
             panel,
             sound: sound.clone(),
+            volume_bar,
+            brightness,
             timer: RefCell::default(),
             hovered: Cell::new(false),
         }));
@@ -79,17 +93,32 @@ impl VolumeHud {
 
     pub fn step(&self, up: bool) {
         self.0.sound.step(up);
-        self.show();
+        self.show_volume();
     }
 
     pub fn toggle_mute(&self) {
         self.0.sound.toggle_mute();
-        self.show();
+        self.show_volume();
     }
 
-    fn show(&self) {
-        if self.0.sound.volume().is_none() {
-            return;
+    pub fn step_brightness(&self, up: bool) {
+        if let Some(bar) = &self.0.brightness
+            && bar.step(up)
+        {
+            self.show(true);
+        }
+    }
+
+    fn show_volume(&self) {
+        if self.0.sound.volume().is_some() {
+            self.show(false);
+        }
+    }
+
+    fn show(&self, brightness: bool) {
+        self.0.volume_bar.set_visible(!brightness);
+        if let Some(bar) = &self.0.brightness {
+            bar.row().set_visible(brightness);
         }
         // 떠 있는 창을 다시 띄우면 그때마다 배치를 새로 해서 막대가 끊긴다
         if !self.0.window.is_visible() {

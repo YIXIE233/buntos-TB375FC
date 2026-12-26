@@ -94,6 +94,8 @@ pub fn follow_shortcuts(
                         "windows.force-quit" => session.show_force_quit(),
                         "sound.volume-up" => volume_hud.step(true),
                         "sound.volume-down" => volume_hud.step(false),
+                        "display.brightness-up" => volume_hud.step_brightness(true),
+                        "display.brightness-down" => volume_hud.step_brightness(false),
                         "sound.mute" => volume_hud.toggle_mute(),
                         "launcher.dock-autohide" => {
                             if let Some(settings) = &settings {
