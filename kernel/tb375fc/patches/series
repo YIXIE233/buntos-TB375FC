@@ -489,3 +489,5 @@
 0431-soc-mediatek-add-MT6897-GNSS-data-link-driver.patch
 # 0440: AV1 videos whose width is no multiple of 64 (YouTube Shorts at 720x1280) came out as shifted bands. Not tested on the tablet. With it, revert "vaapi: decode AV1 in software where the kernel driver reads the width wrongly"
 0440-media-mediatek-mt6897-vdec-read-AV1-frames-with-their-real-width.patch
+# 0421: decodes the pressure of the Lenovo Tab Pen Plus, which the touch firmware does not know; needs 0420. On by default, off with novatek_nvt_spi.pen_decode=0. Tested on the tablet as a module for -21
+0421-Input-novatek-nvt-spi-decode-the-pressure-of-the-Lenovo-Tab-Pen-Plus.patch
