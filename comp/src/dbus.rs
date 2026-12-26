@@ -189,6 +189,8 @@ pub struct Snapshot {
     pub outputs: Vec<OutputInfo>,
     pub repeat_delay: u32,
     pub repeat_rate: u32,
+    /// The Back key works as Escape (keyboard_kind.rs)
+    pub back_is_escape: bool,
     pub pointer: PointerPrefs,
     pub touchpad: TouchpadPrefs,
     pub pointer_devices: Vec<PointerDevice>,
@@ -605,6 +607,8 @@ pub enum Request {
         delay: u32,
         rate: u32,
     },
+    /// The switch for the Back key in System Settings (keyboard_kind.rs)
+    BackIsEscape(bool),
     Panels(Panels),
     Pointer(PointerPrefs),
     /// 트랙패드 설정. 자연스러운 스크롤은 마우스와 같은 값이다
@@ -1931,6 +1935,16 @@ impl Api {
         })
     }
 
+    /// The Back key works as Escape
+    fn get_back_is_escape(&self) -> bool {
+        self.snapshot.lock().unwrap().back_is_escape
+    }
+
+    /// Make the Back key an Escape or a Back key. It stays for the next login
+    fn set_back_is_escape(&self, enabled: bool) -> fdo::Result<()> {
+        self.request(Request::BackIsEscape(enabled))
+    }
+
     /// 마우스 설정: (이동 속도 -1~1, 자연스러운 스크롤, 보조 클릭을 왼쪽 단추로, 스크롤 속도 배수,
     /// 커서 크기 논리 픽셀)
     fn get_pointer(&self) -> (f64, bool, bool, f64, u32) {
@@ -3060,6 +3074,14 @@ mod tests {
         assert!(
             matches!(next(), Request::OutputRotation { name, degrees } if name == "DP-2" && degrees == 0)
         );
+
+        // The Back key: off at first, the copy, and the switch
+        let back_is_escape = || proxy.call::<_, _, bool>("GetBackIsEscape", &());
+        assert!(!back_is_escape().unwrap());
+        service.update(|snapshot| snapshot.back_is_escape = true);
+        assert!(back_is_escape().unwrap());
+        proxy.call::<_, _, ()>("SetBackIsEscape", &(true,)).unwrap();
+        assert!(matches!(next(), Request::BackIsEscape(true)));
 
         // The automatic rotation: the copy, the signal, and the switch
         let auto_rotate = || proxy.call::<_, _, (bool, bool)>("GetAutoRotate", &());

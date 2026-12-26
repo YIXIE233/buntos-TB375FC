@@ -23,6 +23,9 @@ pub struct Prefs {
     /// The built-in screen turns with the device (auto_rotate.rs). On if missing. Must stand before the tables
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_rotate: Option<bool>,
+    /// The Back key works as Escape (keyboard_kind.rs). Off if missing. Must stand before the tables
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_is_escape: Option<bool>,
     /// 사람의 입력이 이만큼(초) 없으면 화면을 끈다 (idle.rs). 없으면 기본값, 0이면 끄지 않는다. 표보다 앞에 와야
     /// 한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,6 +323,14 @@ mod tests {
             "{text}"
         );
         assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
+        // The same for the Back key
+        assert_eq!(prefs.back_is_escape, None);
+        prefs.back_is_escape = Some(true);
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(
+            text.find("back_is_escape").unwrap() < text.find("[[output]]").unwrap(),
+            "{text}"
+        );
         // 미러 칸이 없어도 다른 칸(배율, 자리)은 그대로 남는다
         assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
     }

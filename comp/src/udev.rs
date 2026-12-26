@@ -2618,14 +2618,15 @@ impl BuntState {
         let now = Instant::now();
         match event {
             InputEvent::Keyboard { event } => {
+                let pressed = event.state() == KeyState::Pressed;
                 let code = self.keyboard_kinds.remap(
                     || event.device().id(),
                     event
                         .key_code()
                         .raw()
                         .saturating_sub(keyboard_kind::EVDEV_OFFSET),
+                    pressed,
                 ) + keyboard_kind::EVDEV_OFFSET;
-                let pressed = event.state() == KeyState::Pressed;
                 self.agent_guard.human.key(code, pressed, false, now);
             }
             InputEvent::PointerButton { event } => {

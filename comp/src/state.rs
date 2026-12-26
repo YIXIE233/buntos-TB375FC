@@ -321,6 +321,9 @@ impl BuntState {
             delay: config.keyboard.repeat_delay.max(0) as u32,
             rate: config.keyboard.repeat_rate.max(0) as u32,
         });
+        let back_is_escape = prefs.back_is_escape.unwrap_or(false);
+        let mut keyboard_kinds = crate::keyboard_kind::KeyboardKinds::default();
+        keyboard_kinds.set_back_is_escape(back_is_escape);
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, backend.seat_name());
         seat.add_keyboard(
@@ -348,6 +351,7 @@ impl BuntState {
         dbus.update(|snapshot| {
             snapshot.repeat_delay = repeat.delay;
             snapshot.repeat_rate = repeat.rate;
+            snapshot.back_is_escape = back_is_escape;
             snapshot.shortcuts = shortcuts.info();
         });
         let (input_method_exited, exited_channel) = channel::channel();
@@ -423,7 +427,7 @@ impl BuntState {
             key_repeat: None,
             caps_key: crate::caps_lock::CapsKey::default(),
             caps_timer: None,
-            keyboard_kinds: crate::keyboard_kind::KeyboardKinds::default(),
+            keyboard_kinds,
             lid: crate::lid::Lid::default(),
             auto_rotate: crate::auto_rotate::AutoRotate::default(),
             idle: crate::idle::Idle::with_stay_awake(prefs.stay_awake.unwrap_or(false)),
@@ -2628,6 +2632,7 @@ impl BuntState {
             Request::StayAwake(on) => self.set_stay_awake(on),
             Request::LockAfter(secs) => self.set_lock_after(secs),
             Request::KeyboardRepeat { delay, rate } => self.set_keyboard_repeat(delay, rate),
+            Request::BackIsEscape(on) => self.set_back_is_escape(on),
             Request::ToggleCapsLock => self.toggle_caps_lock(),
             Request::Panels(panels) => self.set_panels(panels),
             Request::Pointer(pointer) => self.set_pointer_prefs(pointer),
@@ -2698,6 +2703,14 @@ impl BuntState {
             snapshot.repeat_rate = rate;
         });
         tracing::info!("key repeat: {delay} ms, {rate}/s");
+    }
+
+    fn set_back_is_escape(&mut self, on: bool) {
+        self.keyboard_kinds.set_back_is_escape(on);
+        self.prefs.back_is_escape = Some(on);
+        self.prefs.save();
+        self.dbus.update(|snapshot| snapshot.back_is_escape = on);
+        tracing::info!("the Back key works as Escape: {on}");
     }
 }
 

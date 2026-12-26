@@ -1,13 +1,18 @@
 // SPDX-FileCopyrightText: 2026 buntOS contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 키보드: 키 반복 속도와 지연 시간(컴포지터 API), 입력 소스 목록·추가·지우기(fcitx5 D-Bus),
+//! 키보드: 키 반복 속도와 지연 시간, 뒤로 키를 Esc 키로 사용(컴포지터 API), 입력 소스 목록·추가·지우기(fcitx5 D-Bus),
 //! 입력 소스 전환 단축키 안내, 메뉴 막대의 입력 메뉴, 키보드 단축키 시트(컴포지터 API)
 
 mod accelerator;
 mod shortcuts;
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    time::Duration,
+};
 
 use bunt_i18n::{FluentArgs, Translations};
 use gtk4::{self as gtk, gio, glib, prelude::*};
@@ -109,6 +114,11 @@ struct KeyboardPage {
     repeat_list: gtk::ListBox,
     rate: gtk::Scale,
     delay: gtk::Scale,
+    /// The switch "Use Back key as Escape", and its group. Hidden with a compositor that does not have it
+    back_list: gtk::ListBox,
+    back_is_escape: gtk::Switch,
+    /// The page sets the switch, not the user
+    updating: Cell<bool>,
     sources: gtk::ListBox,
     add_source: gtk::Button,
     available: RefCell<HashMap<String, InputMethod>>,
@@ -183,6 +193,14 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         .build();
     repeat_list.append(&test_row);
 
+    let back_list = widgets::group(&column, None, None);
+    let (back_row, back_is_escape) = widgets::switch_row(
+        &tr.get("keyboard-back-is-escape"),
+        Some(&tr.get("keyboard-back-is-escape-description")),
+    );
+    back_list.append(&back_row);
+    widgets::set_group_visible(&back_list, false);
+
     let sources = widgets::group(
         &column,
         Some(&tr.get("keyboard-sources")),
@@ -222,6 +240,9 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         repeat_list,
         rate: rate.clone(),
         delay: delay.clone(),
+        back_list,
+        back_is_escape: back_is_escape.clone(),
+        updating: Cell::new(false),
         sources,
         add_source: add_source.clone(),
         available: RefCell::default(),
@@ -243,6 +264,14 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
             glib::Propagation::Stop
         });
     }
+    let weak = Rc::downgrade(&page);
+    back_is_escape.connect_active_notify(move |switch| {
+        if let Some(page) = weak.upgrade()
+            && !page.updating.get()
+        {
+            page.set_back_is_escape(switch.is_active());
+        }
+    });
     let weak = Rc::downgrade(&page);
     add_source.connect_clicked(move |_| {
         if let Some(page) = weak.upgrade() {
@@ -298,6 +327,7 @@ impl KeyboardPage {
             self.shortcuts_changed.replace(Some(subscription));
         }
         self.refresh_repeat(&compositor).await;
+        self.refresh_back_is_escape(&compositor).await;
         self.refresh_switch_keys(&compositor).await;
         self.refresh_sources(&fcitx).await;
     }
@@ -420,6 +450,39 @@ impl KeyboardPage {
                         .notify_error("keyboard-repeat-error", dbus::message(&err));
                 }
             });
+        });
+    }
+
+    async fn refresh_back_is_escape(&self, compositor: &Remote) {
+        let on = compositor
+            .call(COMPOSITOR_INTERFACE, "GetBackIsEscape", None)
+            .await
+            .ok()
+            .and_then(|reply| reply.get::<(bool,)>());
+        widgets::set_group_visible(&self.back_list, on.is_some());
+        if let Some((on,)) = on {
+            self.updating.set(true);
+            self.back_is_escape.set_active(on);
+            self.updating.set(false);
+        }
+    }
+
+    fn set_back_is_escape(self: &Rc<Self>, on: bool) {
+        let Some(compositor) = self.compositor.borrow().clone() else {
+            return;
+        };
+        let page = self.clone();
+        glib::spawn_future_local(async move {
+            let args = (on,).to_variant();
+            if let Err(err) = compositor
+                .call(COMPOSITOR_INTERFACE, "SetBackIsEscape", Some(args))
+                .await
+            {
+                page.context
+                    .notify_error("keyboard-back-is-escape-error", dbus::message(&err));
+                // The switch shows the state of the compositor again
+                page.refresh_back_is_escape(&compositor).await;
+            }
         });
     }
 
