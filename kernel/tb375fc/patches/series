@@ -483,3 +483,7 @@
 0410-soc-mediatek-mtk-dvfsrc-put-the-memory-back-on-its-first-bank-before-a-sleep.patch
 # 0420: finds out why the pen reports a random pressure: pen_mode, pen_probe and pen_log of the touch controller in sysfs, and novatek_nvt_spi.pen_fixed_pressure as a way out. All off by default. Test: scripts/pen-test in the root repo. Not tested on the tablet
 0420-Input-novatek-nvt-spi-choose-the-stylus-mode-and-log-its-radio-words.patch
+# 0430: export A-die RFSPI read/write/update_bits SMCs from mtk-connsys for GNSS (MT6637 TOP 0xB18 clock buffer cleanup on power-off)
+0430-soc-mediatek-mtk-connsys-export-A-die-RFSPI-SMC-helpers.patch
+# 0431: MT6897 GNSS data-link driver (v051 / MT6637) using mtk-connsys and TF-A SMCs; stays powered off until /dev/gpsdl* is opened, and goes off before a system sleep
+0431-soc-mediatek-add-MT6897-GNSS-data-link-driver.patch

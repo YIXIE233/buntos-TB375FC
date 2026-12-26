@@ -2406,6 +2406,37 @@
 		};
 
 		/*
+		 * GNSS receiver (MT6897 v051 / MT6637 A-die). The bootloader
+		 * already loads the L1/L5 DSP RAM images into TF-A MVCD along
+		 * with the connsys firmware region. Power stays off until a
+		 * client opens /dev/gpsdl0 or /dev/gpsdl1.
+		 */
+		gps: gps@18c00000 {
+			compatible = "mediatek,mt6897-gps";
+			reg = <0 0x18c00000 0 0x100000>,
+			      <0 0x18000000 0 0x100000>,
+			      <0 0x18c20000 0 0x10000>,
+			      <0 0x18c73000 0 0x1000>,
+			      <0 0x18c74000 0 0x1000>,
+			      <0 0x18c75000 0 0x1000>;
+			reg-names = "conn_gps_base", "conn_infra_base",
+				    "bgf_gps_cfg", "gps_l1_usrt",
+				    "gps_l5_usrt", "gps_dma";
+			interrupts = <GIC_SPI 604 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 605 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 606 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 607 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 608 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 609 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 610 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "l1-data", "l1-nodata", "l1-mcub",
+					  "l5-data", "l5-nodata", "l5-mcub",
+					  "dma";
+			mediatek,connsys = <&consys>;
+			status = "disabled";
+		};
+
+		/*
 		 * Mali-G615 MC6. Power, clocks and voltages are the GPUEB's. No
 		 * dma-coherent: the vendor kernel needs a TF-A call to keep the
 		 * DSU up for it, which nothing here makes. No ASN hash either.

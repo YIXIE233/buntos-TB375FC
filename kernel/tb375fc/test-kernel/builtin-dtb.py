@@ -542,6 +542,8 @@ static void *__init tb375fc_merge_lk(const void *builtin, const void *lk)
 			err = tb375fc_disable(dst, "mediatek,mt6897-wifi");
 		if (!err)
 			err = tb375fc_disable(dst, "mediatek,mt6897-bluetooth");
+		if (!err)
+			err = tb375fc_disable(dst, "mediatek,mt6897-gps");
 		if (err)
 			TB375FC_FAIL("connsys off", err);
 	}

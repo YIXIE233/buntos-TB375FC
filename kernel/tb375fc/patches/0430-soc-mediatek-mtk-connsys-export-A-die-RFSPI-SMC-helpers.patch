@@ -1,0 +1,181 @@
+From: buntOS contributors
+Subject: [PATCH] soc: mediatek: mtk-connsys: export A-die RFSPI SMC helpers
+
+The GNSS data-link driver needs A-die RFSPI access over TF-A (opids 20-22
+of MTK_SIP_KERNEL_CONNSYS_CONTROL), notably to clear MT6637 TOP register
+0xB18 bit 1 on GNSS power-off so the top clock buffer does not stay on
+and block deep sleep.
+
+Export mtk_connsys_spi_read(), mtk_connsys_spi_write(), and
+mtk_connsys_spi_update_bits(), serialized under cs->lock while at least
+one radio is powered on. Define MTK_CONNSYS_HAS_SPI_API so consumers can
+use the exported API when present.
+
+Compiled with W=1.
+---
+diff --git a/drivers/soc/mediatek/mtk-connsys.c b/drivers/soc/mediatek/mtk-connsys.c
+index 972086d..e440b15 100644
+--- a/drivers/soc/mediatek/mtk-connsys.c
++++ b/drivers/soc/mediatek/mtk-connsys.c
+@@ -53,6 +53,9 @@ enum mtk_connsys_sip_op {
+ 	CONNSYS_SIP_LOW_POWER_SETTING = 17,
+ 	CONNSYS_SIP_CONNINFRA_WAKEUP = 18,
+ 	CONNSYS_SIP_CONNINFRA_SLEEP = 19,
++	CONNSYS_SIP_SPI_READ = 20,
++	CONNSYS_SIP_SPI_WRITE = 21,
++	CONNSYS_SIP_SPI_UPDATE_BITS = 22,
+ 	CONNSYS_SIP_SUBSYS_STATUS_UPDATE = 24,
+ 	CONNSYS_SIP_EMI_SET_REMAPPING_REG = 70,
+ };
+@@ -646,6 +649,114 @@ void mtk_connsys_get_emi(struct mtk_connsys *cs, phys_addr_t *addr, u32 *size)
+ }
+ EXPORT_SYMBOL_GPL(mtk_connsys_get_emi);
+ 
++/**
++ * mtk_connsys_spi_read() - Read a register of the A-die over RFSPI via TF-A
++ * @cs: the connsys
++ * @subsys: A-die RFSPI subsystem selector
++ * @addr: register address on the A-die
++ * @val: receives the 32-bit register value
++ *
++ * At least one radio must be powered on. Serialized with connsys power state.
++ *
++ * Return: 0 or a negative error code
++ */
++int mtk_connsys_spi_read(struct mtk_connsys *cs,
++			 enum mtk_connsys_spi_subsys subsys,
++			 u32 addr, u32 *val)
++{
++	struct arm_smccc_res res;
++	int ret;
++
++	guard(mutex)(&cs->lock);
++
++	if (!cs->radios)
++		return -ENODEV;
++
++	arm_smccc_smc(MTK_SIP_KERNEL_CONNSYS_CONTROL, CONNSYS_SIP_SPI_READ,
++		      subsys, addr, 0, 0, 0, 0, &res);
++	ret = (int)res.a0;
++	if (ret) {
++		dev_warn(cs->dev, "SPI read subsys %d addr %#x failed: %d\n",
++			 subsys, addr, ret);
++		return -EIO;
++	}
++	*val = (u32)res.a1;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mtk_connsys_spi_read);
++
++/**
++ * mtk_connsys_spi_write() - Write a register of the A-die over RFSPI via TF-A
++ * @cs: the connsys
++ * @subsys: A-die RFSPI subsystem selector
++ * @addr: register address on the A-die
++ * @val: value to write
++ *
++ * At least one radio must be powered on. Serialized with connsys power state.
++ *
++ * Return: 0 or a negative error code
++ */
++int mtk_connsys_spi_write(struct mtk_connsys *cs,
++			  enum mtk_connsys_spi_subsys subsys,
++			  u32 addr, u32 val)
++{
++	struct arm_smccc_res res;
++	int ret;
++
++	guard(mutex)(&cs->lock);
++
++	if (!cs->radios)
++		return -ENODEV;
++
++	arm_smccc_smc(MTK_SIP_KERNEL_CONNSYS_CONTROL, CONNSYS_SIP_SPI_WRITE,
++		      subsys, addr, val, 0, 0, 0, &res);
++	ret = (int)res.a0;
++	if (ret) {
++		dev_warn(cs->dev, "SPI write subsys %d addr %#x failed: %d\n",
++			 subsys, addr, ret);
++		return -EIO;
++	}
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mtk_connsys_spi_write);
++
++/**
++ * mtk_connsys_spi_update_bits() - Masked write of an A-die register via TF-A
++ * @cs: the connsys
++ * @subsys: A-die RFSPI subsystem selector
++ * @addr: register address on the A-die
++ * @val: new bit values
++ * @mask: bits to modify
++ *
++ * At least one radio must be powered on. Serialized with connsys power state.
++ *
++ * Return: 0 or a negative error code
++ */
++int mtk_connsys_spi_update_bits(struct mtk_connsys *cs,
++				enum mtk_connsys_spi_subsys subsys,
++				u32 addr, u32 val, u32 mask)
++{
++	struct arm_smccc_res res;
++	int ret;
++
++	guard(mutex)(&cs->lock);
++
++	if (!cs->radios)
++		return -ENODEV;
++
++	arm_smccc_smc(MTK_SIP_KERNEL_CONNSYS_CONTROL,
++		      CONNSYS_SIP_SPI_UPDATE_BITS,
++		      subsys, addr, val, mask, 0, 0, &res);
++	ret = (int)res.a0;
++	if (ret) {
++		dev_warn(cs->dev, "SPI update subsys %d addr %#x failed: %d\n",
++			 subsys, addr, ret);
++		return -EIO;
++	}
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mtk_connsys_spi_update_bits);
++
+ static void mtk_connsys_put_device(void *data)
+ {
+ 	put_device(data);
+diff --git a/include/linux/soc/mediatek/mtk-connsys.h b/include/linux/soc/mediatek/mtk-connsys.h
+index c4a4b1d..b6e7bc9 100644
+--- a/include/linux/soc/mediatek/mtk-connsys.h
++++ b/include/linux/soc/mediatek/mtk-connsys.h
+@@ -20,6 +20,17 @@ enum mtk_connsys_radio {
+ 	MTK_CONNSYS_RADIO_NUM
+ };
+ 
++/* A-die RFSPI subsystem selectors passed to CONNSYS_SIP_SPI_* */
++enum mtk_connsys_spi_subsys {
++	MTK_CONNSYS_SPI_WF = 0,
++	MTK_CONNSYS_SPI_BT = 1,
++	MTK_CONNSYS_SPI_FM = 2,
++	MTK_CONNSYS_SPI_GPS = 4,
++	MTK_CONNSYS_SPI_TOP = 5,
++};
++
++#define MTK_CONNSYS_HAS_SPI_API			1
++
+ struct mtk_connsys *devm_mtk_connsys_get(struct device *dev);
+ int mtk_connsys_power_on(struct mtk_connsys *cs, enum mtk_connsys_radio radio);
+ void mtk_connsys_power_off(struct mtk_connsys *cs,
+@@ -28,5 +39,14 @@ void mtk_connsys_cal_begin(struct mtk_connsys *cs,
+ 			   enum mtk_connsys_radio radio);
+ void mtk_connsys_cal_end(struct mtk_connsys *cs, enum mtk_connsys_radio radio);
+ void mtk_connsys_get_emi(struct mtk_connsys *cs, phys_addr_t *addr, u32 *size);
++int mtk_connsys_spi_read(struct mtk_connsys *cs,
++			 enum mtk_connsys_spi_subsys subsys,
++			 u32 addr, u32 *val);
++int mtk_connsys_spi_write(struct mtk_connsys *cs,
++			  enum mtk_connsys_spi_subsys subsys,
++			  u32 addr, u32 val);
++int mtk_connsys_spi_update_bits(struct mtk_connsys *cs,
++				enum mtk_connsys_spi_subsys subsys,
++				u32 addr, u32 val, u32 mask);
+ 
+ #endif /* __SOC_MEDIATEK_MTK_CONNSYS_H */
