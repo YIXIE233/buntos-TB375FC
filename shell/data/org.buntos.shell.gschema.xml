@@ -58,6 +58,26 @@ bunt-shell 설정. 시스템 설정의 "메뉴 막대", "데스크탑 및 Dock",
       <default>false</default>
       <summary>메뉴 막대 배경 보기 (흐린 유리 바탕)</summary>
     </key>
+    <key name="menu-bar-swipe-left" type="s">
+      <choices>
+        <choice value="notification-center"/>
+        <choice value="control-center"/>
+        <choice value="off"/>
+      </choices>
+      <default>'notification-center'</default>
+      <summary>The panel that opens after a swipe down from the left half of the menu bar</summary>
+      <description>For one finger on the touch screen. off: the swipe does nothing</description>
+    </key>
+    <key name="menu-bar-swipe-right" type="s">
+      <choices>
+        <choice value="notification-center"/>
+        <choice value="control-center"/>
+        <choice value="off"/>
+      </choices>
+      <default>'control-center'</default>
+      <summary>The panel that opens after a swipe down from the right half of the menu bar</summary>
+      <description>For one finger on the touch screen. off: the swipe does nothing</description>
+    </key>
     <key name="dock-autohide" type="s">
       <choices>
         <choice value="always"/>

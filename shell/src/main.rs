@@ -20,6 +20,7 @@ mod config;
 mod context_menu;
 // 내장 화면의 밝기와 자동 밝기
 mod backlight;
+mod bar_swipe;
 // The switches that the compositor holds: Stay Awake, the automatic rotation
 mod compositor_switch;
 // 제어 센터: 항목의 목록(controls), 놓은 자리(control_layout), 모양(control_tile), 편집 화면(control_editor)

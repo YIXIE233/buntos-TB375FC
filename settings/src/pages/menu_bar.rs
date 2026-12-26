@@ -22,6 +22,14 @@ const AUTOHIDE_LABELS: [&str; 4] = [
     "autohide-never",
 ];
 
+/// The values of the menu-bar-swipe keys in the order of the menu (shell/src/bar_swipe.rs)
+const SWIPE: [&str; 3] = ["notification-center", "control-center", "off"];
+const SWIPE_LABELS: [&str; 3] = [
+    "menu-bar-swipe-notification-center",
+    "menu-bar-swipe-control-center",
+    "menu-bar-swipe-off",
+];
+
 /// (설정 키, 아이콘, 배지 색, 이름 메시지 ID)
 const CONTROLS: [(&str, &str, Tint, &str); 5] = [
     (
@@ -90,6 +98,20 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
     let (row, background) = widgets::switch_row(&tr.get("menu-bar-background"), None);
     bind_switch(&settings, "menu-bar-background", &background);
     behavior.append(&row);
+
+    let swipe = widgets::group(
+        &column,
+        Some(&tr.get("menu-bar-swipe")),
+        Some(&tr.get("menu-bar-swipe-description")),
+    );
+    // The keys and their Fluent messages have the same names
+    for key in ["menu-bar-swipe-left", "menu-bar-swipe-right"] {
+        let labels = SWIPE_LABELS.map(|id| tr.get(id));
+        let panel = gtk::DropDown::from_strings(&labels.each_ref().map(String::as_str));
+        panel.set_valign(gtk::Align::Center);
+        bind_choice(&settings, key, &panel, &SWIPE);
+        swipe.append(&widgets::row(&tr.get(key), &panel));
+    }
 
     let controls = widgets::group(
         &column,

@@ -4,8 +4,11 @@
 //! 트랙패드 (macOS 26과 같은 이름과 순서): 위의 분할 단추로 "포인트 및 클릭"(이동 속도, 보조 클릭,
 //! 탭하여 클릭하기)과 "스크롤 및 확대/축소"(자연스러운 스크롤)를 오간다. 컴포지터 API
 //! (org.buntos.Compositor1의 GetTouchpad, SetTouchpad)가 연결된 트랙패드에 쓴다. 자연스러운 스크롤은
-//! macOS처럼 마우스와 같은 값이다. 탭하여 클릭하기는 macOS와 달리 기본으로 켜져 있다. 확대/축소,
-//! 회전, 추가 제스처, 강제 클릭은 아직 없다
+//! macOS처럼 마우스와 같은 값이다. 탭하여 클릭하기는 macOS와 달리 기본으로 켜져 있다. 강제 클릭은
+//! 아직 없다.
+//!
+//! "Zoom in or out" and "More Gestures" use GetGestures and SetGestures. More Gestures has the swipes with three fingers;
+//! they work on the touch screen too (comp/src/gestures.rs)
 
 use std::{
     cell::{Cell, RefCell},
@@ -13,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+use bunt_i18n::Translations;
 use gtk4::{self as gtk, gio, glib, prelude::*};
 
 use super::Context;
@@ -33,6 +37,19 @@ const SECONDARY: [(&str, &str); 2] = [
     ("two-fingers", "trackpad-secondary-two-fingers"),
     ("bottom-right", "trackpad-secondary-bottom-right"),
 ];
+/// What a swipe to the left or right does: the name for the compositor and the Fluent message, in the order of the menu
+const SIDEWAYS: [(&str, &str); 3] = [
+    ("switch-apps", "trackpad-swipe-switch-apps"),
+    ("halves", "trackpad-swipe-halves"),
+    ("off", "trackpad-swipe-off"),
+];
+/// The same for up and down
+const VERTICAL: [(&str, &str); 4] = [
+    ("all-apps", "trackpad-swipe-all-apps"),
+    ("maximize", "trackpad-swipe-maximize"),
+    ("minimize", "trackpad-swipe-minimize"),
+    ("off", "trackpad-swipe-off"),
+];
 const APPLY_DELAY: Duration = Duration::from_millis(250);
 
 struct TrackpadPage {
@@ -43,10 +60,21 @@ struct TrackpadPage {
     secondary: gtk::DropDown,
     tap: gtk::Switch,
     natural: gtk::Switch,
+    gestures: Gestures,
     /// 연결된 트랙패드가 없을 때만 보이는 안내
     missing: gtk::ListBox,
     /// 컴포지터에서 읽은 값을 위젯에 넣는 동안은 다시 보내지 않는다
     loading: Cell<bool>,
+    debounce: Debounce,
+}
+
+/// The controls for GetGestures and SetGestures
+struct Gestures {
+    pinch: gtk::Switch,
+    touch_screen: gtk::Switch,
+    sideways: gtk::DropDown,
+    up: gtk::DropDown,
+    down: gtk::DropDown,
     debounce: Debounce,
 }
 
@@ -67,10 +95,25 @@ fn step(steps: &[f64], scale: &gtk::Scale) -> f64 {
 
 /// 컴포지터의 보조 클릭 이름에 해당하는 드롭다운 번호. 모르는 이름은 첫 항목(두 손가락)이다
 fn secondary_index(name: &str) -> u32 {
-    SECONDARY
-        .iter()
-        .position(|(id, _)| *id == name)
-        .unwrap_or(0) as u32
+    index_of(&SECONDARY, name).unwrap_or(0)
+}
+
+/// The place of a name of the compositor in a menu
+fn index_of(choices: &[(&str, &str)], name: &str) -> Option<u32> {
+    let index = choices.iter().position(|(id, _)| *id == name)?;
+    Some(index as u32)
+}
+
+fn chosen(choices: &[(&'static str, &str)], menu: &gtk::DropDown) -> &'static str {
+    choices[(menu.selected() as usize).min(choices.len() - 1)].0
+}
+
+fn choice_menu(tr: &Translations, choices: &[(&str, &str)]) -> gtk::DropDown {
+    let labels: Vec<String> = choices.iter().map(|(_, id)| tr.get(id)).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let menu = gtk::DropDown::from_strings(&labels);
+    menu.set_valign(gtk::Align::Center);
+    menu
 }
 
 pub fn build(context: &Rc<Context>) -> gtk::Widget {
@@ -104,6 +147,11 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         .build();
     segments.append(&point_button);
     segments.append(&scroll_button);
+    let more_button = gtk::ToggleButton::builder()
+        .label(tr.get("trackpad-more-gestures"))
+        .group(&point_button)
+        .build();
+    segments.append(&more_button);
     tabs.append(
         &gtk::ListBoxRow::builder()
             .child(&segments)
@@ -120,9 +168,7 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         &tr.get("mouse-slow"),
         &tr.get("mouse-fast"),
     ));
-    let labels = SECONDARY.map(|(_, id)| tr.get(id));
-    let secondary = gtk::DropDown::from_strings(&labels.each_ref().map(String::as_str));
-    secondary.set_valign(gtk::Align::Center);
+    let secondary = choice_menu(tr, &SECONDARY);
     point.append(&widgets::row(
         &tr.get("trackpad-secondary-click"),
         &secondary,
@@ -139,13 +185,44 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         Some(&tr.get("trackpad-natural-scroll-description")),
     );
     scroll.append(&row);
-    widgets::set_group_visible(&scroll, false);
+    let (row, pinch) = widgets::switch_row(
+        &tr.get("trackpad-zoom"),
+        Some(&tr.get("trackpad-zoom-description")),
+    );
+    scroll.append(&row);
 
-    let shown = (point.clone(), scroll.clone());
-    point_button.connect_toggled(move |button| {
-        widgets::set_group_visible(&shown.0, button.is_active());
-        widgets::set_group_visible(&shown.1, !button.is_active());
-    });
+    let more = widgets::group(
+        &column,
+        Some(&tr.get("trackpad-three-fingers")),
+        Some(&tr.get("trackpad-more-gestures-description")),
+    );
+    let sideways = choice_menu(tr, &SIDEWAYS);
+    let up = choice_menu(tr, &VERTICAL);
+    let down = choice_menu(tr, &VERTICAL);
+    for (title, menu) in [
+        ("trackpad-swipe-sideways", &sideways),
+        ("trackpad-swipe-up", &up),
+        ("trackpad-swipe-down", &down),
+    ] {
+        more.append(&widgets::row(&tr.get(title), menu));
+    }
+    let (row, touch_screen) = widgets::switch_row(
+        &tr.get("trackpad-swipe-touch-screen"),
+        Some(&tr.get("trackpad-swipe-touch-screen-description")),
+    );
+    more.append(&row);
+
+    for (button, group) in [
+        (&point_button, &point),
+        (&scroll_button, &scroll),
+        (&more_button, &more),
+    ] {
+        widgets::set_group_visible(group, button.is_active());
+        let group = group.clone();
+        button.connect_toggled(move |button| {
+            widgets::set_group_visible(&group, button.is_active());
+        });
+    }
 
     let page = Rc::new(TrackpadPage {
         context: context.clone(),
@@ -155,11 +232,20 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         secondary: secondary.clone(),
         tap: tap.clone(),
         natural: natural.clone(),
+        gestures: Gestures {
+            pinch: pinch.clone(),
+            touch_screen: touch_screen.clone(),
+            sideways: sideways.clone(),
+            up: up.clone(),
+            down: down.clone(),
+            debounce: Debounce::default(),
+        },
         missing,
         loading: Cell::new(false),
         debounce: Debounce::default(),
     });
     page.set_available(false);
+    page.gestures.set_available(false);
 
     let weak = Rc::downgrade(&page);
     speed.connect_change_value(move |scale, _, value| {
@@ -184,6 +270,22 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
             page.schedule_apply();
         }
     });
+    for switch in [&pinch, &touch_screen] {
+        let weak = Rc::downgrade(&page);
+        switch.connect_active_notify(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.schedule_gestures();
+            }
+        });
+    }
+    for menu in [&sideways, &up, &down] {
+        let weak = Rc::downgrade(&page);
+        menu.connect_selected_notify(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.schedule_gestures();
+            }
+        });
+    }
     // 컴포지터가 나중에 뜰 수 있고 마우스 페이지가 자연스러운 스크롤을 바꿀 수 있으니 보일 때마다
     // 다시 읽는다
     let weak = Rc::downgrade(&page);
@@ -224,6 +326,7 @@ impl TrackpadPage {
         let compositor = Remote::new(&bus, COMPOSITOR, COMPOSITOR_PATH);
         self.compositor.replace(Some(compositor.clone()));
         self.refresh_settings(&compositor).await;
+        self.refresh_gestures(&compositor).await;
         self.refresh_devices().await;
     }
 
@@ -259,6 +362,34 @@ impl TrackpadPage {
         }
     }
 
+    /// A compositor without GetGestures (not restarted after an update) leaves the controls grey
+    async fn refresh_gestures(&self, compositor: &Remote) {
+        let reply = compositor
+            .call(COMPOSITOR_INTERFACE, "GetGestures", None)
+            .await;
+        let values = reply
+            .ok()
+            .and_then(|reply| reply.get::<(bool, bool, String, String, String)>());
+        let gestures = &self.gestures;
+        gestures.set_available(values.is_some());
+        let Some((pinch, touch_screen, sideways, up, down)) = values else {
+            return;
+        };
+        self.loading.set(true);
+        gestures.pinch.set_active(pinch);
+        gestures.touch_screen.set_active(touch_screen);
+        for (menu, choices, name) in [
+            (&gestures.sideways, SIDEWAYS.as_slice(), sideways),
+            (&gestures.up, &VERTICAL, up),
+            (&gestures.down, &VERTICAL, down),
+        ] {
+            // The compositor calls an action that it does not know "off", the last choice
+            let last = choices.len() as u32 - 1;
+            menu.set_selected(index_of(choices, &name).unwrap_or(last));
+        }
+        self.loading.set(false);
+    }
+
     /// 연결된 트랙패드가 없으면 안내를 보인다. 설정은 그대로 두고, 트랙패드를 연결하면 쓴다
     async fn refresh_devices(&self) {
         let Some(compositor) = self.compositor.borrow().clone() else {
@@ -277,6 +408,31 @@ impl TrackpadPage {
                 .unwrap_or(false)
         });
         widgets::set_group_visible(&self.missing, !connected);
+    }
+
+    fn schedule_gestures(self: &Rc<Self>) {
+        if self.loading.get() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.gestures.debounce.run(APPLY_DELAY, move || {
+            let Some(page) = weak.upgrade() else {
+                return;
+            };
+            let Some(compositor) = page.compositor.borrow().clone() else {
+                return;
+            };
+            let args = page.gestures.values().to_variant();
+            glib::spawn_future_local(async move {
+                if let Err(err) = compositor
+                    .call(COMPOSITOR_INTERFACE, "SetGestures", Some(args))
+                    .await
+                {
+                    page.context
+                        .notify_error("trackpad-error", dbus::message(&err));
+                }
+            });
+        });
     }
 
     fn schedule_apply(self: &Rc<Self>) {
@@ -312,6 +468,28 @@ impl TrackpadPage {
     }
 }
 
+impl Gestures {
+    fn set_available(&self, available: bool) {
+        for switch in [&self.pinch, &self.touch_screen] {
+            switch.set_sensitive(available);
+        }
+        for menu in [&self.sideways, &self.up, &self.down] {
+            menu.set_sensitive(available);
+        }
+    }
+
+    /// The arguments of SetGestures
+    fn values(&self) -> (bool, bool, &'static str, &'static str, &'static str) {
+        (
+            self.pinch.is_active(),
+            self.touch_screen.is_active(),
+            chosen(&SIDEWAYS, &self.sideways),
+            chosen(&VERTICAL, &self.up),
+            chosen(&VERTICAL, &self.down),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +500,16 @@ mod tests {
         assert_eq!(secondary_index("bottom-right"), 1);
         // 모르는 이름은 macOS의 기본(두 손가락)이다
         assert_eq!(secondary_index("off"), 0);
+    }
+
+    #[test]
+    fn swipe_names_map_to_the_menus() {
+        assert_eq!(index_of(&SIDEWAYS, "halves"), Some(1));
+        assert_eq!(index_of(&VERTICAL, "all-apps"), Some(0));
+        assert_eq!(index_of(&VERTICAL, "agent-terminal"), None);
+        // What the page shows for a name that it does not know
+        assert_eq!(SIDEWAYS.last().unwrap().0, "off");
+        assert_eq!(VERTICAL.last().unwrap().0, "off");
     }
 
     #[test]

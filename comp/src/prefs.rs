@@ -48,6 +48,8 @@ pub struct Prefs {
     pub pointer: Option<PointerPrefs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub touchpad: Option<TouchpadPrefs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gestures: Option<GesturePrefs>,
     #[serde(default, rename = "output", skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<OutputPrefs>,
     /// 기본값과 다르게 바꾼 단축키 (단축키 ID → 값)
@@ -150,6 +152,88 @@ impl SecondaryClick {
 
     pub fn from_name(name: &str) -> Option<Self> {
         [Self::TwoFingers, Self::BottomRight]
+            .into_iter()
+            .find(|choice| choice.name() == name)
+    }
+}
+
+/// Gestures (gestures.rs): pinch on the trackpad for apps, and what a swipe with three fingers does. A missing field has
+/// its default
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GesturePrefs {
+    pub pinch: bool,
+    /// The swipes also work on the touch screen
+    pub touch_screen: bool,
+    pub sideways: SidewaysAction,
+    pub up: VerticalAction,
+    pub down: VerticalAction,
+}
+
+impl Default for GesturePrefs {
+    fn default() -> Self {
+        Self {
+            pinch: true,
+            touch_screen: true,
+            sideways: SidewaysAction::SwitchApps,
+            up: VerticalAction::AllApps,
+            down: VerticalAction::Minimize,
+        }
+    }
+}
+
+/// What a swipe to the left or right does. A name that this version does not know (saved by a newer one) is Off, so the
+/// other settings in the file still count
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidewaysAction {
+    SwitchApps,
+    /// The window goes to the left or right half of the screen
+    Halves,
+    #[serde(other)]
+    Off,
+}
+
+impl SidewaysAction {
+    /// The name on D-Bus and in the file
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SwitchApps => "switch-apps",
+            Self::Halves => "halves",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::SwitchApps, Self::Halves, Self::Off]
+            .into_iter()
+            .find(|choice| choice.name() == name)
+    }
+}
+
+/// What a swipe up or down does
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VerticalAction {
+    AllApps,
+    Maximize,
+    Minimize,
+    #[serde(other)]
+    Off,
+}
+
+impl VerticalAction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AllApps => "all-apps",
+            Self::Maximize => "maximize",
+            Self::Minimize => "minimize",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::AllApps, Self::Maximize, Self::Minimize, Self::Off]
             .into_iter()
             .find(|choice| choice.name() == name)
     }
@@ -380,6 +464,45 @@ mod tests {
             })
         );
         assert!(TouchpadPrefs::default().tap_to_click);
+    }
+
+    #[test]
+    fn gestures_round_trip_and_an_unknown_action_is_off() {
+        let gestures = GesturePrefs {
+            pinch: false,
+            touch_screen: false,
+            sideways: SidewaysAction::Halves,
+            up: VerticalAction::Off,
+            down: VerticalAction::AllApps,
+        };
+        let prefs = Prefs {
+            gestures: Some(gestures),
+            ..Prefs::default()
+        };
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(text.contains("down = \"all-apps\""), "{text}");
+        assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
+
+        // From a newer version. The other settings in the file stay
+        let newer = "clamshell = false\n[gestures]\nsideways = \"workspaces\"\nup = \"overview\"\n";
+        let prefs: Prefs = toml::from_str(newer).unwrap();
+        assert_eq!(prefs.clamshell, Some(false));
+        assert_eq!(
+            prefs.gestures,
+            Some(GesturePrefs {
+                sideways: SidewaysAction::Off,
+                up: VerticalAction::Off,
+                ..GesturePrefs::default()
+            })
+        );
+        for choice in [
+            SidewaysAction::SwitchApps,
+            SidewaysAction::Halves,
+            SidewaysAction::Off,
+        ] {
+            assert_eq!(SidewaysAction::from_name(choice.name()), Some(choice));
+        }
+        assert_eq!(VerticalAction::from_name("overview"), None);
     }
 
     #[test]

@@ -14,6 +14,8 @@
 //! - 숨은 메뉴 막대는 위 가장자리에서 아래로, 숨은 Dock은 아래 가장자리에서 위로 밀어 꺼낸다(EdgeSwipe, iPadOS 26과
 //!   같다). 제스처로 잡은 손가락은 받던 앱에서 거둔다(wl_touch.cancel). 꺼낸 막대는 그 막대 밖을 누르거나, 막대를 누른
 //!   손가락을 떼거나, 포인터를 움직일 때까지 둔다(iPadOS의 Dock처럼 손을 떼도 남는다).
+//! - Three fingers that move together are a swipe for the system (ThreeFingers, gestures.rs). Until they moved far enough
+//!   the apps get them, so an app that uses three fingers itself keeps a pinch or a tap with them.
 
 use std::time::Duration;
 
@@ -38,6 +40,7 @@ use smithay::{
 };
 
 use crate::{
+    gestures::{Moved, TOUCH_SCREEN, Tracker},
     grabs::{ResizeEdges, TouchMoveSurfaceGrab, TouchResizeSurfaceGrab},
     panels::Bar,
     state::BuntState,
@@ -64,6 +67,9 @@ const SWIPE_VELOCITY: f64 = 0.5;
 /// 가장자리에서 문턱만큼 움직이지 않고 이만큼 누르고 있으면 앱의 길게 누르기로 둔다
 /// (UILongPressGestureRecognizer의 기본 minimumPressDuration 0.5초)
 const REST_LIMIT_MS: u32 = 500;
+
+/// The third finger lands at most this long after the first. Later it is a hand that does something else
+const THREE_FINGERS_MS: u32 = 300;
 
 /// 기기에 붙은 화면의 커넥터 이름 앞부분 (udev.rs가 `<커넥터 종류>-<번호>`로 이름 짓는다)
 const BUILTIN_CONNECTORS: [&str; 3] = ["eDP-", "DSI-", "LVDS-"];
@@ -186,6 +192,77 @@ impl EdgeSwipe {
     }
 }
 
+/// Finds and follows a swipe with three fingers
+#[derive(Clone, Copy, Debug)]
+pub struct ThreeFingers {
+    /// Where each finger was when the third one landed, and where it is now
+    fingers: [(TouchSlot, Point<f64, Logical>, Point<f64, Logical>); 3],
+    tracker: Tracker,
+    /// It is a swipe: the apps do not get these fingers any more
+    claimed: bool,
+}
+
+/// What a movement of one of the three fingers means
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Three {
+    Undecided,
+    Swipe(Moved),
+    /// The fingers move apart, together or in different directions: that is for the app
+    Failed,
+}
+
+impl ThreeFingers {
+    pub fn begin(fingers: [(TouchSlot, Point<f64, Logical>); 3]) -> Self {
+        Self {
+            fingers: fingers.map(|(slot, pos)| (slot, pos, pos)),
+            tracker: Tracker::new(TOUCH_SCREEN),
+            claimed: false,
+        }
+    }
+
+    fn has(&self, slot: TouchSlot) -> bool {
+        self.fingers.iter().any(|(other, ..)| *other == slot)
+    }
+
+    pub fn update(&mut self, slot: TouchSlot, pos: Point<f64, Logical>) -> Three {
+        for finger in &mut self.fingers {
+            if finger.0 == slot {
+                finger.2 = pos;
+            }
+        }
+        let moved = self.fingers.map(|(_, start, now)| now - start);
+        let middle: Point<f64, Logical> = (
+            moved.iter().map(|by| by.x).sum::<f64>() / 3.0,
+            moved.iter().map(|by| by.y).sum::<f64>() / 3.0,
+        )
+            .into();
+        if self.claimed {
+            return self
+                .tracker
+                .moved_to(middle)
+                .map_or(Three::Undecided, Three::Swipe);
+        }
+        let length = |by: Point<f64, Logical>| by.x.hypot(by.y);
+        if length(middle) < TOUCH_SCREEN.first {
+            // A pinch: the fingers go far while their middle stays
+            let farthest = moved.iter().map(|by| length(*by)).fold(0.0, f64::max);
+            return if farthest > 2.0 * TOUCH_SCREEN.first {
+                Three::Failed
+            } else {
+                Three::Undecided
+            };
+        }
+        // Each finger went at least half of the way in the direction of the middle
+        let along = |by: Point<f64, Logical>| (by.x * middle.x + by.y * middle.y) / length(middle);
+        if moved.iter().any(|by| along(*by) < length(middle) / 2.0) {
+            return Three::Failed;
+        }
+        self.tracker
+            .moved_to(middle)
+            .map_or(Three::Undecided, Three::Swipe)
+    }
+}
+
 /// 손가락 하나가 가는 곳
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
@@ -208,6 +285,8 @@ struct Finger {
     /// 누른 serial. 앱이 이 serial로 창 옮기기·크기 조절(xdg_toplevel.move, resize)을 청한다
     serial: Serial,
     route: Route,
+    /// When it landed, in the time of the device (ms)
+    landed_at: u32,
     /// 누른 자리와 지금 자리 (전역 논리 좌표)
     start: Point<f64, Logical>,
     position: Point<f64, Logical>,
@@ -226,6 +305,7 @@ pub struct Touch {
     devices: Vec<String>,
     fingers: Vec<Finger>,
     swipe: Option<EdgeSwipe>,
+    three: Option<ThreeFingers>,
     /// 손가락으로 꺼내 둔 막대 (Bar::index 순서)
     held: [bool; 2],
     /// 손가락을 쓴 뒤로 포인터를 움직이지 않았다. 그동안 포인터 자리로는 막대를 꺼내거나 붙들지 않는다
@@ -858,6 +938,11 @@ impl BuntState {
         self.touch.pointer_idle = true;
         // 다른 손가락이 닿으면 가장자리 스와이프가 아니다. 여러 손가락의 제스처는 앱의 것이다
         self.touch.swipe = None;
+        // A fourth finger: not a swipe with three. One that is already going on ignores it
+        let swiping = self.touch.three.is_some_and(|three| three.claimed);
+        if !swiping {
+            self.touch.three = None;
+        }
         self.queue_redraw_all();
         let focus_before = self.keyboard_focus();
         let serial = SERIAL_COUNTER.next_serial();
@@ -865,6 +950,7 @@ impl BuntState {
             slot,
             serial,
             route: Route::Client,
+            landed_at: time,
             start: pos,
             position: pos,
             focus: self.surface_under(pos),
@@ -874,7 +960,7 @@ impl BuntState {
         if self.session_lock.is_locked() {
             // 잠긴 동안에는 잠금 표면만 받는다(surface_under). 누른 화면의 잠금 표면에 키보드를 준다
             self.focus_lock_surface_at(pos);
-        } else if is_window_grab(&touch) {
+        } else if swiping || is_window_grab(&touch) {
             // 손가락으로 창을 옮기거나 크기를 바꾸는 동안 새로 닿은 손가락은 받지 않는다
             finger.route = Route::Ignored;
         } else {
@@ -914,6 +1000,79 @@ impl BuntState {
             self.note_press_cancelled();
         }
         self.touch.fingers.push(finger);
+        self.touch.three = self.touch.three.or_else(|| self.begin_three_fingers(time));
+    }
+
+    /// The third finger landed. The swipe can start if all three belong to apps, came at the same time, and none is on the
+    /// on-screen keyboard: two hands that type fast put three fingers there
+    fn begin_three_fingers(&self, time: u32) -> Option<ThreeFingers> {
+        let [first, second, third] = self.touch.fingers.as_slice() else {
+            return None;
+        };
+        let fingers = [first, second, third];
+        if !self.gesture_prefs().touch_screen
+            || !self.swipes_work()
+            || fingers.iter().any(|finger| finger.route != Route::Client)
+            || time.wrapping_sub(first.landed_at) > THREE_FINGERS_MS
+            || self
+                .seat
+                .get_touch()
+                .is_some_and(|touch| is_window_grab(&touch) || is_foreign_grab(&touch))
+        {
+            return None;
+        }
+        let keyboard = self
+            .touch_output()
+            .and_then(|output| self.keyboard_top(&output));
+        if keyboard.is_some_and(|top| {
+            fingers
+                .iter()
+                .any(|finger| finger.start.y >= f64::from(top))
+        }) {
+            return None;
+        }
+        Some(ThreeFingers::begin(
+            fingers.map(|finger| (finger.slot, finger.position)),
+        ))
+    }
+
+    /// One of the three fingers moved. True if the movement is not for an app
+    fn three_fingers_moved(&mut self, slot: TouchSlot, pos: Point<f64, Logical>) -> bool {
+        let Some(three) = self.touch.three.as_mut().filter(|three| three.has(slot)) else {
+            return false;
+        };
+        let verdict = three.update(slot, pos);
+        let claimed = three.claimed;
+        match verdict {
+            Three::Undecided => claimed,
+            Three::Failed => {
+                self.touch.three = None;
+                false
+            }
+            Three::Swipe(moved) => {
+                if !claimed {
+                    if !self.gesture_prefs().uses(moved) {
+                        self.touch.three = None;
+                        return false;
+                    }
+                    self.claim_three_fingers();
+                }
+                self.swipe_moved(moved);
+                true
+            }
+        }
+    }
+
+    /// The apps lose the three fingers, as with an edge swipe
+    fn claim_three_fingers(&mut self) {
+        self.cancel_fingers(|_| true);
+        for finger in &mut self.touch.fingers {
+            finger.route = Route::Gesture;
+        }
+        if let Some(three) = &mut self.touch.three {
+            three.claimed = true;
+        }
+        self.queue_redraw_all();
     }
 
     /// 앱이 받을 손가락이 닿았다. 꺼내 둔 막대를 정리하고, 포인터로 누를 때처럼 키보드 포커스를 주고, 첫 손가락이면
@@ -950,9 +1109,11 @@ impl BuntState {
         if self.dnd_icon.as_ref().is_some_and(|icon| icon.by_touch()) {
             self.queue_redraw_all();
         }
-        let finger = &mut self.touch.fingers[index];
-        finger.position = pos;
-        match finger.route {
+        self.touch.fingers[index].position = pos;
+        if self.three_fingers_moved(slot, pos) {
+            return;
+        }
+        match self.touch.fingers[index].route {
             Route::Client => {}
             Route::Screenshot => {
                 self.screenshot_touch_motion(pos);
@@ -1039,6 +1200,10 @@ impl BuntState {
 
     /// 그 손가락으로 알아보던 가장자리 스와이프를 그만둔다
     fn forget_swipe(&mut self, slot: TouchSlot) {
+        // The first of the three fingers that lifts ends the swipe
+        if self.touch.three.take_if(|three| three.has(slot)).is_some() {
+            self.swipe_ended();
+        }
         if self.touch.swipe.is_some_and(|swipe| swipe.slot == slot) {
             self.touch.swipe = None;
         }
@@ -1139,6 +1304,9 @@ impl BuntState {
             finger.held_bar = None;
         }
         self.touch.swipe = None;
+        if self.touch.three.take().is_some() {
+            self.swipe_abandoned();
+        }
         self.touch.held = [false; 2];
     }
 
@@ -1485,6 +1653,77 @@ mod tests {
         assert!(!is_builtin("Virtual-1"));
         // 이름의 앞부분만 본다 (DP는 eDP가 아니다)
         assert!(!is_builtin("DP-1"));
+    }
+
+    /// Three fingers side by side, 60 px apart
+    fn three() -> ThreeFingers {
+        ThreeFingers::begin([0, 1, 2].map(|n| (slot(n), three_start(n))))
+    }
+
+    fn three_start(n: u32) -> Point<f64, Logical> {
+        point(400.0 + 60.0 * f64::from(n), 400.0)
+    }
+
+    /// Moves all fingers in `steps` equal parts to `by`. The verdicts other than Undecided
+    fn move_three(three: &mut ThreeFingers, by: [(f64, f64); 3], steps: u32) -> Vec<Three> {
+        let mut verdicts = Vec::new();
+        for step in 1..=steps {
+            let part = f64::from(step) / f64::from(steps);
+            for (n, (x, y)) in (0..).zip(by) {
+                let start = three_start(n);
+                let verdict = three.update(slot(n), point(start.x + x * part, start.y + y * part));
+                if verdict != Three::Undecided {
+                    verdicts.push(verdict);
+                    if verdict == Three::Failed {
+                        return verdicts;
+                    }
+                    three.claimed = true;
+                }
+            }
+        }
+        verdicts
+    }
+
+    #[test]
+    fn three_fingers_that_move_together_swipe() {
+        assert_eq!(
+            move_three(
+                &mut three(),
+                [(5.0, -90.0), (0.0, -100.0), (-5.0, -80.0)],
+                10
+            ),
+            [Three::Swipe(Moved::Up)]
+        );
+        // One finger is slower than the others, but goes the same way
+        assert_eq!(
+            move_three(&mut three(), [(0.0, 60.0), (0.0, 100.0), (0.0, 100.0)], 10),
+            [Three::Swipe(Moved::Down)]
+        );
+        let sideways = move_three(&mut three(), [(-140.0, 10.0); 3], 14);
+        assert_eq!(
+            sideways,
+            [true, false].map(|first| Three::Swipe(Moved::Sideways { steps: -1, first }))
+        );
+    }
+
+    #[test]
+    fn a_pinch_or_a_resting_finger_is_not_a_swipe() {
+        // The fingers go apart
+        assert_eq!(
+            move_three(
+                &mut three(),
+                [(-150.0, 0.0), (0.0, -10.0), (150.0, 0.0)],
+                20
+            ),
+            [Three::Failed]
+        );
+        // Two fingers scroll while the third one rests
+        assert_eq!(
+            move_three(&mut three(), [(0.0, 200.0), (0.0, 200.0), (0.0, 0.0)], 20),
+            [Three::Failed]
+        );
+        // A tap that shakes
+        assert_eq!(move_three(&mut three(), [(6.0, 8.0); 3], 3), []);
     }
 
     fn hidden(dock: bool, menu_bar: bool) -> impl Fn(Bar) -> bool {

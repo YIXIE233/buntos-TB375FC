@@ -26,8 +26,9 @@ use smithay::{
     },
     delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device,
     delegate_ext_data_control, delegate_fractional_scale, delegate_keyboard_shortcuts_inhibit,
-    delegate_output, delegate_presentation, delegate_seat, delegate_security_context, delegate_shm,
-    delegate_tablet_manager, delegate_viewporter, delegate_xdg_dialog, delegate_xdg_shell,
+    delegate_output, delegate_pointer_gestures, delegate_presentation, delegate_seat,
+    delegate_security_context, delegate_shm, delegate_tablet_manager, delegate_viewporter,
+    delegate_xdg_dialog, delegate_xdg_shell,
     desktop::{
         LayerSurface, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab,
         PopupUngrabStrategy, Space, Window, WindowSurfaceType, find_popup_root_surface,
@@ -79,6 +80,7 @@ use smithay::{
             KeyboardShortcutsInhibitor,
         },
         output::{OutputHandler, OutputManagerState},
+        pointer_gestures::PointerGesturesState,
         presentation::PresentationState,
         selection::{
             SelectionHandler, SelectionTarget,
@@ -252,6 +254,8 @@ pub struct BuntState {
     pub session: Session,
     /// 화면에 닿은 손가락, 가장자리 스와이프, 손가락으로 꺼낸 막대 (touch.rs)
     pub touch: crate::touch::Touch,
+    /// Swipes, pinch and hold (gestures.rs)
+    pub gestures: crate::gestures::Gestures,
     /// The active pen (pen.rs)
     pub pen: crate::pen::Pen,
     /// 붙은 입력 장치와 입력 모드 (input_mode.rs)
@@ -295,6 +299,8 @@ impl BuntState {
         CursorShapeManagerState::new::<Self>(&dh);
         // The active pen (pen.rs)
         TabletManagerState::new::<Self>(&dh);
+        // Pinch and hold on the trackpad (gestures.rs)
+        PointerGesturesState::new::<Self>(&dh);
         // 앱(영상 재생기 등)이 화면을 끄지 말라고 알린다 (idle.rs)
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
@@ -352,6 +358,7 @@ impl BuntState {
             snapshot.repeat_delay = repeat.delay;
             snapshot.repeat_rate = repeat.rate;
             snapshot.back_is_escape = back_is_escape;
+            snapshot.gestures = prefs.gestures.unwrap_or_default();
             snapshot.shortcuts = shortcuts.info();
         });
         let (input_method_exited, exited_channel) = channel::channel();
@@ -460,6 +467,7 @@ impl BuntState {
             session_lock,
             session,
             touch: crate::touch::Touch::default(),
+            gestures: crate::gestures::Gestures::default(),
             pen: crate::pen::Pen::default(),
             input_devices,
             osk,
@@ -2640,6 +2648,7 @@ impl BuntState {
                 prefs,
                 natural_scroll,
             } => self.set_touchpad_prefs(prefs, natural_scroll),
+            Request::Gestures(prefs) => self.set_gesture_prefs(prefs),
             Request::Shortcut {
                 id,
                 accelerator,
@@ -2784,6 +2793,7 @@ impl TabletSeatHandler for BuntState {
     }
 }
 delegate_tablet_manager!(BuntState);
+delegate_pointer_gestures!(BuntState);
 delegate_cursor_shape!(BuntState);
 // 레이어 셸은 smithay의 처리에 맡기고, 레이어 표면 객체가 없어질 때만 손본다
 delegate_dispatch!(BuntState: [ZwlrLayerShellV1: ()] => WlrLayerShellState);

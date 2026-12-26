@@ -33,7 +33,9 @@ use crate::{
     cursor,
     minimize::{self, Effect},
     panels::{Autohide, Panels},
-    prefs::{PointerPrefs, SecondaryClick, TouchpadPrefs},
+    prefs::{
+        GesturePrefs, PointerPrefs, SecondaryClick, SidewaysAction, TouchpadPrefs, VerticalAction,
+    },
     recording,
     session::SessionRequest,
     shortcuts::{self, Category, ShortcutInfo},
@@ -193,6 +195,8 @@ pub struct Snapshot {
     pub back_is_escape: bool,
     pub pointer: PointerPrefs,
     pub touchpad: TouchpadPrefs,
+    /// Pinch and the swipes with three fingers (gestures.rs)
+    pub gestures: GesturePrefs,
     pub pointer_devices: Vec<PointerDevice>,
     pub focus: Option<Focus>,
     pub shortcuts: Vec<ShortcutInfo>,
@@ -616,6 +620,8 @@ pub enum Request {
         prefs: TouchpadPrefs,
         natural_scroll: bool,
     },
+    /// Pinch and the swipes with three fingers (gestures.rs)
+    Gestures(GesturePrefs),
     /// 단축키 하나를 바꾼다 (가속기는 확인해 바르게 썼다. 비면 키가 없다)
     Shortcut {
         id: String,
@@ -2028,6 +2034,50 @@ impl Api {
         })
     }
 
+    /// Gestures: (pinch on the trackpad goes to apps, the swipes also work on the touch screen, what a swipe with three
+    /// fingers does to the left or right, up, down)
+    fn get_gestures(&self) -> (bool, bool, String, String, String) {
+        let gestures = self.snapshot.lock().unwrap().gestures;
+        (
+            gestures.pinch,
+            gestures.touch_screen,
+            gestures.sideways.name().to_owned(),
+            gestures.up.name().to_owned(),
+            gestures.down.name().to_owned(),
+        )
+    }
+
+    /// Change the gestures. They stay for the next login. Left and right: "switch-apps", "halves" or "off". Up and down:
+    /// "all-apps", "maximize", "minimize" or "off"
+    fn set_gestures(
+        &self,
+        pinch: bool,
+        touch_screen: bool,
+        sideways: &str,
+        up: &str,
+        down: &str,
+    ) -> fdo::Result<()> {
+        let Some(sideways) = SidewaysAction::from_name(sideways) else {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "left and right must be switch-apps, halves or off (got {sideways})"
+            )));
+        };
+        let vertical = |name: &str| {
+            VerticalAction::from_name(name).ok_or_else(|| {
+                fdo::Error::InvalidArgs(format!(
+                    "up and down must be all-apps, maximize, minimize or off (got {name})"
+                ))
+            })
+        };
+        self.request(Request::Gestures(GesturePrefs {
+            pinch,
+            touch_screen,
+            sideways,
+            up: vertical(up)?,
+            down: vertical(down)?,
+        }))
+    }
+
     /// 연결된 포인터 장치. 물리 장치마다 하나이고, name(s), vendor(u), product(u), bus(s: usb, bluetooth 등.
     /// 모르면 빈 문자열), touchpad(b)
     fn get_pointer_devices(&self) -> Vec<HashMap<String, Value<'static>>> {
@@ -3082,6 +3132,32 @@ mod tests {
         assert!(back_is_escape().unwrap());
         proxy.call::<_, _, ()>("SetBackIsEscape", &(true,)).unwrap();
         assert!(matches!(next(), Request::BackIsEscape(true)));
+
+        // The gestures: the defaults, a change, and a name that does not exist
+        type Gestures = (bool, bool, String, String, String);
+        let (pinch, touch_screen, sideways, up, down) =
+            proxy.call::<_, _, Gestures>("GetGestures", &()).unwrap();
+        assert!(pinch && touch_screen);
+        assert_eq!(
+            [sideways, up, down],
+            ["switch-apps", "all-apps", "minimize"]
+        );
+        let set = |sideways: &str, up: &str| {
+            proxy.call::<_, _, ()>("SetGestures", &(false, true, sideways, up, "off"))
+        };
+        set("halves", "maximize").unwrap();
+        assert!(matches!(
+            next(),
+            Request::Gestures(GesturePrefs {
+                pinch: false,
+                touch_screen: true,
+                sideways: SidewaysAction::Halves,
+                up: VerticalAction::Maximize,
+                down: VerticalAction::Off,
+            })
+        ));
+        assert!(set("halves", "halves").is_err());
+        assert!(set("minimize", "off").is_err());
 
         // The automatic rotation: the copy, the signal, and the switch
         let auto_rotate = || proxy.call::<_, _, (bool, bool)>("GetAutoRotate", &());

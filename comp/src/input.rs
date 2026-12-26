@@ -137,6 +137,27 @@ impl BuntState {
                 self.pointer_device_used();
                 self.on_axis::<I>(event);
             }
+            // Swipes, pinch and hold on the trackpad (gestures.rs)
+            InputEvent::GestureSwipeBegin { event } => {
+                self.trackpad_gesture(now);
+                self.on_swipe_begin::<I>(event);
+            }
+            InputEvent::GestureSwipeUpdate { event } => {
+                self.trackpad_gesture(now);
+                self.on_swipe_update::<I>(event);
+            }
+            InputEvent::GestureSwipeEnd { .. } => self.on_swipe_end(),
+            InputEvent::GesturePinchBegin { event } => {
+                self.trackpad_gesture(now);
+                self.on_pinch_begin::<I>(event);
+            }
+            InputEvent::GesturePinchUpdate { event } => {
+                self.trackpad_gesture(now);
+                self.on_pinch_update::<I>(event);
+            }
+            InputEvent::GesturePinchEnd { event } => self.on_pinch_end::<I>(event),
+            InputEvent::GestureHoldBegin { event } => self.on_hold_begin::<I>(event),
+            InputEvent::GestureHoldEnd { event } => self.on_hold_end::<I>(event),
             // 터치 화면. 입력 모드와 상관없이 늘 받는다 (touch.rs)
             InputEvent::TouchDown { event } => {
                 self.agent_guard.human.touch_down(now);
@@ -204,6 +225,12 @@ impl BuntState {
             }
             _ => {}
         }
+    }
+
+    /// A person moves several fingers on the trackpad
+    fn trackpad_gesture(&mut self, now: std::time::Instant) {
+        self.agent_guard.human.pointer(now);
+        self.pointer_device_used();
     }
 
     /// 포인터 장치에서 온 이벤트다. 에이전트가 옮긴 포인터는 여기로 오지 않아 커서를 꺼내지 않는다
@@ -532,7 +559,7 @@ impl BuntState {
         }
     }
 
-    fn run(&mut self, builtin: Builtin) {
+    pub(crate) fn run(&mut self, builtin: Builtin) {
         // 잠긴 동안에는 입력 소스 전환, 가상 터미널 전환, 세션 끝내기만 한다 (session_lock.rs)
         if self.session_lock.is_locked() && !session_lock::runs_while_locked(builtin) {
             return;
@@ -805,7 +832,7 @@ impl BuntState {
     /// (touch.rs의 pointer_leaves_after_touch). 마우스를 움직이지 않고 단추를 누르거나 굴리면 먼저 그 자리의 표면에
     /// 다시 들여보내, 누르기가 아무 데도 가지 않거나 옛 자리로 가지 않게 한다. 사람의 장치에서 온 단추와 휠만 이 길로
     /// 온다(에이전트의 누르기는 press_button을 바로 부르고 그 앞에 포인터를 옮긴다)
-    fn pointer_reenters(&mut self, time: u32) {
+    pub(crate) fn pointer_reenters(&mut self, time: u32) {
         // 사람이 포인터 장치를 썼다. 손가락을 뗀 뒤의 빼내기(touch.rs)를 하지 않는다
         self.touch.stop_following();
         let Some(pointer) = self.seat.get_pointer() else {

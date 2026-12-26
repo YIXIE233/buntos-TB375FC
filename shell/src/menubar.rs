@@ -21,7 +21,7 @@ use gtk4::{self as gtk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, LayerShell};
 
 use crate::{
-    agent_control, appmenu, bluetooth, control_center,
+    agent_control, appmenu, bar_swipe, bluetooth, control_center,
     control_center::Services,
     input_source::{self, InputSources},
     interface_settings, layer_window, menu_names, network, notification_center,
@@ -101,6 +101,8 @@ fn bar_window(
         // 앱이 넣는 항목은 시스템 항목 왼쪽에 둔다
         items.push(status_items::build().upcast());
     }
+    let controls = control_center::extra(app, tr, services);
+    let clock = clock(tr, notifications);
     items.extend([
         stay_awake::extra(tr, &services.stay_awake).upcast(),
         control_center::focus_extra(tr).upcast(),
@@ -109,8 +111,8 @@ fn bar_window(
         sound::extra(tr, &services.sound).upcast(),
         power::extra(tr, &services.power).upcast(),
         network::extra(tr, &services.network).upcast(),
-        control_center::extra(app, tr, services).upcast(),
-        clock(tr, notifications).upcast(),
+        controls.clone().upcast(),
+        clock.clone().upcast(),
     ]);
 
     let bar = bar_row(&start, &items);
@@ -132,6 +134,7 @@ fn bar_window(
     window.set_child(Some(&bar));
     if let Some(settings) = shell_settings() {
         follow_background(&settings, &bar);
+        bar_swipe::attach(&bar, &settings, &clock, &controls);
     }
     window
 }
