@@ -1030,7 +1030,7 @@ macOS 26 시스템 설정을 따른다. 코드는 `settings/src/window.rs`(틀),
 - A new dialog goes to the workspace of its window. If there are fewer workspaces than before, the windows of those that went away move to the last one.
 
 **Overview.** All windows of a workspace next to each other, on the dark wallpaper (`comp/src/overview.rs`, `overview_scene.rs`). A swipe up or down opens it, if System Settings > Trackpad says so (section 9). The menu bar and the Dock stay and work.
-- The windows follow the fingers: on the touch screen 30% of its height is the whole way. Lifted fingers let it open or go back, from the place and the speed. Without fingers it takes 300ms.
+- The windows follow the fingers: on the touch screen 30% of its height is the whole way, on the trackpad about 2cm. A quick, short swipe is enough. Lifted fingers let it open or go back, from the place and the speed. Without fingers it takes 300ms.
 - A window is never larger than 80% of its size. Under each one are the icon and the name of its app, or the title if the app has more than one window here. Minimized windows stay in the Dock.
 - From two workspaces on, a row at the top shows each as a picture of 13.9% of the screen, with its number; the one that is shown has a white ring. With one there is no row, and the windows use the space.
 - A click or a tap on a window brings it to the front and closes the overview. On a workspace it goes there and closes. On an empty place, Escape and the swipe in the other direction close it.

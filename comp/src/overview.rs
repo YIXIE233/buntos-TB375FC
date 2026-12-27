@@ -442,7 +442,8 @@ impl BuntState {
         self.overview.motion = Some(Motion::Held {
             start,
             at: start,
-            trail: Vec::new(),
+            // From here on the speed counts: a quick swipe on the trackpad has only one or two reports
+            trail: vec![(now, start)],
         });
         // The window still looks active. Without the keyboard its cursor stops, and the on-screen keyboard goes away
         if let Some(keyboard) = self.seat.get_keyboard() {
@@ -1081,6 +1082,7 @@ impl BuntState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gestures::{TRACKPAD, TRACKPAD_LIFT, Tracker};
 
     fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rectangle::new((x, y).into(), (w, h).into())
@@ -1182,6 +1184,37 @@ mod tests {
         assert!(!opens(1.0, 0.5, 0.0));
         assert!(opens(1.0, 0.8, 0.0));
         assert!(!opens(1.0, 0.8, -2.0));
+    }
+
+    /// Swipes up of a person on the trackpad of the TB375FC (2026-12-27): when libinput reported how far (ms, units), and
+    /// when the fingers were up. All of them were meant to open it
+    #[test]
+    fn quick_swipes_on_the_trackpad_open_it() {
+        let opened = |reports: &[(u64, f64)], up: u64| {
+            let begin = Instant::now();
+            let mut tracker = Tracker::new(TRACKPAD);
+            let (mut at, mut trail) = (0.0, Vec::new());
+            for (ms, way) in reports {
+                let now = begin + Duration::from_millis(*ms);
+                if tracker.moved_by((0.0, -way).into()).is_some() {
+                    trail = vec![(now, 0.0)];
+                }
+                if let Some(y) = tracker.vertical() {
+                    at = -y / TRACKPAD_LIFT;
+                    workspaces::note(&mut trail, now, at);
+                }
+            }
+            let up = begin + Duration::from_millis(up);
+            opens(0.0, at, workspaces::speed(&trail, up))
+        };
+        assert!(opened(&[(12, 55.7)], 29));
+        assert!(opened(&[(16, 36.8), (36, 45.5)], 76));
+        assert!(opened(&[(35, 47.1), (51, 28.2)], 110));
+        let slow = [16.4, 19.0, 21.3, 23.3, 25.6, 27.0, 24.7];
+        let slow: Vec<_> = (1..).map(|n| n * 17).zip(slow).collect();
+        assert!(opened(&slow, 161));
+        // Fingers that rest and move a little do not
+        assert!(!opened(&[(100, 20.0), (200, 20.0)], 400));
     }
 
     #[test]

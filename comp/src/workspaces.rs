@@ -201,7 +201,8 @@ impl Workspaces {
         let at = self.slide.as_ref().map_or(0.0, |slide| slide.at(now));
         let (start, mut trail) = match self.slide.take().map(|slide| slide.motion) {
             Some(Motion::Held { start, trail }) => (start, trail),
-            _ => (at, Vec::new()),
+            // From here on the speed counts: a quick swipe has only one or two reports
+            _ => (at, vec![(now, at)]),
         };
         let (other, from) = pulled(self.current, self.count, start + moved);
         note(&mut trail, now, start + moved);

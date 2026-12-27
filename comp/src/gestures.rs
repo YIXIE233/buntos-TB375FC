@@ -37,18 +37,20 @@ pub struct Distances {
     pub step: f64,
 }
 
-/// In the units of libinput (a mouse of 1000 dpi, slowed down as a trackpad). Chosen by reading, not yet by feel: about
-/// 5 mm and 7 mm of a trackpad that tells its size
+/// In the units of libinput (a mouse of 1000 dpi, slowed down as a trackpad): about 2.5 mm and 7 mm of a trackpad that
+/// tells its size. The one of the TB375FC (105 × 63 mm) does not, so libinput takes it for one of 69 × 50 mm and the
+/// fingers move 1.5 (sideways) and 1.3 times as far. libinput needs the first 2 mm and up to 110 ms to call it a swipe, so
+/// little is left of a quick one: measured on 2026-12-27, 55 to 250 units
 pub const TRACKPAD: Distances = Distances {
-    first: 60.0,
+    first: 30.0,
     step: 80.0,
 };
 
 /// The way on the trackpad that moves the workspaces by one screen, in the same units: about 5 cm
 const TRACKPAD_WIDTH: f64 = 600.0;
 
-/// The way on the trackpad that opens the overview, in the same units: about 2.5 cm
-const TRACKPAD_LIFT: f64 = 300.0;
+/// The way on the trackpad that opens the overview, in the same units: about 2 cm on the TB375FC
+pub const TRACKPAD_LIFT: f64 = 200.0;
 /// The same on the touch screen, as a part of its height: about 5 cm
 pub const TOUCH_LIFT: f64 = 0.3;
 
