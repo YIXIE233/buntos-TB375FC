@@ -40,6 +40,11 @@ smithay::backend::renderer::element::render_elements! {
     Minimize = crate::minimize::EffectElement,
     // AI 대상 강조 테두리 (agent_guard.rs)
     Highlight = smithay::backend::renderer::gles::element::PixelShaderElement,
+    // The overview of all windows (overview_scene.rs)
+    Smaller = smithay::backend::renderer::element::utils::RescaleRenderElement<
+        WaylandSurfaceRenderElement<GlesRenderer>,
+    >,
+    Workspace = crate::overview_scene::PictureElement,
     // 미러 복제본에 그리는 원본 장면 (mirror.rs)
     Mirror = crate::mirror::MirrorElement,
 }
@@ -56,6 +61,8 @@ impl std::fmt::Debug for OutputRenderElements {
             Self::Solid(element) => f.debug_tuple("Solid").field(element).finish(),
             Self::Minimize(element) => f.debug_tuple("Minimize").field(element).finish(),
             Self::Highlight(element) => f.debug_tuple("Highlight").field(element).finish(),
+            Self::Smaller(element) => f.debug_tuple("Smaller").field(element).finish(),
+            Self::Workspace(element) => f.debug_tuple("Workspace").field(element).finish(),
             Self::Mirror(element) => f.debug_tuple("Mirror").field(element).finish(),
             Self::_GenericCatcher(_) => f.write_str("GenericCatcher"),
         }

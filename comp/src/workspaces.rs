@@ -120,7 +120,7 @@ fn stays(at: f64, speed: f64) -> bool {
 }
 
 /// Widths in a second over the last part of the way
-fn speed(trail: &[(Instant, f64)], now: Instant) -> f64 {
+pub fn speed(trail: &[(Instant, f64)], now: Instant) -> f64 {
     let recent = trail
         .iter()
         .find(|(at, _)| now.saturating_duration_since(*at) <= RECENT);
@@ -133,6 +133,12 @@ fn speed(trail: &[(Instant, f64)], now: Instant) -> f64 {
     } else {
         (to - from) / time
     }
+}
+
+/// The fingers are at `at` now. Only the last part of the way counts
+pub fn note(trail: &mut Vec<(Instant, f64)>, now: Instant, at: f64) {
+    trail.retain(|(when, _)| now.saturating_duration_since(*when) <= RECENT);
+    trail.push((now, at));
 }
 
 impl Slide {
@@ -159,6 +165,25 @@ impl Workspaces {
         }
     }
 
+    /// The workspaces that are on the screen now, and how far each is from its place, in widths of the screen to the right
+    pub fn shown(&self, now: Instant) -> Vec<(u32, f64)> {
+        let Some(slide) = &self.slide else {
+            return vec![(self.current, 0.0)];
+        };
+        let at = slide.at(now);
+        let other = slide
+            .other
+            .map(|other| (other, at + side(self.current, other)));
+        [(self.current, at)].into_iter().chain(other).collect()
+    }
+
+    /// The fingers move them
+    pub fn held(&self) -> bool {
+        self.slide
+            .as_ref()
+            .is_some_and(|slide| matches!(slide.motion, Motion::Held { .. }))
+    }
+
     /// Goes to `to`. What is on the screen now stays in its place and starts to move from there
     fn go(&mut self, to: u32, carried: Vec<Window>, now: Instant) {
         let left = self.current;
@@ -179,8 +204,7 @@ impl Workspaces {
             _ => (at, Vec::new()),
         };
         let (other, from) = pulled(self.current, self.count, start + moved);
-        trail.retain(|(when, _)| now.saturating_duration_since(*when) <= RECENT);
-        trail.push((now, start + moved));
+        note(&mut trail, now, start + moved);
         self.slide = Some(Slide {
             other,
             from,
@@ -317,7 +341,7 @@ impl BuntState {
     }
 
     /// The window with its parents and all their dialogs, from back to front
-    fn family(&self, window: &Window) -> Vec<Window> {
+    pub(crate) fn family(&self, window: &Window) -> Vec<Window> {
         let root = self.first_parent(window);
         let Some(surface) = root.toplevel().map(|root| root.wl_surface().clone()) else {
             return vec![window.clone()];
@@ -330,7 +354,7 @@ impl BuntState {
     }
 
     /// The window that the pointer or a finger moves now
-    fn dragged_window(&self) -> Option<Window> {
+    pub(crate) fn dragged_window(&self) -> Option<Window> {
         let pointer = self.seat.get_pointer().and_then(|pointer| {
             pointer
                 .with_grab(|_, grab| {
@@ -525,6 +549,20 @@ impl BuntState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_workspaces_are_on_the_screen_during_a_slide() {
+        let now = Instant::now();
+        let mut workspaces = Workspaces::new(Some(3));
+        assert_eq!(workspaces.shown(now), [(0, 0.0)]);
+        workspaces.hold(-0.25, now);
+        assert!(workspaces.held());
+        assert_eq!(workspaces.shown(now), [(0, -0.25), (1, 0.75)]);
+        workspaces.go(1, Vec::new(), now);
+        assert!(!workspaces.held());
+        assert_eq!(workspaces.shown(now), [(1, 0.75), (0, -0.25)]);
+        assert_eq!(workspaces.shown(now + SLIDE)[0], (1, 0.0));
+    }
 
     #[test]
     fn the_number_stays_in_its_range() {

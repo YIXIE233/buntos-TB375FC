@@ -783,7 +783,7 @@ impl PenHost for BuntState {
     }
 
     fn pen_wants_pointer(&self) -> bool {
-        self.screenshot_area.is_some()
+        self.screenshot_area.is_some() || self.overview_takes_input()
     }
 
     fn pen_moves_pointer(&mut self, pos: Point<f64, Logical>, time: u32) {

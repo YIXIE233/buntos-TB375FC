@@ -265,6 +265,8 @@ recording-stop = Stop Recording
 workspaces = Workspaces
 workspace = Workspace { $number }
 workspace-current = Workspace { $number }, shown now
+# In the overview of all windows, on a workspace without windows
+overview-empty = No windows on this workspace
 
 ## Session items in the logo menu (like the Apple menu on macOS)
 menu-force-quit = Force Quit…

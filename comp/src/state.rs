@@ -120,6 +120,7 @@ use crate::{
     ime::{InputMethodProcess, Preedit},
     input::ModifierChord,
     minimize,
+    overview::Overview,
     panels::{self, Bar, BarInput, Edge, Fill, Panels, Reveal},
     prefs::{KeyRepeat, PointerPrefs, Prefs, TouchpadPrefs},
     recording::Recording,
@@ -260,6 +261,8 @@ pub struct BuntState {
     pub gestures: crate::gestures::Gestures,
     pub agent_terminal: AgentTerminal,
     pub workspaces: Workspaces,
+    /// The overview of all windows (overview.rs)
+    pub overview: Overview,
     /// The active pen (pen.rs)
     pub pen: crate::pen::Pen,
     /// 붙은 입력 장치와 입력 모드 (input_mode.rs)
@@ -477,6 +480,7 @@ impl BuntState {
             gestures: crate::gestures::Gestures::default(),
             agent_terminal: AgentTerminal::default(),
             workspaces,
+            overview: Overview::default(),
             pen: crate::pen::Pen::default(),
             input_devices,
             osk,
@@ -635,7 +639,11 @@ impl BuntState {
 
         self.upper_layer_under(pos)
             .map(|(_, surface, loc)| (surface, loc))
+            // The windows are not where the overview shows them (overview.rs)
             .or_else(|| {
+                if self.overview_takes_input() {
+                    return None;
+                }
                 self.space
                     .element_under(pos)
                     .and_then(|(window, location)| {
@@ -644,8 +652,10 @@ impl BuntState {
                             .map(|(surface, loc)| (surface, (loc + location).to_f64()))
                     })
             })
-            .or_else(|| layer_surface_under(Layer::Bottom))
-            .or_else(|| layer_surface_under(Layer::Background))
+            .or_else(|| layer_surface_under(Layer::Bottom).filter(|_| !self.overview_takes_input()))
+            .or_else(|| {
+                layer_surface_under(Layer::Background).filter(|_| !self.overview_takes_input())
+            })
     }
 
     /// 좌표가 메뉴바·Dock 같은 위층 레이어 위인지. 숨은 막대와 레이어의 입력 영역 밖은 세지
@@ -664,6 +674,7 @@ impl BuntState {
         if self.session_lock.is_locked() {
             return;
         }
+        self.overview_leaves();
         if !self.agent_terminal.is(window) {
             self.agent_terminal_leaves();
         }
@@ -678,7 +689,8 @@ impl BuntState {
         for other in self.space.elements() {
             other.set_activated(*other == target);
         }
-        let exclusive = self.exclusive_layer().is_some();
+        // In the overview the window only looks active
+        let exclusive = self.exclusive_layer().is_some() || self.overview_takes_input();
         if let Some(keyboard) = self.seat.get_keyboard().filter(|_| !exclusive) {
             let next = target.toplevel().map(|t| t.wl_surface().clone());
             self.commit_preedit_before_focus(next.as_ref());
@@ -1067,7 +1079,7 @@ impl BuntState {
             .or_else(|| self.space.outputs().next().cloned())
     }
 
-    fn window_screen(&self, window: &Window) -> Option<Output> {
+    pub(crate) fn window_screen(&self, window: &Window) -> Option<Output> {
         match self.window_geometry(window) {
             Some(geo) => self.output_for(geo),
             None => self.space.outputs().next().cloned(),
@@ -1338,7 +1350,8 @@ impl BuntState {
                     // 최소화 효과가 도는 동안과 가장자리에서 밀어 꺼낸 동안(touch.rs)에는 숨은 막대를 꺼내 둔다 (minimize.rs)
                     menu_open: menu_open
                         || (bar == Bar::Dock && self.minimize_effects.reveals_dock())
-                        || self.touch.keeps_bar(bar, covered),
+                        || self.touch.keeps_bar(bar, covered)
+                        || self.overview_takes_input(),
                 };
                 if let Some(at) = panels::decide(self.reveal_mut(output, bar), input, now) {
                     next = Some(next.map_or(at, |next| next.min(at)));

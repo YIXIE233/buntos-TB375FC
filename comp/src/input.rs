@@ -321,6 +321,11 @@ impl BuntState {
                     let hit = Hit::Run(Builtin::Switcher(key));
                     return FilterResult::Intercept(Some((hit, code)));
                 }
+                // In the overview Escape goes back to the desktop. The other keys go to no app (overview.rs)
+                if state.overview_takes_keys() && handle.modified_sym() == Keysym::Escape {
+                    state.suppressed_keys.push(code.raw());
+                    return FilterResult::Intercept(Some((Hit::Run(Builtin::CloseOverview), code)));
+                }
                 // 잠긴 동안에는 몇 가지 단축키만 하고, 나머지 키는 옮기지 않고 잠금 화면에 그대로 보낸다
                 // (session_lock.rs)
                 match state
@@ -564,7 +569,10 @@ impl BuntState {
         if self.session_lock.is_locked() && !session_lock::runs_while_locked(builtin) {
             return;
         }
+        self.overview_before(builtin);
         match builtin {
+            // overview_before closed it
+            Builtin::CloseOverview => {}
             Builtin::ShowLauncher => {
                 let launcher = self.config.session.launcher.clone();
                 if launcher.is_empty() || !self.try_spawn(&launcher) {
@@ -796,6 +804,19 @@ impl BuntState {
             pointer.frame(self);
             return;
         }
+        if self.overview_pointer_moved(pos) {
+            pointer.motion(
+                self,
+                None,
+                &MotionEvent {
+                    location: pos,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
+            return;
+        }
         // 화면 가장자리에 닿으면 숨은 막대를 꺼내고, 꺼낸 막대를 떠나면 숨길 때를 잰다
         self.update_bars(Some(pos));
         let under = self.surface_under(pos);
@@ -862,6 +883,9 @@ impl BuntState {
         }
         let serial = SERIAL_COUNTER.next_serial();
         let location = pointer.current_location();
+        if self.overview_button(button, state == ButtonState::Pressed, location) {
+            return None;
+        }
         let focus_before = self.keyboard_focus();
 
         // 잠긴 동안에는 누른 화면의 잠금 표면에 키보드를 준다. 아래의 창·레이어 포커스 바꾸기는 잠긴 동안

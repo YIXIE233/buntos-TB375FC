@@ -47,8 +47,9 @@ const SIDEWAYS: [(&str, &str); 4] = [
     ("off", "trackpad-swipe-off"),
 ];
 /// The same for up and down
-const VERTICAL: [(&str, &str); 5] = [
+const VERTICAL: [(&str, &str); 6] = [
     ("all-apps", "trackpad-swipe-all-apps"),
+    ("overview", "trackpad-swipe-overview"),
     ("maximize", "trackpad-swipe-maximize"),
     ("minimize", "trackpad-swipe-minimize"),
     ("agent-terminal", "trackpad-swipe-agent-terminal"),
@@ -568,7 +569,7 @@ mod tests {
     fn swipe_names_map_to_the_menus() {
         assert_eq!(index_of(&SIDEWAYS, "halves"), Some(2));
         assert_eq!(index_of(&VERTICAL, "all-apps"), Some(0));
-        assert_eq!(index_of(&VERTICAL, "agent-terminal"), Some(3));
+        assert_eq!(index_of(&VERTICAL, "agent-terminal"), Some(4));
         assert_eq!(index_of(&VERTICAL, "mission-control"), None);
         // What the page shows for a name that it does not know
         assert_eq!(SIDEWAYS.last().unwrap().0, "off");

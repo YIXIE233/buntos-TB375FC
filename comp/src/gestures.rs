@@ -47,6 +47,11 @@ pub const TRACKPAD: Distances = Distances {
 /// The way on the trackpad that moves the workspaces by one screen, in the same units: about 5 cm
 const TRACKPAD_WIDTH: f64 = 600.0;
 
+/// The way on the trackpad that opens the overview, in the same units: about 2.5 cm
+const TRACKPAD_LIFT: f64 = 300.0;
+/// The same on the touch screen, as a part of its height: about 5 cm
+pub const TOUCH_LIFT: f64 = 0.3;
+
 /// In logical pixels of the screen: about 1 cm and 1.7 cm on the TB375FC
 pub const TOUCH_SCREEN: Distances = Distances {
     first: 50.0,
@@ -71,8 +76,8 @@ pub struct Tracker {
     distances: Distances,
     total: Point<f64, Logical>,
     course: Option<Course>,
-    /// Where the fingers were when a swipe to the side began to count
-    from_x: f64,
+    /// Where the fingers were when the swipe began to count, in its direction
+    from: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +93,7 @@ impl Tracker {
             distances,
             total: Point::default(),
             course: None,
-            from_x: 0.0,
+            from: 0.0,
         }
     }
 
@@ -108,10 +113,11 @@ impl Tracker {
                 if total.x.abs() > total.y.abs() {
                     let steps = self.step_at(total.x);
                     self.course = Some(Course::Sideways(steps));
-                    self.from_x = self.distances.first.copysign(total.x);
+                    self.from = self.distances.first.copysign(total.x);
                     Some(Moved::Sideways { steps, first: true })
                 } else {
                     self.course = Some(Course::Vertical);
+                    self.from = self.distances.first.copysign(total.y);
                     Some(if total.y < 0.0 {
                         Moved::Up
                     } else {
@@ -138,7 +144,12 @@ impl Tracker {
             return None;
         };
         // From the side on which it started: back over the start, it goes on to the other side
-        Some(self.total.x - self.from_x)
+        Some(self.total.x - self.from)
+    }
+
+    /// The same for a swipe up or down, to the bottom
+    pub fn vertical(&self) -> Option<f64> {
+        (self.course == Some(Course::Vertical)).then_some(self.total.y - self.from)
     }
 
     fn step_at(&self, x: f64) -> i32 {
@@ -163,6 +174,8 @@ pub struct Gestures {
     switching: bool,
     /// This swipe moves the workspaces. They go to their place when the fingers lift
     sliding: bool,
+    /// This swipe opens or closes the overview. It goes on when the fingers lift
+    lifting: bool,
 }
 
 impl GesturePrefs {
@@ -186,6 +199,17 @@ impl BuntState {
         let mut prefs = self.gesture_prefs();
         if prefs.sideways == SidewaysAction::Workspaces && self.workspaces.count == 1 {
             prefs.sideways = SidewaysAction::Off;
+        }
+        // The opposite of the swipe that opened the overview closes it. The windows do not get the other ones
+        if self.overview_takes_input() {
+            if prefs.sideways != SidewaysAction::Workspaces {
+                prefs.sideways = SidewaysAction::Off;
+            }
+            (prefs.up, prefs.down) = if self.overview_opened_down() {
+                (VerticalAction::Overview, VerticalAction::Off)
+            } else {
+                (VerticalAction::Off, VerticalAction::Overview)
+            };
         }
         prefs
     }
@@ -231,17 +255,18 @@ impl BuntState {
                 }));
             }
             (Moved::Sideways { .. }, _) => {}
-            (Moved::Up, _) => self.run_vertical(prefs.up),
-            (Moved::Down, _) => self.run_vertical(prefs.down),
+            (Moved::Up, _) => self.run_vertical(prefs.up, false),
+            (Moved::Down, _) => self.run_vertical(prefs.down, true),
         }
     }
 
-    fn run_vertical(&mut self, action: VerticalAction) {
+    fn run_vertical(&mut self, action: VerticalAction, down: bool) {
         match action {
             VerticalAction::AllApps => self.run(Builtin::ShowLauncher),
             VerticalAction::Maximize => self.run(Builtin::ToggleMaximized),
             VerticalAction::Minimize => self.run(Builtin::Minimize),
             VerticalAction::AgentTerminal => self.toggle_agent_terminal(),
+            VerticalAction::Overview => self.gestures.lifting = self.lift_overview(down),
             VerticalAction::Off => {}
         }
     }
@@ -254,10 +279,20 @@ impl BuntState {
         }
     }
 
+    /// The swipe moves the overview by `moved`, a part of its way, to the bottom
+    pub(crate) fn swipe_lifts(&mut self, moved: f64) {
+        if self.gestures.lifting {
+            self.drag_overview(moved);
+        }
+    }
+
     /// The fingers are up: the marked app comes to the front
     pub(crate) fn swipe_ended(&mut self) {
         if std::mem::take(&mut self.gestures.sliding) {
             self.release_workspaces(!self.swipes_work());
+        }
+        if std::mem::take(&mut self.gestures.lifting) {
+            self.release_overview(!self.swipes_work());
         }
         if !std::mem::take(&mut self.gestures.switching) {
             return;
@@ -273,6 +308,9 @@ impl BuntState {
     pub(crate) fn swipe_abandoned(&mut self) {
         if std::mem::take(&mut self.gestures.sliding) {
             self.release_workspaces(true);
+        }
+        if std::mem::take(&mut self.gestures.lifting) {
+            self.release_overview(true);
         }
         if std::mem::take(&mut self.gestures.switching) {
             self.switcher_key_pressed(SwitcherKey::Cancel);
@@ -301,6 +339,9 @@ impl BuntState {
         }
         if let Some(x) = self.gestures.swipe.as_ref().and_then(Tracker::sideways) {
             self.swipe_slides(x / TRACKPAD_WIDTH);
+        }
+        if let Some(y) = self.gestures.swipe.as_ref().and_then(Tracker::vertical) {
+            self.swipe_lifts(y / TRACKPAD_LIFT);
         }
     }
 
@@ -491,5 +532,21 @@ mod tests {
             steps: 1,
             first: true
         }));
+    }
+
+    #[test]
+    fn a_swipe_up_or_down_moves_the_overview_from_where_it_counts() {
+        let mut tracker = Tracker::new(HERE);
+        assert_eq!(tracker.moved_to((5.0, -40.0).into()), None);
+        assert_eq!(tracker.vertical(), None);
+        assert_eq!(tracker.moved_to((5.0, -60.0).into()), Some(Moved::Up));
+        assert_eq!(tracker.vertical(), Some(-10.0));
+        assert_eq!(tracker.sideways(), None);
+        // Back over the start, it goes on
+        assert_eq!(tracker.moved_to((5.0, 20.0).into()), None);
+        assert_eq!(tracker.vertical(), Some(70.0));
+        let mut tracker = Tracker::new(HERE);
+        assert_eq!(tracker.moved_to((0.0, 80.0).into()), Some(Moved::Down));
+        assert_eq!(tracker.vertical(), Some(30.0));
     }
 }

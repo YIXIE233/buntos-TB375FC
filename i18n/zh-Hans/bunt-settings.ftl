@@ -352,6 +352,7 @@ trackpad-swipe-touch-screen-description = 在屏幕上用三指轻扫可执行�
 trackpad-swipe-switch-apps = 切换应用
 trackpad-swipe-workspaces = 切换工作区
 trackpad-swipe-halves = 将窗口移到半边屏幕
+trackpad-swipe-overview = 显示所有窗口
 trackpad-swipe-all-apps = 显示应用
 trackpad-swipe-maximize = 最大化窗口
 trackpad-swipe-minimize = 最小化窗口

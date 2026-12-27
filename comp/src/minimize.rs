@@ -857,7 +857,10 @@ fn window_texture(
 /// 텍스처를 가장자리 밖으로 읽으면 가장자리 픽셀을 쓰게 한다. smithay는 그리기 대상으로 만든 텍스처의 감싸기
 /// 방식을 정하지 않아 GL 기본값(REPEAT)이다. 그러면 셰이더가 0..1로 잘라 읽어도 선형 필터가 반대쪽 가장자리를
 /// 섞어 그림 둘레에 줄이 생기고, 2의 거듭제곱이 아닌 텍스처를 REPEAT로 읽지 못하는 GLES2에서는 검게 나온다
-fn clamp_to_edge(renderer: &mut GlesRenderer, texture: &GlesTexture) -> Result<(), GlesError> {
+pub(crate) fn clamp_to_edge(
+    renderer: &mut GlesRenderer,
+    texture: &GlesTexture,
+) -> Result<(), GlesError> {
     let id = texture.tex_id();
     renderer.with_context(|gl| {
         // 안전: 렌더러의 컨텍스트가 현재이고, 묶은 텍스처는 바로 풀어 smithay의 상태를 바꾸지 않는다

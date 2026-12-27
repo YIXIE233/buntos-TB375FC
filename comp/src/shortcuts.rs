@@ -188,6 +188,8 @@ pub enum Builtin {
     Snap(Side),
     /// Maximizes the window, or puts a maximized window back
     ToggleMaximized,
+    /// Escape in the overview of all windows. Not in the list of shortcuts (overview.rs)
+    CloseOverview,
     /// Goes to a workspace, from 0 (workspaces.rs)
     SwitchWorkspace(u32),
     /// Takes the window in front along to a workspace

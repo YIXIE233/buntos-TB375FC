@@ -71,6 +71,9 @@ mod touch;
 mod input_mode;
 // 셸의 화면 키보드: 셸에만 알리는 글 입력 상태, 셸이 누른 키, 키보드 위까지의 창 자리
 mod osk;
+// The overview of all windows, and how it looks
+mod overview;
+mod overview_scene;
 // 입력기의 후보를 화면 키보드 윗줄로 넘기기
 mod candidates;
 

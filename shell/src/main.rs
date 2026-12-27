@@ -77,6 +77,7 @@ mod notification_policy;
 mod input_mode;
 // 화면 키보드 창 (터치 모드에서 글 칸을 누르면 뜬다)
 mod osk;
+mod overview;
 // 하루 한 번 업데이트 확인과 알림
 mod updates;
 
@@ -206,6 +207,8 @@ fn main() -> glib::ExitCode {
         );
         // ⌘⇥ 앱 전환 창. 키는 컴포지터가 받고 이 창은 보이기만 한다
         let switcher = switcher::Switcher::start(app);
+        // The names in the overview of all windows
+        overview::start(app, &tr);
         let mut windows = vec![
             menubar,
             dock,

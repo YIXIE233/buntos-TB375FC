@@ -693,6 +693,14 @@ pub enum Request {
     LockAfter(u32),
 }
 
+/// One screen of the overview, as the signal OverviewChanged has it
+pub type OverviewScreen = (
+    String,
+    Vec<(String, String, i32, i32, i32)>,
+    Vec<(i32, i32)>,
+    i32,
+);
+
 /// 컴포지터가 D-Bus 스레드에 시키는 일
 #[derive(Debug)]
 pub enum Command {
@@ -722,6 +730,8 @@ pub enum Command {
     MinimizedWindowsChanged,
     /// Send the signal WorkspacesChanged: how many there are, and the one that is shown, from 1
     WorkspacesChanged(u32, u32),
+    /// Send the signal OverviewChanged: where the names go on each screen (overview.rs). Empty hides them
+    OverviewChanged(Vec<OverviewScreen>),
     /// AppSwitcherChanged 신호를 보낸다: 앱 전환 창의 앱(앱 ID, 최근 차례)과 고른 앱. -1이면 숨긴다
     AppSwitcher { apps: Vec<String>, selected: i32 },
     /// ScreenshotSaved 신호를 보낸다: 저장한 스크린샷 파일의 경로 (셸이 미리 보기를 띄운다)
@@ -888,6 +898,7 @@ fn run(api: Api, commands: mpsc::Receiver<Command>) {
             Command::WorkspacesChanged(count, current) => {
                 emit(&connection, "WorkspacesChanged", &(count, current))
             }
+            Command::OverviewChanged(screens) => emit(&connection, "OverviewChanged", &(screens,)),
             Command::AppSwitcher { apps, selected } => {
                 emit(&connection, "AppSwitcherChanged", &(apps, selected))
             }
@@ -2098,7 +2109,7 @@ impl Api {
 
     /// Change the gestures. They stay for the next login. Left and right: "switch-apps",
     /// "workspaces", "halves" or "off". Up and down:
-    /// "all-apps", "maximize", "minimize", "agent-terminal" or "off"
+    /// "all-apps", "maximize", "minimize", "agent-terminal", "overview" or "off"
     fn set_gestures(
         &self,
         pinch: bool,
@@ -2115,7 +2126,7 @@ impl Api {
         let vertical = |name: &str| {
             VerticalAction::from_name(name).ok_or_else(|| {
                 fdo::Error::InvalidArgs(format!(
-                    "up and down must be all-apps, maximize, minimize, agent-terminal or off (got {name})"
+                    "up and down must be all-apps, maximize, minimize, agent-terminal, overview or off (got {name})"
                 ))
             })
         };
@@ -2576,6 +2587,15 @@ impl Api {
         emitter: &SignalEmitter<'_>,
         count: u32,
         current: u32,
+    ) -> zbus::Result<()>;
+
+    /// The overview of all windows opened, closed or changed. For each screen: its name; each window as (app ID, title,
+    /// middle, top of the name, width); each workspace as (middle, lower end of its picture); and where to say that the
+    /// workspace has no windows, or -1. In logical pixels of the screen. Empty: show no names
+    #[zbus(signal)]
+    async fn overview_changed(
+        emitter: &SignalEmitter<'_>,
+        screens: Vec<OverviewScreen>,
     ) -> zbus::Result<()>;
 
     /// ⌘⇥로 앱을 고르는 동안 보낸다: 늘어놓을 앱(앱 ID, 최근 차례)과 고른 앱의 차례. ⌘를 떼거나
@@ -3265,6 +3285,14 @@ mod tests {
         ));
         assert!(set("halves", "halves").is_err());
         assert!(set("minimize", "off").is_err());
+        set("off", "overview").unwrap();
+        assert!(matches!(
+            next(),
+            Request::Gestures(GesturePrefs {
+                up: VerticalAction::Overview,
+                ..
+            })
+        ));
         set("off", "agent-terminal").unwrap();
         assert!(matches!(
             next(),

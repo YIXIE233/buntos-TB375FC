@@ -79,6 +79,7 @@ use wayland_protocols::{
         },
         viewporter::client::{wp_viewport, wp_viewporter},
     },
+    xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 
 use crate::{
@@ -215,7 +216,9 @@ impl XdgShellHandler for ServerState {
         &mut self.xdg_shell
     }
 
-    fn new_toplevel(&mut self, _surface: ToplevelSurface) {}
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        surface.send_configure();
+    }
 
     fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}
 
@@ -576,6 +579,21 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientEvents {
     }
 }
 
+impl Dispatch<xdg_surface::XdgSurface, ()> for ClientEvents {
+    fn event(
+        _state: &mut Self,
+        surface: &xdg_surface::XdgSurface,
+        event: xdg_surface::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+        }
+    }
+}
+
 impl Dispatch<zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, ()> for ClientEvents {
     fn event(
         state: &mut Self,
@@ -652,6 +670,8 @@ delegate_noop!(ClientEvents: ignore wp_viewport::WpViewport);
 delegate_noop!(ClientEvents: ignore wl_region::WlRegion);
 delegate_noop!(ClientEvents: ignore wl_shm::WlShm);
 delegate_noop!(ClientEvents: ignore wl_shm_pool::WlShmPool);
+delegate_noop!(ClientEvents: ignore xdg_wm_base::XdgWmBase);
+delegate_noop!(ClientEvents: ignore xdg_toplevel::XdgToplevel);
 delegate_noop!(ClientEvents: ignore wl_buffer::WlBuffer);
 delegate_noop!(ClientEvents: ignore zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1);
 delegate_noop!(ClientEvents: ignore ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1);

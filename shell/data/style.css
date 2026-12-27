@@ -10,6 +10,8 @@ window.bunt-dock,
 window.bunt-dock.background,
 window.bunt-switcher,
 window.bunt-switcher.background,
+window.bunt-overview,
+window.bunt-overview.background,
 window.bunt-screenshot,
 window.bunt-screenshot.background,
 window.bunt-screenshot-preview,
@@ -429,6 +431,28 @@ image.dock-window {
 .switcher-name {
   font-size: var(--text-body);
   font-weight: 600;
+}
+
+/* The names in the overview of all windows (overview.rs), on the dark wallpaper. They come when the windows are at their
+   places, and go at once */
+.overview-names {
+  color: white;
+  font-weight: 600;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+}
+
+.overview-names.shown {
+  opacity: 1;
+  transition: opacity 200ms ease-out;
+}
+
+.overview-workspace {
+  font-size: var(--text-body);
+}
+
+.overview-empty {
+  font-size: 17px;
 }
 
 /* 음량 키의 표시 (macOS 26): 메뉴 막대 아래 오른쪽의 납작한 유리. 배너와 같이 둘레의

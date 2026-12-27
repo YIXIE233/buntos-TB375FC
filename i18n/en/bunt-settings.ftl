@@ -358,6 +358,7 @@ trackpad-swipe-touch-screen-description = Three fingers on the screen do the sam
 trackpad-swipe-switch-apps = Switch Apps
 trackpad-swipe-workspaces = Switch Workspaces
 trackpad-swipe-halves = Move Window to Half of Screen
+trackpad-swipe-overview = Overview
 trackpad-swipe-all-apps = Show Apps
 trackpad-swipe-maximize = Maximize Window
 trackpad-swipe-minimize = Minimize Window

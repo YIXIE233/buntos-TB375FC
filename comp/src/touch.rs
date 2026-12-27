@@ -41,7 +41,7 @@ use smithay::{
 
 use crate::{
     agent_terminal::{self, Press},
-    gestures::{Moved, TOUCH_SCREEN, Tracker},
+    gestures::{Moved, TOUCH_LIFT, TOUCH_SCREEN, Tracker},
     grabs::{ResizeEdges, TouchMoveSurfaceGrab, TouchResizeSurfaceGrab},
     panels::Bar,
     state::BuntState,
@@ -271,6 +271,8 @@ enum Route {
     Client,
     /// ⇧⌘4·⇧⌘5의 고르기가 받는다 (screenshot.rs)
     Screenshot,
+    /// The overview of all windows has it (overview.rs)
+    Overview,
     /// Landed on the handle of the agent terminal: a swipe up hides the window (agent_terminal.rs)
     AgentTerminal,
     /// 가장자리 스와이프로 잡았다. 뗄 때까지 아무에게도 보내지 않는다
@@ -968,8 +970,11 @@ impl BuntState {
             finger.route = Route::Ignored;
         } else {
             self.close_menus_outside(finger.focus.as_ref().map(|(surface, _)| surface));
+            let first = self.touch.fingers.is_empty();
             if self.screenshot_touch_down(pos) {
                 finger.route = Route::Screenshot;
+            } else if self.overview_touch_down(slot, pos, first) {
+                finger.route = Route::Overview;
             } else {
                 match self.agent_terminal_press(pos) {
                     Some(Press::Handle) => finger.route = Route::AgentTerminal,
@@ -1022,7 +1027,9 @@ impl BuntState {
         let fingers = [first, second, third];
         if !self.gesture_prefs().touch_screen
             || !self.swipes_work()
-            || fingers.iter().any(|finger| finger.route != Route::Client)
+            || fingers
+                .iter()
+                .any(|finger| !matches!(finger.route, Route::Client | Route::Overview))
             || time.wrapping_sub(first.landed_at) > THREE_FINGERS_MS
             || self
                 .seat
@@ -1054,13 +1061,17 @@ impl BuntState {
         let verdict = three.update(slot, pos);
         let claimed = three.claimed;
         let sideways = three.tracker.sideways().filter(|_| claimed);
+        let vertical = three.tracker.vertical().filter(|_| claimed);
         // On the screen the windows stay under the fingers
-        let width = self
+        let size = self
             .touch_output()
             .and_then(|output| self.space.output_geometry(&output))
-            .map(|geo| f64::from(geo.size.w));
-        if let (Some(x), Some(width)) = (sideways, width) {
-            self.swipe_slides(x / width);
+            .map(|geo| geo.size.to_f64());
+        if let (Some(x), Some(size)) = (sideways, size) {
+            self.swipe_slides(x / size.w);
+        }
+        if let (Some(y), Some(size)) = (vertical, size) {
+            self.swipe_lifts(y / (size.h * TOUCH_LIFT));
         }
         match verdict {
             Three::Undecided => claimed,
@@ -1085,6 +1096,7 @@ impl BuntState {
     /// The apps lose the three fingers, as with an edge swipe
     fn claim_three_fingers(&mut self) {
         self.cancel_fingers(|_| true);
+        self.overview_touch_cancelled();
         for finger in &mut self.touch.fingers {
             finger.route = Route::Gesture;
         }
@@ -1136,6 +1148,10 @@ impl BuntState {
             Route::Client => {}
             Route::Screenshot => {
                 self.screenshot_touch_motion(pos);
+                return;
+            }
+            Route::Overview => {
+                self.overview_touch_moved(slot, pos);
                 return;
             }
             Route::AgentTerminal => {
@@ -1198,6 +1214,7 @@ impl BuntState {
         }
         match finger.route {
             Route::Screenshot => self.screenshot_touch_up(finger.position),
+            Route::Overview => self.overview_touch_up(slot, finger.position),
             Route::Client => self.note_release(finger.position),
             Route::AgentTerminal | Route::Gesture | Route::Cancelled | Route::Ignored => {}
         }
@@ -1217,6 +1234,7 @@ impl BuntState {
                 self.cancel_fingers(|other| other.id().same_client_as(&surface.id()))
             }
             (Route::Screenshot, _) => self.screenshot_touch_cancel(),
+            (Route::Overview, _) => self.overview_touch_cancelled(),
             _ => {}
         }
         let finger = self.touch.fingers.remove(index);
@@ -1322,6 +1340,7 @@ impl BuntState {
         {
             self.screenshot_touch_cancel();
         }
+        self.overview_touch_cancelled();
         self.cancel_fingers(|_| true);
         for finger in &mut self.touch.fingers {
             if finger.route != Route::Cancelled {

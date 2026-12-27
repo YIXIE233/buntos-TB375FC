@@ -265,6 +265,8 @@ recording-stop = 停止录制
 workspaces = 工作区
 workspace = 工作区 { $number }
 workspace-current = 工作区 { $number }，当前显示
+# In the overview of all windows, on a workspace without windows
+overview-empty = 此工作区没有窗口
 
 ## 标志菜单中的会话项目（类似 macOS 的苹果菜单）
 menu-force-quit = 强制退出…

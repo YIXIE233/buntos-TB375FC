@@ -419,10 +419,13 @@ impl BuntState {
             .cloned()
             .or_else(|| self.top_window());
         let serial = SERIAL_COUNTER.next_serial();
+        // The person did not choose this window, so the overview stays (overview.rs)
+        let kept = self.overview_keeps(true);
         match next {
             Some(window) => self.focus_window(&window, serial),
             None => self.clear_focus(serial),
         }
+        self.overview_keeps(kept);
     }
 
     /// ⌘M, 창의 최소화 단추(xdg_toplevel.set_minimized), 창 목록(셸)의 최소화 요청

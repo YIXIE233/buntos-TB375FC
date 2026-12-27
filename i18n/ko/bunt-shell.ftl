@@ -264,6 +264,8 @@ recording-stop = 기록 중단
 workspaces = 작업공간
 workspace = 작업공간 { $number }
 workspace-current = 작업공간 { $number }, 지금 표시됨
+# In the overview of all windows, on a workspace without windows
+overview-empty = 이 작업공간에 윈도우 없음
 
 ## 로고 메뉴의 세션 항목 (macOS의 Apple 메뉴)
 menu-force-quit = 강제 종료…

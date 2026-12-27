@@ -3556,6 +3556,8 @@ impl BuntState {
                     .map(BlurTarget::glass)
                     .chain(
                         apps.into_iter()
+                            // Its place in the window is for the full size (overview.rs)
+                            .filter(|_| !self.overview_visible())
                             .filter(|target| !glass.contains(&target.surface)),
                     )
                     .collect()
@@ -3569,6 +3571,7 @@ impl BuntState {
         self.update_minimize_effects();
         self.update_agent_terminal();
         self.update_workspaces();
+        self.update_overview();
         self.check_recording();
         let bar_places = match self.backend.outputs.get(&crtc) {
             Some(surface) => self.bar_places(&surface.output),
@@ -3586,8 +3589,15 @@ impl BuntState {
             .get(&crtc)
             .filter(|_| !self.session_lock.is_locked())
             .and_then(|surface| self.workspace_scene(&surface.output));
+        // It draws the workspaces that slide too (overview.rs)
+        let overview_scene = self
+            .backend
+            .outputs
+            .get(&crtc)
+            .filter(|_| !self.session_lock.is_locked())
+            .and_then(|surface| self.overview_scene(&surface.output));
         // AI 대상 강조 (agent_target.rs): 창의 지금 자리를 따르고, 그 창의 쌓인 자리에 그린다. 잠긴 동안에는 그리지 않는다
-        let agent_target = if self.session_lock.is_locked() {
+        let agent_target = if self.session_lock.is_locked() || overview_scene.is_some() {
             None
         } else {
             self.agent_target_rect()
@@ -3754,12 +3764,28 @@ impl BuntState {
             Ok(_) if locked => {}
             Ok(mut space_elements) => {
                 render::place_bars(renderer, &mut space_elements, &bar_places, scale);
-                if let Some(scene) = &workspace_scene {
+                if let Some(scene) = workspace_scene
+                    .as_ref()
+                    .filter(|_| overview_scene.is_none())
+                {
                     workspaces::place_windows(renderer, &mut space_elements, scene, &output, scale);
                 }
                 // 최소화 칸에서 나오는 창은 효과가 그리는 동안 공간에서 빼 둔다
                 self.minimize_effects.hide_restoring(&mut space_elements);
-                elements.extend(space_elements.into_iter().map(OutputRenderElements::Space))
+                match &overview_scene {
+                    Some(scene) => elements.extend(self.overview.painter.draw(
+                        renderer,
+                        space_elements,
+                        scene,
+                        &output,
+                        output_geo.size,
+                        &surface.wallpaper,
+                        scale,
+                    )),
+                    None => {
+                        elements.extend(space_elements.into_iter().map(OutputRenderElements::Space))
+                    }
+                }
             }
             Err(err) => tracing::warn!("failed to collect windows: {err:?}"),
         }
@@ -3805,7 +3831,9 @@ impl BuntState {
         }
         // 흐림은 화면 버퍼에 먼저 그려진 아래 장면을 복사한다. 아래 창이 오버레이 평면에 따로 올라가면
         // 복사에서 빠지므로, 흐릴 때는 오버레이 평면에 내보내지 않는다
-        let flags = if blur.insert(renderer, &mut elements, &blur_targets, &output, scale) {
+        let blurred = blur.insert(renderer, &mut elements, &blur_targets, &output, scale);
+        // The small windows of the overview stay on the main plane too: not each driver makes a plane smaller
+        let flags = if blurred || overview_scene.is_some() {
             FrameFlags::DEFAULT.difference(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT)
         } else {
             FrameFlags::DEFAULT
@@ -4453,6 +4481,7 @@ impl BuntState {
             || self.minimize_effects.is_running()
             || self.agent_terminal_slides()
             || self.workspaces_slide()
+            || self.overview_moves()
             || self
                 .recording
                 .as_ref()

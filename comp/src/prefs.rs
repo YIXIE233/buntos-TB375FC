@@ -253,6 +253,8 @@ pub enum VerticalAction {
     Minimize,
     /// The agent terminal comes down or goes away
     AgentTerminal,
+    /// All windows side by side (overview.rs)
+    Overview,
     #[serde(other)]
     Off,
 }
@@ -264,6 +266,7 @@ impl VerticalAction {
             Self::Maximize => "maximize",
             Self::Minimize => "minimize",
             Self::AgentTerminal => "agent-terminal",
+            Self::Overview => "overview",
             Self::Off => "off",
         }
     }
@@ -274,6 +277,7 @@ impl VerticalAction {
             Self::Maximize,
             Self::Minimize,
             Self::AgentTerminal,
+            Self::Overview,
             Self::Off,
         ]
         .into_iter()
@@ -529,7 +533,7 @@ mod tests {
         assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
 
         // From a newer version. The other settings in the file stay
-        let newer = "clamshell = false\n[gestures]\nsideways = \"desktops\"\nup = \"overview\"\n";
+        let newer = "clamshell = false\n[gestures]\nsideways = \"desktops\"\nup = \"everything\"\n";
         let prefs: Prefs = toml::from_str(newer).unwrap();
         assert_eq!(prefs.clamshell, Some(false));
         assert_eq!(
@@ -548,7 +552,11 @@ mod tests {
         ] {
             assert_eq!(SidewaysAction::from_name(choice.name()), Some(choice));
         }
-        assert_eq!(VerticalAction::from_name("overview"), None);
+        assert_eq!(
+            VerticalAction::from_name("overview"),
+            Some(VerticalAction::Overview)
+        );
+        assert_eq!(VerticalAction::from_name("everything"), None);
     }
 
     #[test]

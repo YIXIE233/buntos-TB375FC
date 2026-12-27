@@ -352,6 +352,7 @@ trackpad-swipe-touch-screen-description = 화면에서 세 손가락도 같은 �
 trackpad-swipe-switch-apps = 앱 전환
 trackpad-swipe-workspaces = 작업공간 전환
 trackpad-swipe-halves = 윈도우를 화면 절반으로 이동
+trackpad-swipe-overview = 모든 윈도우 보기
 trackpad-swipe-all-apps = 모든 앱 보기
 trackpad-swipe-maximize = 윈도우 최대화
 trackpad-swipe-minimize = 윈도우 최소화
