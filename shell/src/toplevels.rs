@@ -4,9 +4,9 @@
 //! 창 목록 (wlr-foreign-toplevel-management). 컴포지터가 셸에게만 여는 프로토콜로, 실행 중인 앱,
 //! 앞에 있는 창, 최대화·전체 화면 상태를 받고 창을 앞으로 가져오거나 닫는다.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc};
 
-use gtk4::{gdk, glib, prelude::*};
+use gtk4::{gdk, prelude::*};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, event_created_child,
     protocol::{wl_registry, wl_seat::WlSeat},
@@ -43,9 +43,6 @@ mod protocol {
     // Cargo does not know the files that a proc macro reads
     const _: &str = include_str!("../../comp/protocols/bunt-appmenu-v1.xml");
 }
-
-/// GTK가 소켓에서 읽어 둔 이 목록의 이벤트를 처리하는 간격
-const DISPATCH_INTERVAL: Duration = Duration::from_millis(50);
 
 /// 창 하나
 #[derive(Clone, Debug)]
@@ -134,12 +131,12 @@ impl Toplevels {
             listeners: RefCell::default(),
         }));
         let weak = Rc::downgrade(&toplevels.0);
-        glib::timeout_add_local(DISPATCH_INTERVAL, move || {
+        bunt_keyboard::events::watch(&toplevels.0.connection, move || {
             let Some(inner) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
+                return false;
             };
             Toplevels(inner).dispatch();
-            glib::ControlFlow::Continue
+            true
         });
         Some(toplevels)
     }

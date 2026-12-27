@@ -39,12 +39,6 @@ use crate::input_source::InputSources;
 
 /// 레이어 이름이자 창의 접근성 이름 (comp/src/osk.rs의 KEYBOARD_NAMESPACE, agent/src/atspi.rs의 KEYBOARD_WINDOW)
 const NAMESPACE: &str = "bunt-osk";
-/// 컴포지터가 알린 글 입력 상태를 처리하는 간격. GTK가 소켓에서 읽어 둔 이벤트를 이 간격으로 처리한다
-/// (toplevels.rs와 같은 방법). 포인터 모드에서는 키보드가 뜨지 않으므로 쌓인 것만 가끔 비운다
-const READ_TOUCH: Duration = Duration::from_millis(50);
-const READ_POINTER: Duration = Duration::from_secs(1);
-/// 키보드가 떠 있는 동안의 간격. 친 글자의 후보가 바로 따라 나와야 한다
-const READ_TYPING: Duration = Duration::from_millis(20);
 /// 글 입력이 꺼진 뒤 숨기까지 기다리는 시간. 다른 칸으로 옮기면 꺼졌다가 바로 켜진다
 const HIDE_DELAY: Duration = Duration::from_millis(250);
 /// 키보드 위로 비킨 창과 키보드 사이의 틈
@@ -58,8 +52,6 @@ struct Inner {
     sources: InputSources,
     rules: Cell<Rules>,
     hide_timer: RefCell<Option<glib::SourceId>>,
-    /// 글 입력 상태를 처리하는 타이머 (입력 모드마다 간격이 다르다)
-    reader: RefCell<Option<glib::SourceId>>,
 }
 
 #[derive(Clone)]
@@ -94,13 +86,19 @@ impl Osk {
             sources: sources.clone(),
             rules: Cell::default(),
             hide_timer: RefCell::default(),
-            reader: RefCell::default(),
         }));
         osk.follow_sources();
         osk.connect_keyboard();
         osk.clip_input();
         osk.0.compositor.watch_text_input();
-        osk.read_every(READ_POINTER);
+        let weak = Rc::downgrade(&osk.0);
+        osk.0.compositor.connect_events(move || {
+            let Some(inner) = weak.upgrade() else {
+                return false;
+            };
+            Osk(inner).read_text_input();
+            true
+        });
         // 입력 모드 구독이 화면 키보드를 셸이 끝날 때까지 붙든다(main은 Osk를 들고 있지 않는다)
         let on_mode = osk.clone();
         mode::watch(move |mode| on_mode.mode_changed(mode));
@@ -207,10 +205,6 @@ impl Osk {
     fn mode_changed(&self, mode: InputMode) {
         self.read_text_input();
         self.decide(|rules| rules.mode(mode));
-        self.read_every(match mode {
-            InputMode::Touch => READ_TOUCH,
-            InputMode::Pointer => READ_POINTER,
-        });
     }
 
     /// 컴포지터가 알린 글 입력 소식을 받은 차례로 규칙에 넣는다 (꺼졌다 바로 켜지면 숨기려던 것을 그만둔다)
@@ -230,19 +224,6 @@ impl Osk {
         if self.0.keyboard.is_revealed() {
             self.0.keyboard.set_candidates(candidates);
         }
-    }
-
-    fn read_every(&self, interval: Duration) {
-        let weak = Rc::downgrade(&self.0);
-        let timer = glib::timeout_add_local(interval, move || {
-            let Some(inner) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            Osk(inner).read_text_input();
-            glib::ControlFlow::Continue
-        });
-        cancel(&self.0.reader);
-        self.0.reader.replace(Some(timer));
     }
 
     /// 규칙에 따라 띄우거나 숨긴다
@@ -272,7 +253,6 @@ impl Osk {
         if !inner.keyboard.is_revealed() {
             inner.keyboard.reveal();
             inner.compositor.show_candidates(true);
-            self.read_every(READ_TYPING);
         }
         self.apply_input_region();
         set_inset(inner.keyboard.heights().1);
@@ -301,8 +281,6 @@ impl Osk {
         }
         inner.keyboard.conceal();
         inner.compositor.show_candidates(false);
-        // 포인터 모드가 되어 숨은 것이면 바로 뒤에 mode_changed가 더 늦춘다
-        self.read_every(READ_TOUCH);
         self.apply_input_region();
         set_inset(0);
     }

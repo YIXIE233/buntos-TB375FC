@@ -115,6 +115,11 @@ impl CompositorKeyboard {
         self.flush();
     }
 
+    /// Calls `listener` when text input news may wait for [`Self::take_text_input`]. false ends it (events.rs)
+    pub fn connect_events(&self, listener: impl Fn() -> bool + 'static) {
+        crate::events::watch(&self.0.connection, listener);
+    }
+
     /// GTK가 소켓에서 읽어 둔 이벤트를 처리하고, 그사이 받은 글 입력 소식을 받은 차례로 돌려준다
     pub fn take_text_input(&self) -> Vec<TextInputEvent> {
         let mut events = self.0.events.borrow_mut();
