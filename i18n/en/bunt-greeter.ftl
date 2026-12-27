@@ -101,3 +101,7 @@ lock-media-play = Play
 lock-media-pause = Pause
 lock-media-next = Next
 lock-media-previous = Previous
+# The battery level after a charger was plugged in during a sleep
+lock-charge-charging = Charging
+lock-charge-slow = Charging slowly
+lock-charge-full = Fully charged

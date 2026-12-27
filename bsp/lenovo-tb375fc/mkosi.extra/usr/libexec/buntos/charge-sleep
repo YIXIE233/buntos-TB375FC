@@ -30,6 +30,12 @@ the ExecStart of systemd-suspend.service:
 - A port that wakes the system again and again is muted: for a time it cannot wake it. The
   time starts at 10 seconds and doubles up to 10 minutes. Without a charger the alarm
   ends it. What the port has to say is handled in each wake.
+- A charger that is plugged in while the system sleeps without one shows the battery level on
+  the built-in screen for 5 seconds, as on a phone, then the system sleeps on. This job only
+  asks for it in /run/buntos/charge-view: the compositor turns the screen on and off
+  (comp/src/charge_view.rs) and the lock screen draws it (greeter/src/lock/charge.rs). With a
+  closed lid the screen stays off. A touch or a key in that time ends the job. The system
+  sleeps only when the screen is off again: with the screen on, a sleep can reset the tablet.
 - The job leaves in /run/buntos/woke whether a "person" ended it or something "other".
   The lock screen starts the face check only for a person.
 - A press while the system goes to sleep must stop the suspend, or the screen stays
@@ -131,6 +137,25 @@ SW_LID = 0
 WOKE = "/run/buntos/woke"
 PERSON = ("key", "power key", "lid", "input", "finger")
 
+# Asks the compositor and the lock screen for the battery level: "show <percent> <charging,
+# slow or full>". "end": a person ended the job, so the screen stays on and shows the lock
+# screen. No file: the screen goes off
+VIEW = "/run/buntos/charge-view"
+PANEL = "/sys/class/drm/card*-DSI-*"
+# How long the level is to be seen. The compositor turns the light on this long after the screen
+VIEW_S = 5.0
+VIEW_LIGHT_S = 0.4
+# Wait this long for the screen to come on, and to go off
+VIEW_ON_WAIT_S = 2.0
+VIEW_OFF_WAIT_S = 4.0
+# It must be off for this long: the compositor can just have begun to turn it on
+VIEW_OFF_S = 0.5
+# A loose plug does not light the screen again and again
+VIEW_AGAIN_S = 10
+# A charger gets this long to agree on more than USB gives (0.5 A) before it counts as slow
+SLOW_AFTER_S = 3.0
+SLOW_UA = 500000
+
 # The USB-C port. Its chip wakes the system for each message, and two interrupts of the
 # charger come with a plug and an unplug
 INTERRUPTS = "/proc/interrupts"
@@ -159,6 +184,9 @@ MUTE_MAX_S = 600
 
 EV_KEY = 0x01
 EV_REL = 0x02
+EV_ABS = 0x03
+BTN_TOUCH = 0x14a
+ABS_MT_TRACKING_ID = 0x39
 KEY_POWER = 116
 # Bus types of input devices that a person brings: USB and Bluetooth
 OUTER_BUSES = (0x03, 0x05)
@@ -345,6 +373,81 @@ class People:
             self.drop(e)
 
 
+class Touch:
+    """Sees a finger or the pen on the tablet itself, while the battery level is shown"""
+
+    def __init__(self):
+        self.fds = []
+        base = "/sys/class/input"
+        for e in os.listdir(base) if os.path.isdir(base) else []:
+            if not e.startswith("event") or not read(
+                    f"{base}/{e}/device/capabilities/abs", "0").strip("0 "):
+                continue
+            try:
+                self.fds.append(os.open(f"/dev/input/{e}", os.O_RDONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+
+    def touched(self):
+        touched = False
+        for fd in self.fds:
+            while True:
+                try:
+                    data = os.read(fd, EVENT.size * 64)
+                except OSError:
+                    break
+                if not data:
+                    break
+                for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                    _, _, etype, code, value = EVENT.unpack_from(data, i)
+                    touched |= (etype == EV_KEY and code == BTN_TOUCH and value == 1 or
+                                etype == EV_ABS and code == ABS_MT_TRACKING_ID and value >= 0)
+        return touched
+
+    def close(self):
+        for fd in self.fds:
+            os.close(fd)
+
+
+def panel_on():
+    """Whether the built-in screen is on, or None without one"""
+    panels = glob.glob(PANEL)
+    if not panels:
+        return None
+    return any(read(p + "/enabled") == "enabled" and read(p + "/dpms") == "On" for p in panels)
+
+
+def set_view(text):
+    try:
+        os.makedirs(os.path.dirname(VIEW), exist_ok=True)
+        with open(VIEW + ".new", "w") as f:
+            f.write(text + "\n")
+        os.replace(VIEW + ".new", VIEW)
+        return True
+    except OSError as e:
+        log(f"write {VIEW}: {e.strerror}")
+        return False
+
+
+def end_view():
+    try:
+        os.unlink(VIEW)
+    except OSError:
+        pass
+
+
+def charge_text(since):
+    """What to show, `since` seconds after the plug was seen"""
+    level = read(GAUGE + "/capacity")
+    if read(CHG + "/status") == "Full" or level == "100":
+        kind = "full"
+    else:
+        limit = read(CHG + "/input_current_limit")
+        slow = since >= SLOW_AFTER_S and limit.isdigit() and int(limit) <= SLOW_UA
+        kind = "slow" if slow and not pump_on() else "charging"
+    return f"show {level} {kind}"
+
+
 def boottime():
     """Seconds since the boot, with the time asleep"""
     return time.clock_gettime(time.CLOCK_BOOTTIME)
@@ -474,6 +577,9 @@ class Job:
         self.people.acted()
         self.port = Port()
         self.test = load_test()
+        # A charger came by the port, and its level was not shown yet
+        self.plugged = False
+        self.viewed_at = None
 
     def pressed(self):
         """The power key or the lid since the job began, or None"""
@@ -505,9 +611,77 @@ class Job:
         """A dock came while the lid is closed: it can make a clamshell"""
         return self.port.new_dock() and self.lid.closed
 
-    def port_quiet(self):
+    def can_view(self):
+        """Whether the battery level can be shown. A screen that is on now is on for something
+        else (comp/src/media.rs)"""
+        return (panel_on() is False and not self.lid.closed and
+                read(GAUGE + "/capacity").isdigit() and
+                (self.viewed_at is None or boottime() - self.viewed_at >= VIEW_AGAIN_S))
+
+    def view(self):
+        """Shows the battery level. Returns why the job ends, or None when the system can sleep
+        again: the screen is off"""
+        if not self.can_view():
+            return None
+        disarm_alarm()
+        self.viewed_at = boottime()
+        self.people.acted()
+        touch = Touch()
+        start = time.monotonic()
+        text = charge_text(0)
+        why = lit = None
+        try:
+            if not set_view(text):
+                return None
+            log("view: " + text + ", " + state())
+            while True:
+                why = self.pressed()
+                # The screen is on and the lid open: the keys of the cover count too
+                if why is None and (touch.touched() or self.people.acted(inner=True)):
+                    why = "input"
+                if why:
+                    set_view("end")
+                    return why
+                if test_over(self.test):
+                    return "test"
+                now = time.monotonic()
+                if lit is None and panel_on():
+                    lit = now
+                if lit is None and now - start >= VIEW_ON_WAIT_S:
+                    log("view: the screen did not come on")
+                    break
+                if lit is not None and now - lit >= VIEW_LIGHT_S + VIEW_S:
+                    break
+                if self.lid.closed or not charger_in():
+                    break
+                new = charge_text(now - start)
+                if new != text:
+                    text = new
+                    set_view(text)
+                time.sleep(LOOK_S)
+        finally:
+            touch.close()
+            if why is None:
+                end_view()
+        start = off = time.monotonic()
+        while True:
+            why = self.person()
+            if why:
+                return why
+            now = time.monotonic()
+            if panel_on():
+                off = now
+            if now - off >= VIEW_OFF_S:
+                return None
+            if now - start >= VIEW_OFF_WAIT_S:
+                # Not safe to sleep. The end of the job gives the screen back to the compositor
+                return "the screen stays on"
+            time.sleep(LOOK_S)
+
+    def port_quiet(self, plain=False):
         """The port ended a sleep. Waits until it is quiet, with the screens off. Returns why
-        the job ends, or None when the system can sleep again"""
+        the job ends, or None when the system can sleep again. `plain`: there was no charger.
+        "charger" then says that one came and that its level can be shown at once"""
         self.port.spoke()
         # The alarm of this job is not needed now, and would look like another one
         disarm_alarm()
@@ -525,6 +699,8 @@ class Job:
             others = self.port.others()
             if others:
                 return "finger" if FINGER in others else "other"
+            if plain and can_watch() and self.can_view():
+                return "charger"
             now = time.monotonic()
             port = self.port.counts()[0]
             if port != count:
@@ -734,6 +910,7 @@ def plain(job, watchable=True):
         foreign = read(RTC + "/wakealarm") if muted else ""
         if muted and not (foreign.isdigit() and int(foreign) <= time.time() + muted):
             arm(math.ceil(muted))
+        job.plugged = False
         slept = suspend_guarded(job, busy)
         # The clock clears an alarm that has rung. If it is still set, another timer came first
         rang = armed and slept == "slept" and not read(RTC + "/wakealarm")
@@ -751,7 +928,9 @@ def plain(job, watchable=True):
                 return "plain"
         if slept not in ("port", "port stopped it"):
             return slept
-        why = job.port_quiet()
+        why = job.port_quiet(plain=True)
+        # The charger came just now, not in a time when the port was muted
+        job.plugged = why in (None, "charger")
         if why:
             return why
 
@@ -947,6 +1126,7 @@ def main():
     # Without this file (no job, or one that died) the lock screen counts on a person
     if os.path.exists(WOKE):
         os.unlink(WOKE)
+    end_view()
     job = Job(keys)
     watched = False
     why = "charger" if can_watch() else "unplugged"
@@ -954,7 +1134,8 @@ def main():
         while why in ("charger", "unplugged"):
             if why == "charger":
                 watched = True
-                why = watch(job)
+                plugged, job.plugged = job.plugged, False
+                why = (job.view() if plugged else None) or watch(job)
             else:
                 why = plain(job)
         tell_who(why)
@@ -964,6 +1145,9 @@ def main():
         why = "error"
         raise
     finally:
+        # "end" stays until the next job: the compositor keeps the screen on for the lock screen
+        if read(VIEW) != "end":
+            end_view()
         job.close()
         disarm()
         log(f"end: {why}, " + state())

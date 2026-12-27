@@ -1,4 +1,4 @@
-# buntOS 디자인 스펙 v0.6.55
+# buntOS 디자인 스펙 v0.6.56
 
 - 상태: 초안 (Draft)
 - 작성일: 2026-10-28
@@ -64,6 +64,7 @@
   - v0.6.53 (2026-12-27): Workspaces (section 11), their dots or numbers in the menu bar (section 4), the Window menu, and their settings (section 9). Differences from macOS (section 15). The trackpad has its own scroll speed (section 9)
   - v0.6.54 (2026-12-27): The overview of all windows (section 11), its choice for the swipes up and down (section 9). Differences from macOS (section 15)
   - v0.6.55 (2026-12-27): The agent terminal has one size on all screens (section 11)
+  - v0.6.56 (2026-12-27): The battery level on the lock screen when a charger is plugged in during a sleep (section 8)
 - 범위: buntOS가 직접 만든 화면(네이티브 UI). 지금은 `bunt-shell`(메뉴 막대, Dock, 모든 앱, 알림, 제어 센터, 배경화면, 데스크탑 항목, 화면 키보드, 인증 창, 얼굴 인식 확인 판, Wi-Fi 암호 창, Bluetooth 페어링 창, 로그아웃 확인 창, 강제 종료 창), `bunt-settings`(시스템 설정), `bunt-packages`(패키지 매니저), `bunt-greeter`(로그인 화면), `bunt-lock`(잠금 화면)이다. GNOME 앱처럼 가져온 앱은 이 스펙을 따르지 않는다.
 - 관련 문서: [설계안 5장 UI/UX](ARCHITECTURE.md#5-uiux-제2-목표)
 - 목적
@@ -728,6 +729,7 @@ macOS 26 Spotlight의 클립보드 기록을 따른다. buntOS에는 Spotlight�
   - 암호 칸은 붙여넣기(⌃V, 메뉴)를 받지 않는다. 자리를 비운 사이 세션 클립보드의 글을 암호로 넣어 보지 못하게 한다.
 - AI 에이전트는 잠금 화면을 읽지도 조작하지도 못한다(창 제목 `bunt-lock`, [설계안 5.4절](ARCHITECTURE.md#54-세션-화면-잠금-로그아웃-강제-종료)).
 - 얼굴을 등록하고 사용자 및 그룹에서 화면 잠금 해제를 켰으면 암호 칸 아래에 얼굴 기호가 있고, 화면을 깨우면 얼굴을 확인한다(17장).
+- A charger that is plugged in while the device sleeps shows the battery level for 5 seconds (`greeter/src/lock/charge.rs`, TB375FC): a ring on black in the middle, as wide as 57 % of the short side, with a bolt and the percentage inside and "Charging", "Charging slowly" or "Fully charged" below. The ring is green, red at 20 % and below, orange for a slow charger, and fills once. A touch or a key opens the lock screen, else the device sleeps on. Nothing shows with a closed lid, and nothing when "lock after" is "never".
 - 개발할 때는 `bunt-lock --preview`로 잠그지 않고 보통 창으로 모양을 본다.
 
 **로그아웃 확인 창** (`shell/src/session.rs`). macOS의 로그아웃 확인을 따른다.

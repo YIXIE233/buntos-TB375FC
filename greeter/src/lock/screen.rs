@@ -25,6 +25,7 @@ use crate::{
     WINDOW_TITLE,
     accounts::account_details,
     avatar, background,
+    charge::{self, Ring, Show},
     clock::clock,
     face::{self, Face},
     fingerprint::{self, Fingerprint},
@@ -104,6 +105,8 @@ pub struct LockScreen {
     fingerprint: RefCell<Option<Rc<Fingerprint>>>,
     /// What plays, with its buttons (media.rs)
     media: Rc<Media>,
+    /// Tells when a charger was plugged in during a sleep (charge.rs)
+    charger: RefCell<Option<gio::FileMonitor>>,
 }
 
 /// 화면 하나의 창
@@ -111,6 +114,8 @@ struct Screen {
     monitor: Option<gdk::Monitor>,
     window: gtk::ApplicationWindow,
     overlay: gtk::Overlay,
+    /// The battery level, while it is shown
+    ring: RefCell<Option<Ring>>,
 }
 
 /// 암호 칸이 있는 화면의 위젯
@@ -158,6 +163,7 @@ impl LockScreen {
             face: Face::new(tr_for_face),
             fingerprint: RefCell::default(),
             media,
+            charger: RefCell::default(),
         });
         let weak = Rc::downgrade(&screen);
         screen.face.on_match(move || {
@@ -233,6 +239,7 @@ impl LockScreen {
             monitor: monitor.cloned(),
             window: window.clone(),
             overlay: overlay.clone(),
+            ring: RefCell::default(),
         });
         if self.main.borrow().is_none() {
             self.build_main(&window, &overlay);
@@ -244,6 +251,58 @@ impl LockScreen {
                 window.set_default_size(1280, 800);
                 window.present();
             }
+        }
+    }
+
+    /// Shows the battery level while the suspend job asks for it (charge.rs)
+    pub fn watch_charger(self: &Rc<Self>, file: &str) {
+        let weak = Rc::downgrade(self);
+        let monitor = charge::watch(file, move |show| {
+            if let Some(screen) = weak.upgrade() {
+                screen.show_charge(show);
+            }
+        });
+        self.charger.replace(monitor);
+    }
+
+    /// On all screens: only the built-in one is on, and which one that is only the compositor knows
+    fn show_charge(self: &Rc<Self>, show: Show) {
+        for screen in self.screens.borrow().iter() {
+            let mut ring = screen.ring.borrow_mut();
+            match (show, ring.as_ref()) {
+                (Show::Level(charge), Some(ring)) => ring.set(&self.tr, charge),
+                (Show::Level(charge), None) => {
+                    let new = Ring::new();
+                    new.set(&self.tr, charge);
+                    // Over all that is there, also over the screen keyboard
+                    screen.overlay.add_overlay(&new);
+                    new.fill();
+                    ring.replace(new);
+                }
+                (Show::Dark, Some(ring)) => ring.darken(),
+                (Show::Lock, Some(_)) => {
+                    if let Some(old) = ring.take() {
+                        screen.overlay.remove_overlay(&old);
+                    }
+                }
+                (Show::Dark | Show::Lock, None) => {}
+            }
+        }
+        if show == Show::Dark {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(charge::DARK, move || {
+                if let Some(screen) = weak.upgrade() {
+                    // Not if a new charger shows its level meanwhile
+                    let dark = screen
+                        .screens
+                        .borrow()
+                        .iter()
+                        .any(|screen| screen.ring.borrow().as_ref().is_some_and(Ring::is_dark));
+                    if dark {
+                        screen.show_charge(Show::Lock);
+                    }
+                }
+            });
         }
     }
 

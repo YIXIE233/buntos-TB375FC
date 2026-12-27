@@ -265,9 +265,11 @@ impl BuntState {
                 self.idle.sleeping = true;
                 self.session.logind.darken_screen(true);
                 self.lock_before_sleep();
+                self.watch_charger();
             }
             logind::Event::PrepareForSleep(false) => {
                 self.idle.sleeping = false;
+                self.idle.charge_view = Default::default();
                 self.idle.resumed_at = Some(Instant::now());
                 self.session.logind.take_sleep_inhibitor();
                 self.session.logind.darken_screen(false);

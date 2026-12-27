@@ -95,3 +95,7 @@ lock-media-play = 재생
 lock-media-pause = 일시 정지
 lock-media-next = 다음
 lock-media-previous = 이전
+# The battery level after a charger was plugged in during a sleep
+lock-charge-charging = 충전 중
+lock-charge-slow = 저속 충전 중
+lock-charge-full = 충전 완료됨

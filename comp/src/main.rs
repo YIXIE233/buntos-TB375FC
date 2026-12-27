@@ -14,6 +14,7 @@ mod auto_rotate;
 mod background_effect;
 mod blur;
 mod caps_lock;
+mod charge_view;
 mod clipboard;
 mod config;
 mod cursor;

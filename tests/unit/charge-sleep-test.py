@@ -29,7 +29,8 @@ RESUME_S = 0.3
 class Tablet:
     top = None
 
-    def __init__(self, charger=False, dock=False, lid=False, pump=False, mouse=False):
+    def __init__(self, charger=False, dock=False, lid=False, pump=False, mouse=False,
+                 panel=False):
         self.root = pathlib.Path(tempfile.mkdtemp(dir=self.top))
         self.now = 1000.0
         self.asleep = 0.0
@@ -68,6 +69,18 @@ class Tablet:
         if mouse:
             self.input("event7", "Mouse", "0003")
         self.input("event3", "Cover keyboard", "0019")
+        # The compositor and the lock screen, as far as this job sees them
+        self.panel = panel
+        self.panel_at = None
+        self.panel_stuck = False
+        self.views = []
+        self.lit = 0.0
+        if panel:
+            self.input("event5", "Touchscreen", "0018")
+            self.file("sys/class/input/event5/device/capabilities/abs", "2658000 0")
+            self.file("sys/class/power_supply/mm8013/capacity", 63)
+            self.file("sys/class/power_supply/mt6375-charger/input_current_limit", 2000000)
+            self.screen(False)
         if dock:
             self.dock()
         self.interrupts()
@@ -77,6 +90,29 @@ class Tablet:
         path = self.root / path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"{value}\n")
+
+    def screen(self, on):
+        self.screen_on = on
+        self.file("sys/class/drm/card1-DSI-1/enabled", "enabled" if on else "disabled")
+        self.file("sys/class/drm/card1-DSI-1/dpms", "On" if on else "Off")
+
+    def compositor(self, seconds):
+        """Turns the screen on or off 0.3 seconds after the file asks for it"""
+        if not self.panel:
+            return
+        path = self.root / "run/buntos/charge-view"
+        view = path.read_text().strip() if path.exists() else None
+        if view and view not in self.views:
+            self.views.append(view)
+        if self.screen_on:
+            self.lit += seconds
+        want = view is not None and (self.screen_on or view.startswith("show"))
+        if want == self.screen_on or self.panel_stuck:
+            self.panel_at = None
+        elif self.panel_at is None:
+            self.panel_at = self.now + 0.3
+        elif self.now >= self.panel_at:
+            self.screen(want)
 
     def text(self, path):
         return (self.root / path).read_text().strip()
@@ -196,6 +232,7 @@ class Tablet:
     def suspend(self):
         self.sleeps += 1
         assert self.sleeps < 5000, "a fast loop"
+        assert not self.panel or not self.screen_on, "a sleep with the screen on"
         if self.fail:
             code = self.fail()
             self.interrupts()
@@ -227,9 +264,14 @@ class Tablet:
         code = re.sub('"(/(?:sys|proc|run|dev|var)/)', lambda m: f'"{self.root}{m[1]}', code)
         job = types.ModuleType("charge_sleep")
         exec(compile(code, str(JOB), "exec"), job.__dict__)
+
+        def awake(seconds):
+            self.run_until(self.now + seconds)
+            self.compositor(seconds)
+
         clock = types.SimpleNamespace(
             CLOCK_BOOTTIME=0, time=lambda: self.now, monotonic=lambda: self.now,
-            clock_gettime=lambda which: self.now, sleep=lambda s: self.run_until(self.now + s),
+            clock_gettime=lambda which: self.now, sleep=awake,
             strftime=lambda form: f"{self.now - 1000:9.2f}")
         job.time = clock
 
@@ -503,6 +545,134 @@ def a_charger_that_comes_is_watched_and_one_that_goes_is_not():
     same(t.run(), ("power key", "person", 0))
     assert "start: " in t.log and "unplugged: plain suspend" in t.log
     assert 15 <= t.sleeps <= 24, t.sleeps
+
+
+@test
+def a_charger_shows_the_battery_for_5_seconds_and_the_tablet_sleeps_on():
+    t = Tablet(panel=True)
+    t.at(1000, t.charger, True)
+    t.at(1060, t.key)
+    same(t.run(), ("power key", "person", 0))
+    same(t.views, ["show 63 charging"])
+    assert 5.4 <= t.lit <= 6.2, t.lit
+    assert not t.screen_on and t.asleep > 1040, t.asleep
+
+
+@test
+def each_new_plug_shows_it_and_a_check_does_not():
+    t = Tablet(panel=True)
+    t.at(100, t.charger, True)
+    t.at(700, t.charger, False)
+    t.at(800, t.charger, True)
+    t.at(1000, t.key)
+    t.run()
+    same(t.log.count("view: show"), 2)
+
+
+@test
+def a_charger_from_the_start_and_an_unplug_show_nothing():
+    t = Tablet(panel=True, charger=True)
+    t.at(100, t.charger, False)
+    t.at(200, t.key)
+    t.run()
+    same(t.views, [])
+
+
+@test
+def a_closed_lid_keeps_the_screen_off_for_a_charger():
+    t = Tablet(panel=True, lid=True)
+    t.at(100, t.charger, True)
+    t.at(200, t.key)
+    same(t.run(), ("power key", "person", 0))
+    same((t.views, t.lit), ([], 0.0))
+
+
+@test
+def a_lid_that_closes_ends_the_view():
+    t = Tablet(panel=True)
+    t.at(100, t.charger, True)
+    t.at(103, t.lid_to, True)
+    t.at(200, t.key)
+    t.run()
+    assert 1 < t.lit < 4, t.lit
+
+
+@test
+def a_touch_a_key_or_the_cover_in_the_view_ends_the_job_with_the_screen_on():
+    for what, args, end in (("move", (3, 0x39, 7, "event5"), "input"),
+                            ("move", (1, 0x14a, 1, "event5"), "input"),
+                            ("move", (1, 30, 1, "event3"), "input"),
+                            ("key", (), "key")):
+        t = Tablet(panel=True)
+        t.at(100, t.charger, True)
+        t.at(103, getattr(t, what), *args)
+        why, who, code = t.run()
+        assert why.startswith(end) and (who, code) == ("person", 0), why
+        same((t.text("run/buntos/charge-view"), t.screen_on), ("end", True))
+
+
+@test
+def a_finger_that_goes_or_moves_on_the_way_does_not():
+    t = Tablet(panel=True)
+    t.at(100, t.charger, True)
+    t.at(103, t.move, 3, 0x39, -1, "event5")
+    t.at(103, t.move, 3, 0x35, 900, "event5")
+    t.at(200, t.key)
+    same(t.run(), ("power key", "person", 0))
+
+
+@test
+def a_charger_that_goes_in_the_view_ends_it():
+    t = Tablet(panel=True)
+    t.at(100, t.charger, True)
+    t.at(103, t.charger, False)
+    t.at(300, t.key)
+    same(t.run(), ("power key", "person", 0))
+    assert t.lit < 4 and "unplugged: plain suspend" in t.log, t.lit
+
+
+@test
+def a_loose_plug_does_not_light_the_screen_again_and_again():
+    t = Tablet(panel=True)
+    for i in range(20):
+        t.at(100 + i, t.charger, i % 2 == 0)
+    t.at(400, t.key)
+    t.run()
+    assert t.log.count("view: show") <= 2, t.log.count("view: show")
+
+
+@test
+def without_a_compositor_that_shows_it_the_tablet_sleeps_on():
+    t = Tablet(panel=True)
+    t.panel_stuck = True
+    t.at(100, t.charger, True)
+    t.at(200, t.key)
+    same(t.run(), ("power key", "person", 0))
+    assert "the screen did not come on" in t.log
+
+
+@test
+def a_screen_that_stays_on_ends_the_job_and_nothing_sleeps():
+    t = Tablet(panel=True)
+    t.at(100, t.charger, True)
+    t.at(105, setattr, t, "panel_stuck", True)
+    same(t.run(), ("the screen stays on", "other", 0))
+
+
+@test
+def a_slow_charger_and_a_full_battery_are_told():
+    t = Tablet(panel=True)
+    t.file("sys/class/power_supply/mt6375-charger/input_current_limit", 500000)
+    t.at(100, t.charger, True)
+    t.at(200, t.key)
+    t.run()
+    same(t.views, ["show 63 charging", "show 63 slow"])
+    t = Tablet(panel=True)
+    t.file("sys/class/power_supply/mm8013/capacity", 100)
+    t.at(100, t.charger, True)
+    t.at(200, t.key)
+    t.run()
+    same(t.views, ["show 100 full"])
 
 
 @test

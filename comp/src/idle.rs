@@ -339,6 +339,10 @@ pub struct Idle {
     pub resumed_at: Option<Instant>,
     /// 전원 키가 누름과 뗌을 바로 알리게 해 두었다 (전원 메뉴를 쓰고 키를 가진 동안)
     pub press_report: Option<PressReport>,
+    /// The battery level on the built-in screen, for a charger that came during a sleep (charge_view.rs)
+    pub charge_view: crate::charge_view::View,
+    /// The timer that looks for that charger runs
+    pub charge_timer: bool,
     /// The connectors that lost their monitor while the screens were off, and when
     gone: HashMap<String, Instant>,
 }
@@ -383,6 +387,8 @@ impl Default for Idle {
             sleeping: false,
             resumed_at: None,
             press_report: None,
+            charge_view: Default::default(),
+            charge_timer: false,
             gone: HashMap::new(),
         }
     }

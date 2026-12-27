@@ -2945,6 +2945,67 @@ impl BuntState {
         self.lock_when_blanked();
     }
 
+    /// From the start of a sleep to its end: looks whether the battery level is asked for (charge_view.rs)
+    pub(crate) fn watch_charger(&mut self) {
+        if std::mem::replace(&mut self.idle.charge_timer, true) {
+            return;
+        }
+        let timer = self.loop_handle.insert_source(
+            Timer::from_duration(crate::charge_view::LOOK),
+            |_, _, state| {
+                if !state.idle.sleeping {
+                    state.idle.charge_timer = false;
+                    return TimeoutAction::Drop;
+                }
+                state.charge_view_step();
+                TimeoutAction::ToDuration(crate::charge_view::LOOK)
+            },
+        );
+        if let Err(err) = timer {
+            tracing::warn!("failed to watch for a charger: {}", err.error);
+            self.idle.charge_timer = false;
+        }
+    }
+
+    fn charge_view_step(&mut self) {
+        use crate::charge_view::{Act, Asked, FILE, asked};
+        let mut asked = asked(std::fs::read_to_string(FILE).ok().as_deref());
+        // The lid turns the screen off by itself. Only the lock screen can draw the level, and before idle_blank the
+        // screen is still on for something else
+        if self.lid.closed
+            || self.idle.dark
+            || !self.idle.blanked
+            || !self.session_lock.is_locked()
+            || !self.backend.session.is_active()
+        {
+            asked = Asked::Nothing;
+        }
+        let Some(crtc) = self
+            .backend
+            .outputs
+            .iter()
+            .find(|(_, surface)| surface.builtin)
+            .map(|(crtc, _)| *crtc)
+        else {
+            return;
+        };
+        let (view, act) = self.idle.charge_view.step(asked, Instant::now());
+        if view != self.idle.charge_view {
+            tracing::info!("charge view: {act:?}");
+        }
+        self.idle.charge_view = view;
+        match act {
+            Some(Act::ScreenOn) => {
+                self.set_output_power(crtc, true);
+                self.queue_redraw(crtc);
+            }
+            Some(Act::LightOn) => self.session.darken_screen(false),
+            Some(Act::LightOff) => self.session.darken_screen(true),
+            Some(Act::ScreenOff) => self.set_output_power(crtc, false),
+            None => {}
+        }
+    }
+
     /// 쓰지 않을 때 끈 화면을 켠다. 덮개가 닫혀 있으면 내장 화면은 켜지 않는다 (lid.rs가 정한다)
     pub(crate) fn idle_wake(&mut self) {
         self.idle.last_input = Instant::now();

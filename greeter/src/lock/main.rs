@@ -18,6 +18,7 @@ mod accounts;
 mod avatar;
 #[path = "../background.rs"]
 mod background;
+mod charge;
 #[path = "../clock.rs"]
 mod clock;
 mod face;
@@ -62,10 +63,12 @@ fn main() -> glib::ExitCode {
         None => false,
         Some("--preview") => true,
         _ => {
-            eprintln!("usage: bunt-lock [--preview]");
+            eprintln!("usage: bunt-lock [--preview [file with the battery level (charge.rs)]]");
             return glib::ExitCode::from(2);
         }
     };
+    let charge = args.next().filter(|_| preview);
+    let charge = charge.unwrap_or_else(|| charge::FILE.into());
     let app = gtk::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -80,6 +83,7 @@ fn main() -> glib::ExitCode {
         if preview {
             let screen = LockScreen::new(app, tr.clone(), None);
             screen.add_screen(None);
+            screen.watch_charger(&charge);
             // Nothing else keeps it here: the real lock holds it in the signals of SessionLock
             std::mem::forget(screen);
         } else {
@@ -106,6 +110,7 @@ fn lock(app: &gtk::Application, tr: &Rc<Translations>) {
     lock.connect_monitor(move |monitor| on_monitor.add_screen(Some(monitor)));
     let on_locked = screen.clone();
     lock.connect_locked(move || on_locked.locked());
+    screen.watch_charger(charge::FILE);
     lock.connect_failed(|| {
         // 컴포지터가 받지 않았다(다른 잠금 화면이 화면을 쥐고 있다). 화면은 컴포지터가 잠근 채로 둔다
         eprintln!("bunt-lock: the compositor refused the lock");
@@ -231,6 +236,9 @@ mod tests {
                 "lock-media-pause",
                 "lock-media-next",
                 "lock-media-previous",
+                "lock-charge-charging",
+                "lock-charge-slow",
+                "lock-charge-full",
             ] {
                 assert_ne!(tr.get(id), id, "{language} has no {id}");
             }
