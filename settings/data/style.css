@@ -13,8 +13,6 @@ window.sheet,
 window.sheet.background {
   background: var(--content-bg);
   color: var(--label);
-  font-family: var(--font-family);
-  font-size: var(--text-body);
 }
 
 /* 사이드바 */
@@ -187,6 +185,11 @@ list.settings-group > row.activatable:active {
 .row-value {
   font-size: var(--text-body);
   caret-color: transparent;
+}
+
+/* GTK has no rule of its own for this class (libadwaita has): digits of one width for the running clock */
+.numeric {
+  font-feature-settings: "tnum";
 }
 
 .row-symbol {

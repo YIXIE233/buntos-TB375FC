@@ -205,3 +205,15 @@
   --osk-key-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
   --osk-preview-bg: rgb(99, 99, 102);
 }
+
+/* The font of every window, in one place. GTK itself falls back to 11pt (14.67px), between body and title */
+window {
+  font-family: var(--font-family);
+  font-size: var(--text-body);
+}
+
+/* The GTK theme sets `font: initial` here, so menus and lists do not take the size from the window */
+popover.background {
+  font-family: inherit;
+  font-size: var(--text-body);
+}

@@ -19,8 +19,6 @@ window.greeter.background {
   /* 배경화면을 읽지 못했을 때의 바탕 */
   background: var(--menubar-solid);
   color: var(--on-wallpaper);
-  font-family: var(--font-family);
-  font-size: var(--text-body);
 }
 
 .greeter-dim {
@@ -225,6 +223,11 @@ button.greeter-power:hover {
 
 .setup-badge.setup-badge-wifi {
   background-image: linear-gradient(to bottom, color-mix(in srgb, var(--blue) 75%, white), var(--blue));
+}
+
+/* The menus of the card have the size of its text */
+.setup-card popover.background {
+  font-size: var(--text-title3);
 }
 
 .setup-title {
