@@ -496,7 +496,7 @@ impl ClipboardPanel {
         let this = self.clone();
         let typed = query.clone();
         search.connect_search_changed(move |search| {
-            typed.replace(search.text().trim().to_lowercase());
+            typed.replace(launcher::typed_query(search));
             this.filter_changed();
         });
         // 검색 칸의 Enter는 고른 항목을 복사한다. 눌린 키는 key_pressed가 먼저 받지만 입력기를 거친 Enter는 여기로 온다
@@ -632,6 +632,14 @@ impl ClipboardPanel {
     }
 
     fn pick_selected(&self) {
+        // The change of the last letter can still be on its way: the selection would be the one before it
+        let late = self.0.view.borrow().as_ref().is_some_and(|view| {
+            let query = launcher::typed_query(&view.search);
+            view.query.replace(query.clone()) != query
+        });
+        if late {
+            self.filter_changed();
+        }
         let selected = {
             let view = self.0.view.borrow();
             view.as_ref()

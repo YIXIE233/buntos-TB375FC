@@ -657,7 +657,7 @@ impl Launcher {
         let changed = refresh.clone();
         let typed = query.clone();
         search.connect_search_changed(move |search| {
-            *typed.borrow_mut() = search.text().trim().to_lowercase();
+            *typed.borrow_mut() = typed_query(search);
             changed();
         });
         // 칩은 하나만 고른다. 고른 칩을 다시 누르면 고르지 않은 상태로 돌아간다
@@ -711,7 +711,10 @@ impl Launcher {
         // 검색 칸의 Enter는 보이는 첫 앱을 연다
         let this = self.clone();
         let listed = apps.clone();
-        search.connect_activate(move |_| {
+        let typed = query.clone();
+        search.connect_activate(move |search| {
+            // The change of the last letter can still be on its way
+            *typed.borrow_mut() = typed_query(search);
             if let Some(app) = (0..listed.len())
                 .find(|&index| matches(index))
                 .and_then(|index| listed.get(index))
@@ -856,7 +859,10 @@ pub fn focus_search(window: &gtk::ApplicationWindow, search: &gtk::SearchEntry) 
 /// - 터치 모드: 칸을 눌러야 포커스를 받고, 패널에 키를 모으지 않는다. 칸에 포커스가 있거나 키를 모으면 GTK가 패널을 띄울 때부터 글 입력을
 ///   켜 둔다. 그러면 칸과 같은 줄의 단추를 누른 손가락이 칸을 누른 것으로 쳐져(앱이 글 입력을 다시 켠 것과 글 커서 자리로 가린다,
 ///   comp/src/osk.rs) 화면 키보드가 패널을 가린다. 터치 모드에는 물리 키보드가 없으므로 키를 모을 일도 없다
+///
+/// The list follows each letter: GTK waits 150 ms by itself, but to filter these short lists is cheap
 pub fn prepare_search(window: &gtk::ApplicationWindow, search: &gtk::SearchEntry) {
+    search.set_search_delay(0);
     if !window.has_css_class(TOUCH_CLASS) {
         search.set_key_capture_widget(Some(window));
         return;
@@ -871,6 +877,11 @@ pub fn prepare_search(window: &gtk::ApplicationWindow, search: &gtk::SearchEntry
         }
     });
     search.add_controller(press);
+}
+
+/// What the search entry looks for now
+pub fn typed_query(search: &gtk::SearchEntry) -> String {
+    search.text().trim().to_lowercase()
 }
 
 pub fn separator() -> gtk::Separator {
