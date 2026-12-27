@@ -202,16 +202,12 @@ impl BuntState {
         if prefs.sideways == SidewaysAction::Workspaces && self.workspaces.count == 1 {
             prefs.sideways = SidewaysAction::Off;
         }
-        // The opposite of the swipe that opened the overview closes it. The windows do not get the other ones
+        // Up and down both close the open overview. The windows do not get the other swipes
         if self.overview_takes_input() {
             if prefs.sideways != SidewaysAction::Workspaces {
                 prefs.sideways = SidewaysAction::Off;
             }
-            (prefs.up, prefs.down) = if self.overview_opened_down() {
-                (VerticalAction::Overview, VerticalAction::Off)
-            } else {
-                (VerticalAction::Off, VerticalAction::Overview)
-            };
+            (prefs.up, prefs.down) = (VerticalAction::Overview, VerticalAction::Overview);
         }
         prefs
     }

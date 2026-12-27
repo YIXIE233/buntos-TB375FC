@@ -3,7 +3,7 @@
 
 //! The overview: all windows of the workspace side by side, and the workspaces in a row above them, as in Mission Control.
 //!
-//! - A swipe with three fingers opens it (System Settings > Trackpad, "Overview"), and the opposite one closes it. The
+//! - A swipe with three fingers opens it (System Settings > Trackpad, "Overview"), and one up or down closes it. The
 //!   windows follow the fingers on the way (gestures.rs).
 //! - A window that is clicked comes to the front, and a workspace that is clicked is shown: both close the overview. So do
 //!   Escape, a click on an empty place, and each window that gets the keyboard in another way (the Dock, a new app).
@@ -131,6 +131,17 @@ fn opens(start: f64, at: f64, speed: f64) -> bool {
     }
 }
 
+/// A swipe starts, `down` or up: whether the way down is the one that opens. From the desktop its own way opens the
+/// overview, and from the open overview its own way closes it. So up and down both close it, and back is back
+fn opens_down(is_open: bool, down: bool) -> bool {
+    down != is_open
+}
+
+/// How far it is open after the fingers moved by `by`, a part of the whole way down
+fn came_to(start: f64, opens_down: bool, by: f64) -> f64 {
+    start + if opens_down { by } else { -by }
+}
+
 /// The place of a window in the overview, on all screens together. It goes there from `from`
 struct Tile {
     window: Window,
@@ -195,7 +206,7 @@ impl Drag {
 pub struct Overview {
     /// None while it is closed
     motion: Option<Motion>,
-    /// It was opened with a swipe down, so a swipe up closes it
+    /// For the swipe that holds it: the way down opens it further, so the way up closes it (opens_down)
     down: bool,
     /// From left to right and from top to bottom
     tiles: Vec<Tile>,
@@ -414,10 +425,6 @@ impl BuntState {
                 .is_none_or(|surface| self.bar_of_surface(&surface).is_some())
     }
 
-    pub(crate) fn overview_opened_down(&self) -> bool {
-        self.overview.down
-    }
-
     fn overview_can_open(&self) -> bool {
         self.swipes_work()
             && self.exclusive_layer().is_none()
@@ -432,11 +439,11 @@ impl BuntState {
             if !self.overview_can_open() {
                 return false;
             }
-            self.overview.down = down;
             // An open menu holds the pointer and the keyboard
             self.close_menus_outside(None);
             self.agent_terminal_leaves();
         }
+        self.overview.down = opens_down(self.overview.wanted(), down);
         let start = self.overview.open(now);
         self.overview.press = None;
         self.overview.motion = Some(Motion::Held {
@@ -457,10 +464,11 @@ impl BuntState {
     /// The fingers moved by `by`, a part of the whole way down
     pub(crate) fn drag_overview(&mut self, by: f64) {
         let now = Instant::now();
-        let by = if self.overview.down { by } else { -by };
+        let down = self.overview.down;
         if let Some(Motion::Held { start, at, trail }) = &mut self.overview.motion {
-            *at = (*start + by).clamp(0.0, 1.0);
-            workspaces::note(trail, now, *start + by);
+            let to = came_to(*start, down, by);
+            *at = to.clamp(0.0, 1.0);
+            workspaces::note(trail, now, to);
             self.queue_redraw_all();
         }
     }
@@ -1215,6 +1223,20 @@ mod tests {
         assert!(opened(&slow, 161));
         // Fingers that rest and move a little do not
         assert!(!opened(&[(100, 20.0), (200, 20.0)], 400));
+    }
+
+    #[test]
+    fn up_and_down_both_close_it_and_back_is_back() {
+        // `by` is the way down, so a swipe up is negative
+        for (down, by) in [(false, -0.6), (true, 0.6)] {
+            let to = came_to(0.0, opens_down(false, down), by);
+            assert!(opens(0.0, to, 0.0), "opens: down {down}");
+            let to = came_to(1.0, opens_down(true, down), by);
+            assert!(!opens(1.0, to, 0.0), "closes: down {down}");
+            // The fingers went there and came back before they lifted
+            let to = came_to(1.0, opens_down(true, down), by * 0.1);
+            assert!(opens(1.0, to, 0.0), "stays: down {down}");
+        }
     }
 
     #[test]
