@@ -804,6 +804,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
                 state.auto_rotate.session_active = false;
                 // libinput tells the state of the switch again when the session comes back, but only if it is on
                 state.auto_rotate.tablet_mode = false;
+                state.input_devices.cover_back();
                 if let Some(floor) = &mut state.backend.frame_floor {
                     floor.release(Instant::now());
                 }
@@ -2387,6 +2388,9 @@ impl BuntState {
                 tracing::info!("lid {}", if closed { "closed" } else { "opened" });
                 self.lid.present = true;
                 self.lid.closed = closed;
+                if closed {
+                    self.cover_moved(false);
+                }
                 self.update_lid();
                 // 덮개를 여닫는 것도 사람이 한 일이다: 쓰지 않을 때 끈 화면을 깨운다
                 // A lid that closed during a sleep does not end it, so the screens stay off (idle_event)
@@ -2395,7 +2399,9 @@ impl BuntState {
                 }
             }
             if event.switch() == Some(Switch::TabletMode) {
-                self.auto_rotate.tablet_mode = event.switch_state() == SwitchState::On;
+                let on = event.switch_state() == SwitchState::On;
+                self.auto_rotate.tablet_mode = on;
+                self.cover_moved(on && !self.lid.closed);
             }
             return true;
         }

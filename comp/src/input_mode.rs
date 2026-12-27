@@ -28,19 +28,37 @@
 //!    디지타이저가 늘 붙어 있어, 세면 터치 모드가 되지 못한다
 //! 2. 하드웨어가 아니다. 키를 바꾸는 도구는 진짜 키보드를 뗀 뒤에도 가상 키보드를 남겨, 세면 터치 모드가 되지
 //!    못한다
+//!
+//! A keyboard cover that is folded behind the screen (SW_TABLET_MODE) stays attached, but its keys and its trackpad are
+//! off. So the keyboards and pointers that are a part of the device (lid::INTERNAL_PROPERTY) do not count then. Others,
+//! for example over Bluetooth, do. See [`Cover`] for the wait.
 
-use std::{ffi::OsStr, fmt, ops::RangeInclusive, path::Path};
+use std::{
+    ffi::OsStr,
+    fmt,
+    ops::RangeInclusive,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Deserializer};
 use smithay::{
     backend::{input::InputEvent, libinput::LibinputInputBackend, session::Session as _},
-    reexports::input::{Device as InputDevice, DeviceCapability},
+    reexports::{
+        calloop::timer::{TimeoutAction, Timer},
+        input::{Device as InputDevice, DeviceCapability},
+    },
 };
 
 use crate::{
     dbus::{self, Command},
+    lid,
     state::BuntState,
 };
+
+/// The switch also goes on about 0.5 s before the lid closes (measured on the TB375FC). Longer than this without a closed
+/// lid, and the cover is behind the screen
+const FOLDED_AFTER: Duration = Duration::from_millis(700);
 
 /// 글자 키 (linux/input-event-codes.h의 KEY_Q~KEY_P, KEY_A~KEY_L, KEY_Z~KEY_M). 키 코드는 자판 배열이 아니라
 /// 키의 자리로 정해지므로 AZERTY·한국어 키보드도 같다
@@ -121,6 +139,8 @@ pub struct DeviceTraits {
     pub touch: bool,
     /// uinput이 만든 가상 장치
     pub uinput: bool,
+    /// A part of the device, as the keyboard cover is (lid::INTERNAL_PROPERTY)
+    pub internal: bool,
 }
 
 impl DeviceTraits {
@@ -137,8 +157,16 @@ impl DeviceTraits {
             pointer: device.has_capability(DeviceCapability::Pointer),
             touch: device.has_capability(DeviceCapability::Touch),
             uinput: is_uinput(device),
+            internal: is_internal(device),
         }
     }
+}
+
+fn is_internal(device: &InputDevice) -> bool {
+    // As in is_uinput
+    unsafe { device.udev_device() }
+        .and_then(|udev| Some(udev.property_value(lid::INTERNAL_PROPERTY)? == "1"))
+        .unwrap_or(false)
 }
 
 fn is_uinput(device: &InputDevice) -> bool {
@@ -159,6 +187,8 @@ pub struct Role {
     /// 포인터 장치 (터치스크린은 빼다)
     pub pointer: bool,
     pub touchscreen: bool,
+    /// A part of the device
+    pub internal: bool,
 }
 
 impl Role {
@@ -171,6 +201,7 @@ impl Role {
             keyboard: traits.keyboard && traits.letters,
             pointer: traits.pointer && !traits.touch,
             touchscreen: traits.touch,
+            internal: traits.internal,
         }
     }
 
@@ -205,6 +236,17 @@ pub struct Census {
     pub touchscreens: usize,
 }
 
+/// Where the keyboard cover is
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Cover {
+    /// In front of the screen, closed, or there is none
+    #[default]
+    InFront,
+    /// The switch went on at this time. The cover is on its way behind the screen, or the lid closes
+    Moves(Instant),
+    Behind,
+}
+
 /// 붙어 있는 입력 장치와 알린 입력 모드. 장치는 libinput 장치이고, 시험은 다른 값(번호)을 쓴다
 pub struct InputDevices<D = InputDevice> {
     /// 세는 갈래가 있는 장치만 둔다
@@ -215,6 +257,7 @@ pub struct InputDevices<D = InputDevice> {
     queued: bool,
     /// 포인터 장치를 실제로 쓴 뒤 화면을 아직 누르지 않았다 (cursor_shown)
     pointer_used: bool,
+    cover: Cover,
 }
 
 impl<D: PartialEq> InputDevices<D> {
@@ -225,7 +268,39 @@ impl<D: PartialEq> InputDevices<D> {
             mode: setting.resolve(InputMode::Pointer),
             queued: false,
             pointer_used: false,
+            cover: Cover::InFront,
         }
+    }
+
+    /// The switch went on (SW_TABLET_MODE). True if the cover counts as folded at once: when the devices just came (login,
+    /// back from another virtual terminal), libinput tells how the cover is, and nothing moves. Else `cover_waited` is next
+    pub fn cover_leaves(&mut self, now: Instant) -> bool {
+        if self.cover != Cover::InFront {
+            return false;
+        }
+        let just_came = self.queued || self.devices.is_empty();
+        self.cover = if just_came {
+            Cover::Behind
+        } else {
+            Cover::Moves(now)
+        };
+        just_came
+    }
+
+    /// FOLDED_AFTER is over. True if the cover is behind the screen now, and not after an earlier move
+    pub fn cover_waited(&mut self, now: Instant) -> bool {
+        let behind = matches!(self.cover, Cover::Moves(since)
+            if now.saturating_duration_since(since) >= FOLDED_AFTER);
+        if behind {
+            self.cover = Cover::Behind;
+        }
+        behind
+    }
+
+    /// The switch went off, or the lid closed. True if the cover was behind the screen. After a closed lid only a new move
+    /// counts: when the lid opens the switch is still on for a moment, and a sleep can lose its change
+    pub fn cover_back(&mut self) -> bool {
+        std::mem::take(&mut self.cover) == Cover::Behind
     }
 
     /// 장치가 붙었다. 세는 갈래가 바뀌었으면 true. 같은 장치가 다시 붙으면 갈래를 새로 쓴다
@@ -270,12 +345,14 @@ impl<D: PartialEq> InputDevices<D> {
         self.cursor_shown() != before
     }
 
+    /// The devices that the person can use now
     pub fn census(&self) -> Census {
         self.devices
             .iter()
             .fold(Census::default(), |mut census, (_, role)| {
-                census.keyboards += usize::from(role.keyboard);
-                census.pointers += usize::from(role.pointer);
+                let works = !(role.internal && self.cover == Cover::Behind);
+                census.keyboards += usize::from(role.keyboard && works);
+                census.pointers += usize::from(role.pointer && works);
                 census.touchscreens += usize::from(role.touchscreen);
                 census
             })
@@ -344,6 +421,34 @@ impl BuntState {
         }
     }
 
+    /// SW_TABLET_MODE changed, or the lid closed (`behind` is false then)
+    pub fn cover_moved(&mut self, behind: bool) {
+        let changed = if behind {
+            let changed = self.input_devices.cover_leaves(Instant::now());
+            if !changed {
+                let timer = Timer::from_duration(FOLDED_AFTER);
+                let _ = self.loop_handle.insert_source(timer, |_, _, state| {
+                    if state.input_devices.cover_waited(Instant::now()) {
+                        state.cover_changed();
+                    }
+                    TimeoutAction::Drop
+                });
+            }
+            changed
+        } else {
+            self.input_devices.cover_back()
+        };
+        if changed {
+            self.cover_changed();
+        }
+    }
+
+    fn cover_changed(&mut self) {
+        self.queue_input_mode();
+        // The cursor of the trackpad comes or goes
+        self.queue_redraw_all();
+    }
+
     /// 이번 이벤트 묶음(시작할 때와 가상 터미널에서 돌아올 때는 모든 장치)이 끝난 뒤 모드를 정한다
     fn queue_input_mode(&mut self) {
         if std::mem::replace(&mut self.input_devices.queued, true) {
@@ -366,11 +471,15 @@ impl BuntState {
         }
         let census = self.input_devices.census();
         tracing::info!(
-            "input mode: {} ({} keyboards, {} pointing devices, {} touchscreens{})",
+            "input mode: {} ({} keyboards, {} pointing devices, {} touchscreens{}{})",
             self.input_mode().as_str(),
             census.keyboards,
             census.pointers,
             census.touchscreens,
+            match self.input_devices.cover {
+                Cover::Behind => "; the cover is behind the screen",
+                _ => "",
+            },
             match self.config.input.mode {
                 ModeSetting::Auto => "",
                 ModeSetting::Fixed(_) => "; fixed by comp.toml [input] mode",
@@ -392,6 +501,7 @@ mod tests {
         pointer: false,
         touch: false,
         uinput: false,
+        internal: false,
     };
     const MOUSE: DeviceTraits = DeviceTraits {
         keyboard: false,
@@ -399,6 +509,7 @@ mod tests {
         pointer: true,
         touch: false,
         uinput: false,
+        internal: false,
     };
     const TOUCHSCREEN: DeviceTraits = DeviceTraits {
         keyboard: false,
@@ -406,6 +517,7 @@ mod tests {
         pointer: false,
         touch: true,
         uinput: false,
+        internal: false,
     };
 
     fn role(keyboard: bool, pointer: bool, touchscreen: bool) -> Role {
@@ -413,6 +525,7 @@ mod tests {
             keyboard,
             pointer,
             touchscreen,
+            internal: false,
         }
     }
 
@@ -597,6 +710,92 @@ mod tests {
                 touchscreens: 1,
             }
         );
+    }
+
+    fn internal(traits: DeviceTraits) -> Role {
+        Role::of(DeviceTraits {
+            internal: true,
+            ..traits
+        })
+    }
+
+    /// The TB375FC with its cover: 1 is the touchscreen, 2 the keyboard, 3 the trackpad
+    fn with_cover() -> InputDevices<u32> {
+        let mut devices = InputDevices::new(ModeSetting::Auto);
+        devices.add(1, internal(TOUCHSCREEN));
+        devices.add(2, internal(KEYBOARD));
+        devices.add(3, internal(MOUSE));
+        assert_eq!(devices.settle(ModeSetting::Auto), None);
+        devices
+    }
+
+    #[test]
+    fn a_cover_behind_the_screen_is_touch_mode() {
+        let mut devices = with_cover();
+        let start = Instant::now();
+        assert!(!devices.cover_leaves(start));
+        // It could still be the lid that closes
+        assert!(!devices.cover_waited(start + Duration::from_millis(500)));
+        assert_eq!(devices.settle(ModeSetting::Auto), None);
+        assert!(devices.cover_waited(start + FOLDED_AFTER));
+        assert_eq!(devices.settle(ModeSetting::Auto), Some(InputMode::Touch));
+        // The switch tells the same again
+        assert!(!devices.cover_leaves(start + FOLDED_AFTER * 2));
+        assert_eq!(devices.settle(ModeSetting::Auto), None);
+        // In front again: at once
+        assert!(devices.cover_back());
+        assert_eq!(devices.settle(ModeSetting::Auto), Some(InputMode::Pointer));
+        assert!(!devices.cover_back());
+    }
+
+    #[test]
+    fn a_lid_that_closes_and_opens_changes_nothing() {
+        let mut devices = with_cover();
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        assert!(!devices.cover_leaves(start));
+        // The lid is closed 0.5 s later, and the wait ends after that
+        assert!(!devices.cover_back());
+        assert!(!devices.cover_waited(start + FOLDED_AFTER));
+        // The lid is open again, and only then the switch goes off
+        assert!(!devices.cover_waited(start + ms(9000)));
+        assert!(!devices.cover_back());
+        assert_eq!(devices.settle(ModeSetting::Auto), None);
+        // Folded back soon after another move: the wait of the first one does not count for the second
+        assert!(!devices.cover_leaves(start + ms(10_000)));
+        assert!(!devices.cover_back());
+        assert!(!devices.cover_leaves(start + ms(10_400)));
+        assert!(!devices.cover_waited(start + ms(10_700)));
+        assert!(devices.cover_waited(start + ms(11_100)));
+    }
+
+    #[test]
+    fn a_keyboard_or_mouse_of_its_own_counts_with_the_cover_behind() {
+        for own in [KEYBOARD, MOUSE] {
+            let mut devices = with_cover();
+            let start = Instant::now();
+            devices.cover_leaves(start);
+            devices.cover_waited(start + FOLDED_AFTER);
+            assert_eq!(devices.settle(ModeSetting::Auto), Some(InputMode::Touch));
+            assert!(devices.add(4, Role::of(own)));
+            assert_eq!(devices.settle(ModeSetting::Auto), Some(InputMode::Pointer));
+            assert!(devices.remove(&4));
+            assert_eq!(devices.settle(ModeSetting::Auto), Some(InputMode::Touch));
+        }
+    }
+
+    /// At login and after another virtual terminal libinput tells the switch together with the devices, in any order
+    #[test]
+    fn a_cover_that_was_behind_from_the_start_needs_no_wait() {
+        let mut devices = InputDevices::<u32>::new(ModeSetting::Auto);
+        assert!(devices.cover_leaves(Instant::now()));
+        devices.add(1, internal(TOUCHSCREEN));
+        devices.add(2, internal(KEYBOARD));
+        assert_eq!(devices.settle(ModeSetting::Auto), Some(InputMode::Touch));
+        let mut devices = with_cover();
+        devices.queued = true;
+        assert!(devices.cover_leaves(Instant::now()));
+        assert_eq!(devices.settle(ModeSetting::Auto), Some(InputMode::Touch));
     }
 
     /// 포인터 장치가 없으면 커서를 그리지 않는다
