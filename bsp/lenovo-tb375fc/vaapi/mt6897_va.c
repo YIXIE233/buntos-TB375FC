@@ -162,6 +162,7 @@ static const struct {
 struct config {
 	bool used;
 	VAProfile profile;
+	uint64_t seq;
 };
 
 struct surface {
@@ -170,6 +171,7 @@ struct surface {
 	int state;
 	int ctx;		/* the context that decodes into it, or -1 */
 	unsigned int ctx_gen;
+	uint32_t fourcc;	/* codec named by vaCreateContext() targets, or 0 */
 	int cap;		/* its capture buffer in that context, or -1 */
 	int fd;			/* the frame as a dma-buf, or -1 */
 	uint64_t own;		/* the memory behind fd is the surface's: a number of its own, or 0 */
@@ -301,6 +303,7 @@ struct driver {
 	char node[32];
 	unsigned int gen;
 	uint64_t owns;
+	uint64_t config_seq;
 	uint64_t ended;		/* when a context that had decoded something went away */
 	int panel;		/* tells whether the built-in screen is on, or -1 */
 	pthread_t idle;		/* takes the session from a context without work */
@@ -497,15 +500,25 @@ static int surface_own(VADriverContextP ctx, struct driver *d, struct surface *s
 	struct drm_panthor_bo_create bo = { .flags = DRM_PANTHOR_BO_WB_MMAP };
 	struct drm_prime_handle prime = { .flags = DRM_CLOEXEC | DRM_RDWR, .fd = -1 };
 	struct drm_gem_close gem = { 0 };
+	struct context *c = surface_context(d, s);
+	uint32_t fourcc = c ? c->fourcc : s->fourcc;
 	uint32_t lines = FRAME_LINES;
+	uint64_t best = 0;
 	int r, i;
 
 	if (!drm || drm->fd < 0)
 		return -1;
-	/* Nothing names the codec of a surface, but an application makes the configuration first */
-	for (i = 0; i < N_CONFIG; i++)
-		if (d->configs[i].used && profile_fourcc(d->configs[i].profile) == V4L2_PIX_FMT_H264)
-			lines = FRAME_LINES_H264;
+	/* Nothing names the codec of an unattached surface, so fall back to the newest open config */
+	if (!fourcc) {
+		for (i = 0; i < N_CONFIG; i++) {
+			if (d->configs[i].used && d->configs[i].seq >= best) {
+				best = d->configs[i].seq;
+				fourcc = profile_fourcc(d->configs[i].profile);
+			}
+		}
+	}
+	if (fourcc == V4L2_PIX_FMT_H264)
+		lines = FRAME_LINES_H264;
 	s->stride = up(s->width, FRAME_STRIDE);
 	s->lines = up(s->height, lines);
 	s->size = s->stride * s->lines * 3 / 2;
@@ -1806,6 +1819,7 @@ static VAStatus va_CreateConfig(VADriverContextP ctx, VAProfile profile, VAEntry
 			continue;
 		d->configs[i].used = true;
 		d->configs[i].profile = profile;
+		d->configs[i].seq = ++d->config_seq;
 		*id = ID_CONFIG + i;
 		st = VA_STATUS_SUCCESS;
 		break;
@@ -2091,11 +2105,9 @@ static VAStatus va_CreateContext(VADriverContextP ctx, VAConfigID config, int wi
 	struct driver *d = drv(ctx);
 	VAStatus st = VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
 	struct config *cfg;
-	int i;
+	int i, k;
 
 	(void)flag;
-	(void)targets;
-	(void)num_targets;
 	if (width < MIN_W || height < MIN_H || width > MAX_W || height > MAX_H)
 		return VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
 	pthread_mutex_lock(&d->lock);
@@ -2125,6 +2137,12 @@ static VAStatus va_CreateContext(VADriverContextP ctx, VAConfigID config, int wi
 		c->used = true;
 		c->last_use = now_ms();
 		c->gen = ++d->gen;
+		for (k = 0; targets && k < num_targets; k++) {
+			struct surface *s = get_surface(d, targets[k]);
+
+			if (s)
+				s->fourcc = c->fourcc;
+		}
 		*id = ID_CONTEXT + i;
 		if (c->fd >= 0)
 			idle_watch(d);
