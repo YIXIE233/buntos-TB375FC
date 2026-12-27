@@ -99,3 +99,67 @@ windowcontrols:hover > button.minimize:backdrop > image {
 windowcontrols:hover > button.maximize:backdrop > image {
   background-color: #28c840;
 }
+
+/* Chromium 계열(Helium, Chromium)의 "Use GTK" 모드. Chromium은 단추와 창 틀의 색을 GTK로 그려 가져가고, 자기
+   노드에 `chromium` 클래스를 붙인다. 그림을 16px로 고정하므로 여백까지 20px 원이 된다. 원을 배경 그림으로 그려
+   다른 앱과 같은 14px로 맞춘다. 같은 클래스를 되풀이한 것은 위의 상태별 규칙보다 앞서기 위해서다 */
+.chromium.chromium.chromium windowcontrols > button > image {
+  --light: #ff5f57;
+  border-radius: 0;
+  box-shadow: none;
+  background-color: transparent;
+  background-image: radial-gradient(circle, var(--light) 6.6px, transparent 7.1px);
+}
+
+.chromium.chromium.chromium windowcontrols > button.minimize > image {
+  --light: #febc2e;
+}
+
+.chromium.chromium.chromium windowcontrols > button.maximize > image {
+  --light: #28c840;
+}
+
+.chromium.chromium.chromium windowcontrols > button.close:active > image {
+  --light: #bf4942;
+}
+
+.chromium.chromium.chromium windowcontrols > button.minimize:active > image {
+  --light: #bf8e22;
+}
+
+.chromium.chromium.chromium windowcontrols > button.maximize:active > image {
+  --light: #1d9730;
+}
+
+.chromium.chromium.chromium windowcontrols > button:hover > image {
+  color: rgba(0, 0, 0, 0.55);
+}
+
+.chromium.chromium.chromium windowcontrols > button:backdrop:not(:hover) > image {
+  --light: rgba(0, 0, 0, 0.13);
+}
+
+/* GTK 기본 테마의 베이지색 창 틀 대신 무채색 */
+.chromium headerbar,
+.chromium headerbar:backdrop {
+  background: #ececec;
+}
+
+.chromium {
+  background-color: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  .chromium.chromium.chromium windowcontrols > button:backdrop:not(:hover) > image {
+    --light: rgba(255, 255, 255, 0.2);
+  }
+
+  .chromium headerbar,
+  .chromium headerbar:backdrop {
+    background: #1e1e1e;
+  }
+
+  .chromium {
+    background-color: #2c2c2c;
+  }
+}
