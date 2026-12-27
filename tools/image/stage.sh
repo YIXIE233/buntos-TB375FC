@@ -72,6 +72,9 @@ rust=(
 	# sudo와 관리자 인증의 PAM 모듈(face/pam, ADR-016 3단계). PAM은 다중 아키텍처 디렉터리에서 모듈을 찾는다. 쓰는
 	# PAM 서비스는 image/mkosi.extra/etc/pam.d/{sudo,sudo-i,polkit-1}이다
 	libpam_buntos_face.so "/usr/lib/$host-linux-gnu/security/pam_buntos_face.so"
+	# Colored window buttons in Electron apps: a GTK 3 module (theme/electron-buttons) that the session script names in
+	# GTK_MODULES. GTK looks for lib<name>.so in this directory
+	libbuntos_electron_buttons.so "/usr/lib/$host-linux-gnu/gtk-3.0/modules/libbuntos-electron-buttons.so"
 )
 elfs=()
 for ((i = 0; i < ${#rust[@]}; i += 2)); do
@@ -177,6 +180,8 @@ install -D -m 0644 "$repo/shell/data/org.buntos.shell.gschema.xml" \
 # 앱 창에 입히는 모양(창 단추 신호등). 세션 스크립트가 사용자 CSS에서 읽게 한다
 install -D -m 0644 "$repo/theme/gtk4-apps.css" "$stage/usr/share/buntos/gtk-4.0/buntos.css"
 install -D -m 0644 "$repo/theme/gtk3-apps.css" "$stage/usr/share/buntos/gtk-3.0/buntos.css"
+# The icons of these buttons for Electron apps, which do not read the CSS (theme/electron-buttons)
+python3 -I "$repo/tools/window-buttons/generate.py" "$stage/usr/share/icons/buntOS-buttons"
 # 기본 배경화면 (tools/wallpapers/generate.py). 만드는 데 몇 분 걸리므로 생성기가 바뀌었을 때만
 # 다시 만든다
 wallpapers="$build_root/wallpapers"

@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "buntos-electron-buttons"
+description = "GTK 3 module that gives Electron apps the colored window buttons of buntOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# GTK 3이 GTK_MODULES=buntos-electron-buttons로 읽는 모듈 (tools/image/stage.sh가 libbuntos-electron-buttons.so로 넣는다)
+name = "buntos_electron_buttons"
+crate-type = ["cdylib"]
+
+[dependencies]
+libc = "0.2"

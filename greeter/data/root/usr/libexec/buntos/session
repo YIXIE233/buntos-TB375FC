@@ -20,6 +20,9 @@ export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=buntOS:GNOME
 export XCURSOR_THEME=Adwaita
 export XCURSOR_SIZE=24
+# Colored window buttons in Electron apps, which do not read the CSS below: this GTK 3 module gives them the icon theme
+# buntOS-buttons (theme/electron-buttons)
+export GTK_MODULES="${GTK_MODULES:+$GTK_MODULES:}buntos-electron-buttons"
 # GTK의 렌더러(GSK_RENDERER)는 컴포지터가 자기 렌더러를 보고 정한다. CPU로 그리면 cairo를 주고, GPU가
 # 있으면 GTK가 고르게 둔다 (comp/src/gpu.rs). 여기서 정하면 컴포지터는 그 값을 그대로 물려준다
 

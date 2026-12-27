@@ -41,6 +41,9 @@ buntos-desktop /usr/share/applications/org.buntos.PackageManager.desktop
 buntos-desktop /usr/share/glib-2.0/schemas/org.buntos.shell.gschema.xml
 buntos-desktop /usr/share/buntos/gtk-4.0/buntos.css
 buntos-desktop /usr/share/buntos/gtk-3.0/buntos.css
+# Colored window buttons in Electron apps: the GTK 3 module and its icons (theme/electron-buttons)
+buntos-desktop /usr/lib/*-linux-gnu/gtk-3.0/modules/libbuntos-electron-buttons.so
+buntos-desktop /usr/share/icons/buntOS-buttons/*
 buntos-desktop /usr/share/backgrounds/buntos/*.png
 buntos-desktop /usr/share/sounds/buntos/index.theme
 buntos-desktop /usr/share/sounds/buntos/stereo/*.wav

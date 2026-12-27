@@ -374,6 +374,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "buntos-electron-buttons"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "buntos-faced"
 version = "0.1.0"
 dependencies = [

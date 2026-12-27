@@ -195,7 +195,7 @@ buntOS에서 잘 도는 앱을 만들 때 알아 둘 것을 모았다. buntOS는
 
 - **다크 모드**: `org.gnome.desktop.interface color-scheme`(`prefer-dark` 또는 `default`)이고, 포털의 설정(`org.freedesktop.appearance color-scheme`)으로도 읽는다. 사용자가 제어 센터에서 바로 바꾸므로 바뀌면 곧바로 따른다.
 - **글꼴**: UI는 Pretendard 11, 고정폭은 Noto Sans Mono CJK KR 11이고 Noto CJK가 있다. 글꼴 이름을 박지 말고 fontconfig의 `sans-serif`, `monospace`나 시스템 설정의 글꼴을 쓴다.
-- **창 단추**: GTK3·GTK4 앱에는 세션이 사용자 CSS(`~/.config/gtk-3.0/gtk.css`, `~/.config/gtk-4.0/gtk.css`)로 macOS 신호등 단추를 입힌다(`/usr/share/buntos/gtk-*/buntos.css`를 읽는다). 앱이 자기 CSS로 창 단추를 다시 그리면 이 모양이 사라진다.
+- **창 단추**: GTK3·GTK4 앱에는 세션이 사용자 CSS(`~/.config/gtk-3.0/gtk.css`, `~/.config/gtk-4.0/gtk.css`)로 macOS 신호등 단추를 입힌다(`/usr/share/buntos/gtk-*/buntos.css`를 읽는다). 앱이 자기 CSS로 창 단추를 다시 그리면 이 모양이 사라진다. An Electron app gets them with `titleBarOverlay`, from Electron 44 on. Buttons that an app draws in its own page stay as they are.
 - **흐림**: 반투명한 사이드바나 도구 막대 뒤를 흐리려면 `ext_background_effect_manager_v1`로 영역을 알린다. 컴포지터 설정에서 흐림이 꺼져 있으면 능력에 흐림이 없다고 알린다.
 - **커서**: `wp_cursor_shape_manager_v1`로 모양 이름을 고르는 것이 가장 낫다.
 - **소리**: XDG 소리 테마 `buntos`다. 이벤트 소리(libcanberra, GSound)는 `bell`, `message`, `message-new-instant`, `complete`, `dialog-information`, `dialog-warning`, `window-attention`, `system-ready` 같은 표준 이름으로 낸다.

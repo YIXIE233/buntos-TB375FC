@@ -151,7 +151,8 @@ for b in bins:
     if b in ("bunt-lock", "buntd-setup"):
         crate, target = "bunt-greeter", {"name": b, "kind": ["bin"]}
     elif b.endswith(".so"):
-        crate, target = "pam-buntos-face", {"name": "pam-buntos-face", "kind": ["cdylib"]}
+        crate = b[3:-3].replace("_", "-")
+        target = {"name": crate, "kind": ["cdylib"]}
     else:
         crate, target = b, {"name": b, "kind": ["bin"]}
     pkgs.setdefault(crate, []).append(target)
@@ -257,6 +258,12 @@ check "desktop은 fcitx5의 후보 부품과 그 라이브러리를 담는다" \
 	'grep -qx "/usr/lib/$(uname -m)-linux-gnu/fcitx5/libbuntosk.so" "$work/files.buntos-desktop" &&
 	 grep -qx /usr/share/fcitx5/addon/buntosk.conf "$work/files.buntos-desktop" &&
 	 [[ $(field "$(deb buntos-desktop)" Depends) == *"libfcitx5core7 (>= 5.1.12)"* ]]'
+check "desktop has the module and the icons for the window buttons of Electron apps, and does not depend on GTK 3 for them" \
+	'grep -qx "/usr/lib/$(uname -m)-linux-gnu/gtk-3.0/modules/libbuntos-electron-buttons.so" "$work/files.buntos-desktop" &&
+	 grep -qx /usr/share/icons/buntOS-buttons/index.theme "$work/files.buntos-desktop" &&
+	 [[ $(grep -c "^/usr/share/icons/buntOS-buttons/.*/window-[a-z]*-symbolic.png$" "$work/files.buntos-desktop") == 16 ]] &&
+	 grep -q "^export GTK_MODULES=.*buntos-electron-buttons" "$work/stage/usr/libexec/buntos/session" &&
+	 [[ $(field "$(deb buntos-desktop)" Depends) != *libgtk-3* ]]'
 # 기기의 apt는 Recommends도 깐다. fcitx5-pinyin의 fcitx5-pinyin-gui는 Qt WebEngine을 끌어오므로 그 자리를 채워 둔다
 # (image/mkosi.conf.d/25-input-method.conf)
 check "desktop은 이미지의 입력기 셋에 기대고, 병음의 사전 관리 창은 끌어오지 않는다" \
@@ -320,13 +327,13 @@ notice() { dpkg-deb --fsys-tarfile "$(deb "$1")" | tar -xO "./usr/share/doc/$1/T
 check "Rust 프로그램이 든 꾸러미 셋에 THIRD-PARTY-LICENSES(0644)가 있고 foot에는 없다" \
 	'for n in buntos-desktop buntos-agent buntos-face; do grep -q "^-rw-r--r-- .* ./usr/share/doc/$n/THIRD-PARTY-LICENSES$" "$work/list" || return 1; done &&
 	 ! grep -q "/usr/share/doc/buntos-foot/THIRD-PARTY-LICENSES" "$work/list"'
-check "같은 원문은 꾸러미에 한 번, 그 크레이트들은 모두(desktop: 크레이트 다섯과 shared·shared-b)" \
+check "같은 원문은 꾸러미에 한 번, 그 크레이트들은 모두(desktop: 크레이트 여섯과 shared·shared-b)" \
 	'notice buntos-desktop >"$work/n.desktop" &&
 	 [[ $(grep -c "^MIT shared text$" "$work/n.desktop") == 1 && $(grep -o "shared 1\.0\.0" "$work/n.desktop" | wc -l) == 1 &&
 	    $(grep -o "shared-b 2\.0\.0" "$work/n.desktop" | wc -l) == 1 &&
 	    $(grep -c "^Apache text of bunt-greeter$" "$work/n.desktop") == 1 ]] &&
-	 for c in bunt-comp bunt-shell bunt-settings bunt-packages bunt-greeter; do grep -q "dep-$c 0\.1\.0" "$work/n.desktop" || return 1; done &&
-	 [[ $(grep -c "^Apache text of " "$work/n.desktop") == 5 ]]'
+	 for c in bunt-comp bunt-shell bunt-settings bunt-packages bunt-greeter buntos-electron-buttons; do grep -q "dep-$c 0\.1\.0" "$work/n.desktop" || return 1; done &&
+	 [[ $(grep -c "^Apache text of " "$work/n.desktop") == 6 ]]'
 check "agent·face의 고지는 그 꾸러미 프로그램의 크레이트만" \
 	'notice buntos-agent >"$work/n.agent" && notice buntos-face >"$work/n.face" &&
 	 [[ $(grep -o "dep-[a-z-]* " "$work/n.agent" | LC_ALL=C sort | tr -d "\n") == "dep-bunt dep-bunt-access-helper dep-buntd-agent " ]] &&
