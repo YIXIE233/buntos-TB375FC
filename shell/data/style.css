@@ -903,6 +903,11 @@ popover.menu scrollbar.vertical slider {
   font-weight: 700;
 }
 
+/* The volume bar of the sound menu keeps the 10px of the title and the separators. The icon has 5px of its own */
+.extra-menu > .slider-row {
+  margin: 0 10px 0 5px;
+}
+
 .extra-value {
   font-weight: 400;
   color: var(--label-secondary);
@@ -1048,9 +1053,15 @@ button.extra-row:active,
   outline-offset: 1px;
 }
 
+/* The icon of the brightness bar is no button. It takes the room of the volume button, so that both bars start at the
+ * same place and are equally high (the panel of the volume and brightness keys) */
+.slider-row > image,
 button.slider-icon {
   min-width: 26px;
   min-height: 26px;
+}
+
+button.slider-icon {
   padding: 0;
   border: none;
   border-radius: 13px;
@@ -1195,8 +1206,9 @@ button.cc-control.small:checked:active,
   border-radius: 26px;
 }
 
+/* 36px in both modes: the bar is in the middle of its tile and does not move when the mode changes */
 .cc-control.wide .slider-row {
-  min-height: 26px;
+  min-height: 36px;
 }
 
 /* 두 막대의 아이콘을 이름의 왼쪽 끝과 같은 줄에 맞춘다 */
@@ -2079,6 +2091,10 @@ window.touch button.extra-row {
   min-height: 28px;
 }
 
+window.touch .extra-menu > .slider-row {
+  margin-left: 0;
+}
+
 window.touch .extra-title {
   min-height: 36px;
   padding-top: 0;
@@ -2102,6 +2118,7 @@ window.touch .slider-row scale > trough {
   background-clip: padding-box;
 }
 
+window.touch .slider-row > image,
 window.touch button.slider-icon {
   min-width: 36px;
   min-height: 36px;
