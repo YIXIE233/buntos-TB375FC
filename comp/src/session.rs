@@ -8,6 +8,7 @@
 //! - 로그아웃(macOS의 "<이름> 로그아웃…"): 셸의 확인 창(60초 뒤 자동)이나 ⌥⇧⌘Q로 시작한다. 모든 앱 창에 닫기를
 //!   요청하고, 다 닫히면 컴포지터가 끝나 세션이 끝난다(greetd가 로그인 화면을 다시 띄운다). 저장하지 않은
 //!   문서를 묻는 앱처럼 LOGOUT_WAIT 안에 닫히지 않는 창이 있으면 그만두고 알린다(macOS도 앱이 로그아웃을 멈춘다).
+//! - Restart and shut down (EndSession) go the same way: logind is asked only after the last window has closed.
 //! - 응용 프로그램 강제 종료(⌥⌘⎋): 셸이 창을 가진 앱 목록과 응답 여부를 받고(GetApps) 고른 앱을 끝낸다
 //!   (ForceQuit, SIGKILL). 응답 없는 앱은 핑(xdg_wm_base.ping)에 NOT_RESPONDING 넘게 답하지 않은 앱이다.
 //! - 셸 전용 D-Bus 메서드(로그아웃, 앱 목록, 강제 종료)는 컴포지터가 띄운 셸 프로세스만 부른다(dbus.rs).
@@ -72,12 +73,85 @@ const TRANSLATIONS: &Sources = &[
     ("zh-Hans", include_str!("../../i18n/zh-Hans/bunt-comp.ftl")),
 ];
 
+/// What happens after the last window has closed
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    LogOut,
+    Restart,
+    PowerOff,
+}
+
+impl Ending {
+    /// The words of EndSession. LogOut has its own method
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "restart" => Some(Self::Restart),
+            "power-off" => Some(Self::PowerOff),
+            _ => None,
+        }
+    }
+
+    /// The method of logind's manager. None: the compositor ends, and the session with it
+    fn logind_method(self) -> Option<&'static str> {
+        match self {
+            Self::LogOut => None,
+            Self::Restart => Some("Reboot"),
+            Self::PowerOff => Some("PowerOff"),
+        }
+    }
+
+    /// Title and body of the notice that a window did not close
+    fn cancelled(self) -> (&'static str, &'static str) {
+        match self {
+            Self::LogOut => ("logout-cancelled-title", "logout-cancelled-body"),
+            Self::Restart => ("restart-cancelled-title", "restart-cancelled-body"),
+            Self::PowerOff => ("power-off-cancelled-title", "power-off-cancelled-body"),
+        }
+    }
+
+    /// Title of the notice that logind refused
+    fn failed(self) -> &'static str {
+        match self {
+            Self::PowerOff => "power-off-failed-title",
+            Self::LogOut | Self::Restart => "restart-failed-title",
+        }
+    }
+}
+
+/// The windows were asked to close
+struct Closing {
+    ending: Ending,
+    started: Instant,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Windows are still open; look again
+    Wait,
+    /// A window stayed open too long
+    Cancel,
+    /// The last window is gone
+    End(Ending),
+}
+
+impl Closing {
+    fn step(&self, windows_left: bool, now: Instant) -> Step {
+        if !windows_left {
+            Step::End(self.ending)
+        } else if now.saturating_duration_since(self.started) < LOGOUT_WAIT {
+            Step::Wait
+        } else {
+            Step::Cancel
+        }
+    }
+}
+
 /// 세션 상태 (BuntState::session)
 pub struct Session {
     /// 컴포지터가 띄운 셸의 pid
     shell: Option<u32>,
-    /// 로그아웃을 시작한 때
-    logging_out: Option<Instant>,
+    /// The session is ending: log-out, restart or shut down
+    closing: Option<Closing>,
     /// logind의 잠금·잠자기 신호. 잠금 화면이 없는 로그인 화면도 잠자기 신호는 듣는다: 깬 뒤 쓰지 않을 때 끈
     /// 화면을 켜는 일은 잠금과 따로다
     logind: Logind,
@@ -117,7 +191,7 @@ impl Session {
         let logind = Logind::start(events);
         Ok(Self {
             shell: None,
-            logging_out: None,
+            closing: None,
             logind,
             shell_restarts: ShellRestarts::default(),
         })
@@ -146,6 +220,8 @@ pub enum SessionRequest {
     Lock,
     /// 셸의 확인 창에서 로그아웃을 골랐다 (LogOut)
     LogOut,
+    /// Restart or shut down (EndSession)
+    End(Ending),
     /// 창을 가진 앱 (GetApps)
     Apps(mpsc::Sender<Vec<RunningApp>>),
     /// 그 pid의 앱을 강제 종료한다 (ForceQuit)
@@ -218,7 +294,7 @@ impl BuntState {
             self.loop_signal.stop();
             return;
         }
-        if !crashed || self.session.logging_out.is_some() {
+        if !crashed || self.session.closing.is_some() {
             tracing::warn!("the shell ended ({status})");
             return;
         }
@@ -234,7 +310,7 @@ impl BuntState {
             Timer::from_duration(SHELL_RESTART_DELAY),
             |_, _, state| {
                 // 그새 로그아웃을 시작했으면 띄우지 않는다
-                if state.session.shell.is_none() && state.session.logging_out.is_none() {
+                if state.session.shell.is_none() && state.session.closing.is_none() {
                     state.spawn_shell();
                 }
                 TimeoutAction::Drop
@@ -249,6 +325,7 @@ impl BuntState {
         match request {
             SessionRequest::Lock => self.lock_screen("asked over D-Bus"),
             SessionRequest::LogOut => self.log_out(),
+            SessionRequest::End(ending) => self.end_session(ending),
             SessionRequest::Apps(reply) => {
                 let _ = reply.send(self.running_apps());
             }
@@ -281,15 +358,25 @@ impl BuntState {
 
     /// 로그아웃: 모든 앱 창에 닫기를 요청하고, 다 닫히면 컴포지터를 끝낸다. 잠긴 동안에는 하지 않는다
     pub fn log_out(&mut self) {
-        if self.session.logging_out.is_some() {
+        self.end_session(Ending::LogOut);
+    }
+
+    /// Asks every window to close. When all are gone, logs out, restarts or shuts down
+    fn end_session(&mut self, ending: Ending) {
+        if let Some(closing) = &mut self.session.closing {
+            // The windows were asked already. The last choice counts
+            closing.ending = ending;
             return;
         }
         if self.session_lock.is_locked() {
-            tracing::warn!("refused to log out while the screen is locked");
+            tracing::warn!("refused to end the session while the screen is locked");
             return;
         }
-        tracing::info!("logging out: asking every window to close");
-        self.session.logging_out = Some(Instant::now());
+        tracing::info!("ending the session ({ending:?}): asking every window to close");
+        self.session.closing = Some(Closing {
+            ending,
+            started: Instant::now(),
+        });
         for window in self.all_windows() {
             if let Some(toplevel) = window.toplevel() {
                 toplevel.send_close();
@@ -300,7 +387,7 @@ impl BuntState {
             .insert_source(Timer::immediate(), |_, _, state| state.logout_step());
         if let Err(err) = timer {
             tracing::warn!("failed to watch the windows close: {}", err.error);
-            self.session.logging_out = None;
+            self.session.closing = None;
         }
     }
 
@@ -320,29 +407,65 @@ impl BuntState {
     }
 
     fn logout_step(&mut self) -> TimeoutAction {
-        let Some(started) = self.session.logging_out else {
+        let Some(closing) = &self.session.closing else {
             return TimeoutAction::Drop;
         };
-        let Some(window) = self.all_windows().next().cloned() else {
-            tracing::info!("every window closed; ending the session");
-            self.end_session_after_last_frame();
-            return TimeoutAction::Drop;
-        };
-        if started.elapsed() < LOGOUT_WAIT {
-            return TimeoutAction::ToDuration(LOGOUT_STEP);
+        let ending = closing.ending;
+        let window = self.all_windows().next();
+        match closing.step(window.is_some(), Instant::now()) {
+            Step::Wait => return TimeoutAction::ToDuration(LOGOUT_STEP),
+            Step::End(ending) => {
+                tracing::info!("every window closed; ending the session ({ending:?})");
+                match ending.logind_method() {
+                    None => self.end_session_after_last_frame(),
+                    Some(method) => self.ask_logind(ending, method),
+                }
+                return TimeoutAction::Drop;
+            }
+            Step::Cancel => {}
         }
         // 닫히지 않은 창이 있다(저장하지 않은 문서를 묻는 앱 등). 그만두고 그 창을 알린다
-        self.session.logging_out = None;
-        let name = window.toplevel().map(window_name).unwrap_or_default();
-        tracing::warn!("logout cancelled: {name:?} did not close");
+        let name = window
+            .and_then(Window::toplevel)
+            .map(window_name)
+            .unwrap_or_default();
+        self.session.closing = None;
+        tracing::warn!("logout cancelled ({ending:?}): {name:?} did not close");
         let tr = Translations::load(TRANSLATIONS);
         let mut args = FluentArgs::new();
         args.set("app", name);
+        let (title, body) = ending.cancelled();
         self.dbus.send(Command::Notify {
-            title: tr.get("logout-cancelled-title"),
-            body: tr.get_with("logout-cancelled-body", &args),
+            title: tr.get(title),
+            body: tr.get_with(body, &args),
         });
         TimeoutAction::Drop
+    }
+
+    /// Restarts or shuts down. In a thread: polkit can ask for a password, in a dialog that this loop has to show.
+    /// The compositor goes on until systemd stops it. A refusal is shown, and the session stays
+    fn ask_logind(&mut self, ending: Ending, method: &'static str) {
+        let (refused, receiver) = channel::channel();
+        let source = self
+            .loop_handle
+            .insert_source(receiver, move |event, _, state| {
+                if let channel::Event::Msg(reason) = event {
+                    state.session.closing = None;
+                    state.dbus.send(Command::Notify {
+                        title: Translations::load(TRANSLATIONS).get(ending.failed()),
+                        body: reason,
+                    });
+                }
+            });
+        if let Err(err) = source {
+            tracing::warn!("failed to wait for logind: {}", err.error);
+            self.session.closing = None;
+        }
+        std::thread::spawn(move || {
+            if let Err(reason) = logind::end(method) {
+                let _ = refused.send(reason);
+            }
+        });
     }
 
     /// 창을 가진 앱. 맨 위 창이 앞이다. 부를 때마다 앱에 핑을 보내 응답 여부를 잰다
@@ -555,14 +678,48 @@ mod tests {
     }
 
     #[test]
-    fn logout_cancel_messages_exist_in_every_language() {
+    fn a_restart_waits_for_the_last_window() {
+        let started = Instant::now();
+        for (word, ending, method) in [
+            ("restart", Ending::Restart, "Reboot"),
+            ("power-off", Ending::PowerOff, "PowerOff"),
+        ] {
+            assert_eq!(Ending::from_word(word), Some(ending));
+            let closing = Closing { ending, started };
+            // logind is not asked while a window is open
+            for wait in [Duration::ZERO, LOGOUT_WAIT - Duration::from_millis(1)] {
+                assert_eq!(closing.step(true, started + wait), Step::Wait);
+            }
+            // The last window is gone: what was chosen happens
+            assert_eq!(closing.step(false, started), Step::End(ending));
+            assert_eq!(ending.logind_method(), Some(method));
+            // A window that asks about a document stops it
+            assert_eq!(closing.step(true, started + LOGOUT_WAIT), Step::Cancel);
+            // It closed between the last two looks: nothing is in the way
+            assert_eq!(
+                closing.step(false, started + LOGOUT_WAIT),
+                Step::End(ending)
+            );
+        }
+        // Log-out ends the compositor and does not ask logind
+        assert_eq!(Ending::LogOut.logind_method(), None);
+        assert_eq!(Ending::from_word("log-out"), None);
+        assert_eq!(Ending::from_word(""), None);
+    }
+
+    #[test]
+    fn messages_for_a_cancelled_end_exist_in_every_language() {
         for (language, source) in TRANSLATIONS {
             let tr = Translations::from_source(language, source);
             let mut args = FluentArgs::new();
             args.set("app", "TextEdit");
-            assert_ne!(tr.get("logout-cancelled-title"), "logout-cancelled-title");
-            let body = tr.get_with("logout-cancelled-body", &args);
-            assert!(body.contains("TextEdit"), "{language}: {body}");
+            for ending in [Ending::LogOut, Ending::Restart, Ending::PowerOff] {
+                let (title, body) = ending.cancelled();
+                assert_ne!(tr.get(title), title, "{language}");
+                let body = tr.get_with(body, &args);
+                assert!(body.contains("TextEdit"), "{language}: {body}");
+                assert_ne!(tr.get(ending.failed()), ending.failed(), "{language}");
+            }
         }
     }
 }

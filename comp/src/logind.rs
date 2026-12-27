@@ -290,6 +290,21 @@ pub fn suspend() -> bool {
     }
 }
 
+/// Restarts (Reboot) or shuts down (PowerOff). Waits while polkit asks for a password. The error is logind's own text
+pub fn end(method: &str) -> Result<(), String> {
+    let result = blocking::Connection::system().and_then(|connection| {
+        // interactive: polkit may ask
+        connection.call_method(Some(LOGIN1), MANAGER_PATH, Some(MANAGER), method, &(true,))
+    });
+    result.map(|_| ()).map_err(|err| {
+        tracing::warn!("logind refused {method}: {err}");
+        match err {
+            zbus::Error::MethodError(_, Some(text), _) => text,
+            err => err.to_string(),
+        }
+    })
+}
+
 /// 전원 키를 logind가 다루지 않게 막는 잠금 (HandlePowerKey). 파일을 닫으면 풀린다. 쓰지 않을 때 화면을 끈 동안
 /// 전원 키는 화면만 깨워야 한다: logind가 받으면 깨우는 그 누름으로 잠들어, 한 번 더 눌러야 화면이 켜졌다
 /// (idle.rs). 로그인 화면에는 logind 스레드가 없으므로 시스템 버스에 따로 붙는다. 화면을 끌 때만 부른다

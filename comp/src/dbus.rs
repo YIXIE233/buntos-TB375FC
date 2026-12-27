@@ -38,7 +38,7 @@ use crate::{
         TOUCHPAD_SCROLL_SPEEDS, TouchpadPrefs, VerticalAction,
     },
     recording,
-    session::SessionRequest,
+    session::{Ending, SessionRequest},
     shortcuts::{self, Category, ShortcutInfo},
 };
 // 에이전트의 창 스크린샷, 셸의 ⇧⌘5 도구 막대
@@ -66,6 +66,8 @@ const FCITX_INTERFACE: &str = "org.fcitx.Fcitx.Controller1";
 
 /// 에이전트 전용 메서드(창 목록, 창 활성화, 키·포인터 입력)를 부를 수 있는 프로그램
 const AGENT_PATH: &str = "/usr/bin/buntd-agent";
+/// Software Update restarts the device (EndSession)
+const SETTINGS_PATH: &str = "/usr/bin/bunt-settings";
 /// 이벤트 루프가 에이전트 요청에 답하기를 기다리는 시간. 소프트웨어 렌더링으로 바쁜 VM에서는 프레임
 /// 하나에 수백 ms가 걸려, 500ms로는 창 목록의 답을 놓쳤다
 const AGENT_REPLY: Duration = Duration::from_secs(2);
@@ -2520,6 +2522,32 @@ impl Api {
         self.request(Request::Session(SessionRequest::LogOut))
     }
 
+    /// Restarts ("restart") or shuts down ("power-off") the way LogOut logs out: every window is asked to close, and
+    /// logind is asked when all are gone. A window that stays open for 10 seconds stops it, with a notice. Answers at
+    /// once. Refused while the screen is locked: nobody sees an app that asks about a document. Only the shell may call
+    /// this, as LogOut. System Settings may ask for a restart (Software Update)
+    async fn end_session(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        ending: &str,
+    ) -> fdo::Result<()> {
+        let shell_pid = self.snapshot.lock().unwrap().shell_pid;
+        let ending = Ending::from_word(ending);
+        if let Err(denied) = check_shell(connection, &header, shell_pid).await {
+            if ending != Some(Ending::Restart) {
+                return Err(denied);
+            }
+            check_program(connection, &header, SETTINGS_PATH).await?;
+        }
+        let ending =
+            ending.ok_or_else(|| fdo::Error::InvalidArgs("restart or power-off".into()))?;
+        if self.snapshot.lock().unwrap().locked {
+            return Err(fdo::Error::Failed("the screen is locked".into()));
+        }
+        self.request(Request::Session(SessionRequest::End(ending)))
+    }
+
     /// 셸 전용: 창을 가진 앱 (pid, 앱 ID, 맨 위 창의 제목, 응답하는지). 맨 위 창의 앱이 앞이다. 부를 때마다 앱에
     /// 핑을 보내, 3초 넘게 답하지 않은 앱을 응답 없음으로 알린다 (응용 프로그램 강제 종료 창)
     async fn get_apps(
@@ -3555,6 +3583,57 @@ mod tests {
             signal.body().deserialize::<(String,)>().unwrap().0,
             "pointer"
         );
+    }
+
+    /// Only the shell ends the session, and not while the screen is locked. The callers then ask logind themselves
+    #[test]
+    fn only_the_shell_restarts_and_not_a_locked_screen() {
+        use smithay::reexports::calloop::channel;
+
+        let Some(socket) = inside_own_bus("only_the_shell_restarts_and_not_a_locked_screen") else {
+            return;
+        };
+        let _daemon = Daemon::start(&socket);
+        let (requests, channel) = channel::channel();
+        let service = Service::start(requests);
+        let connection = blocking::Connection::session().unwrap();
+        until("GetInputMode", || ask_input_mode(&connection));
+        let end = |word: &str| {
+            let call = connection.call_method(
+                Some(BUS_NAME),
+                OBJECT_PATH,
+                Some(INTERFACE),
+                "EndSession",
+                &(word,),
+            );
+            match call {
+                Ok(_) => Ok(()),
+                Err(zbus::Error::MethodError(name, ..)) => Err(name.to_string()),
+                Err(err) => panic!("{err}"),
+            }
+        };
+        let denied = || Err("org.freedesktop.DBus.Error.AccessDenied".to_owned());
+
+        service.update(|snapshot| snapshot.shell_pid = 1);
+        assert_eq!(end("restart"), denied());
+        assert_eq!(end("power-off"), denied());
+        service.update(|snapshot| snapshot.shell_pid = std::process::id());
+        service.update(|snapshot| snapshot.locked = true);
+        assert!(end("restart").is_err());
+        service.update(|snapshot| snapshot.locked = false);
+        assert!(end("log-out").is_err());
+        assert!(channel.try_recv().is_err());
+
+        for (word, ending) in [
+            ("restart", Ending::Restart),
+            ("power-off", Ending::PowerOff),
+        ] {
+            assert_eq!(end(word), Ok(()));
+            match channel.try_recv() {
+                Ok(Request::Session(SessionRequest::End(asked))) => assert_eq!(asked, ending),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     /// 짧게 누른 Caps Lock: 입력 소스가 둘이면 바꾸고, 하나뿐이면 Caps Lock을 켜고 끄게 하고, 입력기에 묻지 못하면

@@ -11,7 +11,10 @@
 //! - 화면 잠금은 컴포지터(Lock), 잠자기는 logind(Suspend)에 맡긴다. 잠자기 직전에는 컴포지터가 화면을 잠근다.
 //!   logind가 잠자기를 받지 않으면(CanSuspend, 가상 기기) 잠자기를 흐리게 둔다.
 //!
-//! 셸 전용 컴포지터 메서드(LogOut, GetApps, ForceQuit)는 컴포지터가 띄운 이 셸 프로세스만 부를 수 있다.
+//! - Restart and shut down (logo menu, power menu) also go through the compositor (EndSession), so that apps can ask
+//!   about documents that are not saved.
+//!
+//! 셸 전용 컴포지터 메서드(LogOut, EndSession, GetApps, ForceQuit)는 컴포지터가 띄운 이 셸 프로세스만 부를 수 있다.
 
 use std::{
     cell::{Cell, RefCell},
@@ -23,7 +26,7 @@ use bunt_i18n::{FluentArgs, Translations};
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 
-use crate::agent_access::keep_words;
+use crate::{agent_access::keep_words, menubar::Power};
 
 const COMPOSITOR: &str = "org.buntos.Compositor";
 const COMPOSITOR_PATH: &str = "/org/buntos/Compositor";
@@ -225,6 +228,23 @@ async fn call_logind(
     .await
 }
 
+/// Restarts or shuts down. The compositor asks every window to close first, as at log-out, and stops with a notice when
+/// one stays open. A compositor that cannot do it (older, not running) is not in the way: then logind does it at once
+pub fn request_power(power: Power) {
+    let args = (power.ending(),).to_variant();
+    call_compositor("EndSession", Some(args), move |result| {
+        if result.is_ok() {
+            return;
+        }
+        glib::spawn_future_local(async move {
+            // interactive: polkit이 인증을 물을 수 있게 한다
+            if let Err(err) = call_logind(power.method(), Some((true,).to_variant())).await {
+                eprintln!("bunt-shell: {} failed: {}", power.method(), err.message());
+            }
+        });
+    });
+}
+
 /// logind에 잠자기를 요청한다. 허용 여부는 polkit이 정하고, 잠들기 직전에 컴포지터가 화면을 잠근다
 fn suspend() {
     glib::spawn_future_local(async {
@@ -411,7 +431,7 @@ fn logout_dialog(inner: &Rc<Inner>) -> gtk::ApplicationWindow {
 
 /// 전원 메뉴 창 (macOS의 전원 키 창, 로그아웃 확인 창과 같은 모양): 그래파이트 타일의 전원 기호, 굵은 질문,
 /// 패널 너비의 캡슐 단추를 세로로 [시스템 종료](빨강) [다시 시작] [잠자기] [취소]. 고르면 바로 한다(길게 누른
-/// 것이 이미 확인이다). 시스템 종료와 다시 시작은 logind가 하고, 허용은 polkit이 정한다
+/// 것이 이미 확인이다). 시스템 종료와 다시 시작은 request_power가 한다
 fn power_menu(inner: &Rc<Inner>) -> gtk::ApplicationWindow {
     let tr = &inner.tr;
     let window = dialog_window(&inner.app, POWER_MENU_NAMESPACE);
@@ -466,19 +486,16 @@ fn power_menu(inner: &Rc<Inner>) -> gtk::ApplicationWindow {
             }
         }
     };
-    let logind = |close: &dyn Fn(), method: &'static str| {
-        close();
-        glib::spawn_future_local(async move {
-            // interactive: polkit이 인증을 물을 수 있게 한다
-            if let Err(err) = call_logind(method, Some((true,).to_variant())).await {
-                eprintln!("bunt-shell: {method} failed: {}", err.message());
-            }
-        });
-    };
     let on_close = close.clone();
-    power_off.connect_clicked(move |_| logind(&on_close, "PowerOff"));
+    power_off.connect_clicked(move |_| {
+        on_close();
+        request_power(Power::PowerOff);
+    });
     let on_close = close.clone();
-    restart.connect_clicked(move |_| logind(&on_close, "Reboot"));
+    restart.connect_clicked(move |_| {
+        on_close();
+        request_power(Power::Restart);
+    });
     let on_close = close.clone();
     sleep.connect_clicked(move |_| {
         on_close();

@@ -21,3 +21,11 @@ recording-unavailable = Can’t record the screen. The screen recording tool (GS
 # Shown when a window did not close in time while logging out. $app: the window's title
 logout-cancelled-title = Logout Cancelled
 logout-cancelled-body = “{ $app }” did not close, so logout was cancelled. Quit the app and log out again.
+# The same while restarting or shutting down
+restart-cancelled-title = Restart Cancelled
+restart-cancelled-body = “{ $app }” did not close, so restart was cancelled. Quit the app and restart again.
+power-off-cancelled-title = Shutdown Cancelled
+power-off-cancelled-body = “{ $app }” did not close, so shutdown was cancelled. Quit the app and shut down again.
+# Titles shown when the system refused after all windows had closed. The body is the system's own message
+restart-failed-title = Couldn’t Restart
+power-off-failed-title = Couldn’t Shut Down

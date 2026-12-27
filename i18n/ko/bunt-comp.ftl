@@ -20,3 +20,11 @@ recording-unavailable = 화면을 기록할 수 없습니다. 화면 기록 도�
 # 로그아웃할 때 정한 시간 안에 닫히지 않은 윈도우가 있어 그만뒀을 때의 알림. $app: 그 윈도우의 제목
 logout-cancelled-title = 로그아웃 취소됨
 logout-cancelled-body = ‘{ $app }’이(가) 닫히지 않아 로그아웃을 중단했습니다. 앱을 종료한 다음 다시 로그아웃하십시오.
+# 다시 시작하거나 시스템을 종료할 때의 같은 알림
+restart-cancelled-title = 다시 시작 취소됨
+restart-cancelled-body = ‘{ $app }’이(가) 닫히지 않아 다시 시작을 중단했습니다. 앱을 종료한 다음 다시 시작하십시오.
+power-off-cancelled-title = 시스템 종료 취소됨
+power-off-cancelled-body = ‘{ $app }’이(가) 닫히지 않아 시스템 종료를 중단했습니다. 앱을 종료한 다음 다시 시스템을 종료하십시오.
+# 윈도우가 다 닫힌 뒤 시스템이 거절했을 때의 알림 제목. 본문은 시스템이 보낸 글이다
+restart-failed-title = 다시 시작할 수 없음
+power-off-failed-title = 시스템을 종료할 수 없음

@@ -49,6 +49,9 @@ const DETAILS_HEIGHT: i32 = 320;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";
+const COMPOSITOR: &str = "org.buntos.Compositor";
+const COMPOSITOR_PATH: &str = "/org/buntos/Compositor";
+const COMPOSITOR_INTERFACE: &str = "org.buntos.Compositor1";
 const UPOWER: &str = "org.freedesktop.UPower";
 const DISPLAY_DEVICE: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
 const UPOWER_DEVICE: &str = "org.freedesktop.UPower.Device";
@@ -655,7 +658,22 @@ impl UpdatePage {
         self.draw();
     }
 
+    /// The compositor asks every window to close first, this one too, and shows a notice when it cannot restart. When the
+    /// compositor cannot do it (older, not running), logind restarts at once
     async fn restart(self: Rc<Self>) {
+        let asked = async {
+            Remote::new(&dbus::session().await?, COMPOSITOR, COMPOSITOR_PATH)
+                .call(
+                    COMPOSITOR_INTERFACE,
+                    "EndSession",
+                    Some(("restart",).to_variant()),
+                )
+                .await
+        };
+        let Err(err) = asked.await else {
+            return;
+        };
+        eprintln!("bunt-settings: EndSession: {}", err.message());
         let result = async {
             let login = Remote::new(&dbus::system().await?, LOGIN, LOGIN_PATH);
             // interactive: polkit이 인증을 물을 수 있게 한다

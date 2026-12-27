@@ -741,17 +741,25 @@ pub fn open_settings(page: Option<&str>) {
 }
 
 #[derive(Clone, Copy)]
-enum Power {
+pub enum Power {
     Restart,
     PowerOff,
 }
 
 impl Power {
     /// org.freedesktop.login1.Manager의 메서드
-    fn method(self) -> &'static str {
+    pub fn method(self) -> &'static str {
         match self {
             Self::Restart => "Reboot",
             Self::PowerOff => "PowerOff",
+        }
+    }
+
+    /// The word for the compositor's EndSession
+    pub fn ending(self) -> &'static str {
+        match self {
+            Self::Restart => "restart",
+            Self::PowerOff => "power-off",
         }
     }
 
@@ -778,35 +786,7 @@ fn confirm_power(tr: &Translations, power: Power) {
         gio::Cancellable::NONE,
         move |choice| {
             if choice == Ok(1) {
-                request_power(power);
-            }
-        },
-    );
-}
-
-/// logind에 다시 시작이나 종료를 요청한다. 허용 여부는 polkit이 정한다.
-fn request_power(power: Power) {
-    let bus = match gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE) {
-        Ok(bus) => bus,
-        Err(err) => {
-            eprintln!("bunt-shell: no system bus: {err}");
-            return;
-        }
-    };
-    bus.call(
-        Some("org.freedesktop.login1"),
-        "/org/freedesktop/login1",
-        "org.freedesktop.login1.Manager",
-        power.method(),
-        // interactive: polkit이 인증을 물을 수 있게 한다
-        Some(&(true,).to_variant()),
-        None,
-        gio::DBusCallFlags::NONE,
-        -1,
-        gio::Cancellable::NONE,
-        move |result| {
-            if let Err(err) = result {
-                eprintln!("bunt-shell: {} failed: {err}", power.method());
+                session::request_power(power);
             }
         },
     );
