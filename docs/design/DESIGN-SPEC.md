@@ -126,9 +126,9 @@ concat!(include_str!("../../theme/tokens.css"), include_str!("../data/style.css"
 | `--content-bg`, `--group-bg`, `--sidebar-bg` | 창 바탕, 묶음 상자(흰 바탕 위 #f7f7f7), 사이드바 |
 | `--hover`, `--pressed`, `--control-bg` | 가리킬 때, 누를 때, 꺼진 스위치·막대 홈·칩 |
 | `--on-wallpaper`, `--on-wallpaper-shadow`, `--on-wallpaper-shadow-strong` | 메뉴 막대와 배경화면 위의 흰 글씨와 그 그림자(밝게·어둡게 같다). strong은 판 없이 창 위에도 놓이는 글자(알림 센터의 머리 줄)에 얇고 진한 윤곽과 번진 그림자를 두른다 |
-| `--control-glass`, `--control-glass-hover`, `--control-edge`, `--control-fg` | 제어 센터의 항목(6장): 유리 바탕(밝게 72, 74, 92 / 어둡게 44, 44, 52의 78%), 가리킬 때, 가장자리 선, 글자와 기호(흰색). 큰 판 없이 배경화면이나 창 위에 뜨므로 밝게에서도 어두운 유리다. 뒤에 흰 창이 비쳐도 흰 글자의 대비가 4.5:1을 넘는다 |
+| `--control-glass`, `--control-glass-hover`, `--control-glass-pressed`, `--control-edge`, `--control-fg` | 제어 센터의 항목(6장): 유리 바탕(밝게 72, 74, 92 / 어둡게 44, 44, 52의 78%), 가리킬 때, 누를 때, 가장자리 선, 글자와 기호(흰색). 큰 판 없이 배경화면이나 창 위에 뜨므로 밝게에서도 어두운 유리다. 뒤에 흰 창이 비쳐도 흰 글자의 대비가 4.5:1을 넘는다 |
 | `--control-fill`, `--control-track` | 끈 항목의 동그라미와 편집 화면의 빈 자리, 막대의 홈: 흰색 18%, 28% |
-| `--control-on`, `--control-on-blue`, `--control-on-indigo`, `--control-on-orange` | 켠 항목의 동그라미(흰색)와 그 위의 기호: 파랑, 방해 금지 남색, 깨어 있기 주황. 흰 바탕 위의 기호라 시스템 색보다 진하다 |
+| `--control-on`, `--control-on-pressed`, `--control-on-blue`, `--control-on-indigo`, `--control-on-orange` | 켠 항목의 동그라미(흰색), 누를 때, 그 위의 기호: 파랑, 방해 금지 남색, 깨어 있기 주황. 흰 바탕 위의 기호라 시스템 색보다 진하다 |
 | `--control-chip`, `--control-remove-bg`, `--control-remove-fg`, `--control-add-bg` | 제어 항목 편집(6.1절): 갤러리의 항목, − 동그라미와 기호, + 동그라미 |
 
 ### 2.2 재질 (유리)

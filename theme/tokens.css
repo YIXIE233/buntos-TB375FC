@@ -72,11 +72,13 @@
    * 방해 금지 남색, 깨어 있기 주황. 흰 바탕 위의 기호라 시스템 색보다 진하다 */
   --control-glass: rgba(72, 74, 92, 0.78);
   --control-glass-hover: rgba(84, 86, 106, 0.82);
+  --control-glass-pressed: rgba(112, 114, 138, 0.88);
   --control-edge: rgba(255, 255, 255, 0.3);
   --control-fg: #ffffff;
   --control-fill: rgba(255, 255, 255, 0.18);
   --control-track: rgba(255, 255, 255, 0.28);
   --control-on: #ffffff;
+  --control-on-pressed: rgb(208, 212, 224);
   --control-on-blue: rgb(0, 112, 224);
   --control-on-indigo: rgb(94, 92, 230);
   --control-on-orange: rgb(201, 52, 0);
@@ -190,6 +192,7 @@
   --glass-fill: rgba(255, 255, 255, 0.1);
   --control-glass: rgba(44, 44, 52, 0.78);
   --control-glass-hover: rgba(62, 62, 72, 0.82);
+  --control-glass-pressed: rgba(92, 92, 106, 0.88);
   --control-edge: rgba(255, 255, 255, 0.16);
   --control-chip: rgb(91, 91, 102);
 

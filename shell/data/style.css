@@ -66,6 +66,10 @@ window.bunt-agent-control.background {
   background: var(--hover);
 }
 
+.bar.background menubutton > button:active {
+  background: var(--pressed);
+}
+
 .bar.background menubutton > button image {
   -gtk-icon-shadow: none;
 }
@@ -356,6 +360,14 @@ menubutton.dock-item > button:checked {
   background: var(--hover);
 }
 
+/* A press shows at once, without the 200 ms fade of the base theme. Only the way back fades. A change of colour, not of
+ * size: a new size makes GTK draw the icon and its shadow again. The same for the rules with :active below */
+button.dock-item:active,
+menubutton.dock-item > button:active {
+  background: var(--pressed);
+  transition: none;
+}
+
 /* 실행 중인 앱 아이콘 아래의 점 */
 .running-dot {
   min-width: 4px;
@@ -620,6 +632,11 @@ button.launcher-chip {
 
 button.launcher-chip:hover {
   background: var(--hover);
+}
+
+button.launcher-chip:active {
+  background: var(--pressed);
+  transition: none;
 }
 
 button.launcher-chip:checked {
@@ -909,6 +926,12 @@ button.extra-row {
   background: var(--hover);
 }
 
+button.extra-row:active,
+.extra-menu.pointer-moved button.extra-row:active {
+  background: var(--pressed);
+  transition: none;
+}
+
 .extra-row .row-icon {
   min-width: 26px;
   min-height: 26px;
@@ -1072,6 +1095,12 @@ button.cc-control:focus-visible {
   background: var(--control-glass-hover);
 }
 
+button.cc-control:active,
+.extra-menu.pointer-moved button.cc-control:active {
+  background: var(--control-glass-pressed);
+  transition: none;
+}
+
 .cc-control.small .cc-glyph {
   -gtk-icon-size: 24px;
 }
@@ -1081,6 +1110,11 @@ button.cc-control.small:checked,
 .extra-menu.pointer-moved button.cc-control.small:checked:hover {
   background: var(--control-on);
   color: var(--control-tint);
+}
+
+button.cc-control.small:checked:active,
+.extra-menu.pointer-moved button.cc-control.small:checked:active {
+  background: var(--control-on-pressed);
 }
 
 .cc-control.medium {
@@ -1191,6 +1225,12 @@ button.cc-edit {
 
 .extra-menu.pointer-moved button.cc-edit:hover {
   background: var(--control-glass-hover);
+}
+
+button.cc-edit:active,
+.extra-menu.pointer-moved button.cc-edit:active {
+  background: var(--control-glass-pressed);
+  transition: none;
 }
 
 button.cc-edit:focus-visible {
