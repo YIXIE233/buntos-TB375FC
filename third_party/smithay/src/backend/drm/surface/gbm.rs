@@ -2,7 +2,7 @@ use std::os::unix::io::AsFd;
 use std::sync::Arc;
 
 use drm::control::{connector, crtc, plane, Mode};
-use drm::{Device, DriverCapability};
+use drm::Device;
 use indexmap::IndexSet;
 
 use crate::backend::allocator::dmabuf::{AsDmabuf, Dmabuf};
@@ -73,18 +73,8 @@ where
             match Self::new_internal(drm.clone(), allocator, renderer_formats.clone(), *format) {
                 Ok((current_fb, swapchain, is_opaque)) => {
                     drop(_guard);
-                    let supports_fencing = !drm.is_legacy()
-                        && drm
-                            .get_driver_capability(DriverCapability::SyncObj)
-                            .map(|val| val != 0)
-                            .map_err(|err| {
-                                Error::DrmError(DrmError::Access(AccessError {
-                                    errmsg: "Failed to query driver capability",
-                                    dev: drm.dev_path(),
-                                    source: err,
-                                }))
-                            })?
-                        && plane_has_property(&*drm, drm.plane(), "IN_FENCE_FD")?;
+                    let supports_fencing =
+                        !drm.is_legacy() && plane_has_property(&*drm, drm.plane(), "IN_FENCE_FD")?;
 
                     return Ok(GbmBufferedSurface {
                         current_fb,
