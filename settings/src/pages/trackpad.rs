@@ -40,8 +40,9 @@ const SECONDARY: [(&str, &str); 2] = [
     ("bottom-right", "trackpad-secondary-bottom-right"),
 ];
 /// What a swipe to the left or right does: the name for the compositor and the Fluent message, in the order of the menu
-const SIDEWAYS: [(&str, &str); 3] = [
+const SIDEWAYS: [(&str, &str); 4] = [
     ("switch-apps", "trackpad-swipe-switch-apps"),
+    ("workspaces", "trackpad-swipe-workspaces"),
     ("halves", "trackpad-swipe-halves"),
     ("off", "trackpad-swipe-off"),
 ];
@@ -565,7 +566,7 @@ mod tests {
 
     #[test]
     fn swipe_names_map_to_the_menus() {
-        assert_eq!(index_of(&SIDEWAYS, "halves"), Some(1));
+        assert_eq!(index_of(&SIDEWAYS, "halves"), Some(2));
         assert_eq!(index_of(&VERTICAL, "all-apps"), Some(0));
         assert_eq!(index_of(&VERTICAL, "agent-terminal"), Some(3));
         assert_eq!(index_of(&VERTICAL, "mission-control"), None);

@@ -1,4 +1,4 @@
-# buntOS 디자인 스펙 v0.6.52
+# buntOS 디자인 스펙 v0.6.53
 
 - 상태: 초안 (Draft)
 - 작성일: 2026-10-28
@@ -61,6 +61,7 @@
   - v0.6.50 (2026-12-24): 제어 항목 편집 갤러리의 스크롤 막대는 둥근 모서리 아래에서 시작한다(6.1절)
   - v0.6.51 (2026-12-27): Swipes with three fingers on the trackpad and the touch screen (section 11), a swipe down from the menu bar (section 4), and their settings (section 9). Differences from macOS (section 15)
   - v0.6.52 (2026-12-27): The agent terminal (section 11). It takes the middle of the menu bar for the swipe down, Control Center keeps the right third, and the left has no swipe (sections 4, 9)
+  - v0.6.53 (2026-12-27): Workspaces (section 11), their dots or numbers in the menu bar (section 4), the Window menu, and their settings (section 9). Differences from macOS (section 15). The trackpad has its own scroll speed (section 9)
 - 범위: buntOS가 직접 만든 화면(네이티브 UI). 지금은 `bunt-shell`(메뉴 막대, Dock, 모든 앱, 알림, 제어 센터, 배경화면, 데스크탑 항목, 화면 키보드, 인증 창, 얼굴 인식 확인 판, Wi-Fi 암호 창, Bluetooth 페어링 창, 로그아웃 확인 창, 강제 종료 창), `bunt-settings`(시스템 설정), `bunt-packages`(패키지 매니저), `bunt-greeter`(로그인 화면), `bunt-lock`(잠금 화면)이다. GNOME 앱처럼 가져온 앱은 이 스펙을 따르지 않는다.
 - 관련 문서: [설계안 5장 UI/UX](ARCHITECTURE.md#5-uiux-제2-목표)
 - 목적
@@ -273,12 +274,16 @@ macOS의 "더 큰 텍스트 ↔ 더 많은 공간"과 같다. 화면에 보내�
 - **오른쪽.** 순서는 macOS를 따른다. 앱 항목이 왼쪽 끝이다.
 
   ```
-  [기록 중단(기록 중)] [AI(제어 중·멈춤)] [카메라(얼굴 인식이 켠 동안)] [앱 항목들] [깨어 있기(켠 동안)] [방해 금지(켠 동안)] [입력 소스] [Bluetooth] [사운드] [배터리] [Wi-Fi] [제어 센터] [날짜·시간]
+  [Workspaces (from 2)] [기록 중단(기록 중)] [AI(제어 중·멈춤)] [카메라(얼굴 인식이 켠 동안)] [앱 항목들] [깨어 있기(켠 동안)] [방해 금지(켠 동안)] [입력 소스] [Bluetooth] [사운드] [배터리] [Wi-Fi] [제어 센터] [날짜·시간]
   ```
 
 - **단추.** 가로 여백 9px, 모서리 `--radius-sm`. 가리키거나 열면 흰색 22% 바탕.
 - **아이콘.** 16px 기호(symbolic) 아이콘이다. 메뉴 막대에서는 흰색과 그림자로 그린다.
 - **날짜·시간.** 누르면 알림 센터가 열린다. 형식은 시스템 설정의 12/24시간제를 따른다.
+
+**Workspaces.** Dots or numbers at the left of the items on the right, one for each workspace (section 11). With one workspace, as at first, there is nothing. A click goes to that workspace.
+- Each takes 20px and the whole height of the bar. A dot is 8px. The one that is shown has the full colour of the text, the others 42%. A number is 12px, 600, on a 20×18px capsule; the one that is shown has the background of a hover, the others 70%.
+- They are on the menu bar of each screen. The Window menu has then "Move to Workspace n" for each; the one that is shown is grey.
 
 **Swipe down.** One finger that starts on the menu bar and goes 44px down opens a panel: the agent terminal from the middle third (section 11), Control Center from the right third, as on an iPad. The left third has no swipe, because the menus of the app are there. System Settings picks the panel of the middle and the right (section 9).
 - Control Center and Notification Center open under their item in the menu bar, so at the right. A panel opens while the finger is down and stays when it lifts. It does not slide with the finger.
@@ -860,6 +865,7 @@ macOS 26 시스템 설정을 따른다. 코드는 `settings/src/window.rs`(틀),
 - "Dock" 묶음: 크기(작게 ↔ 크게), 투명도(불투명 ↔ 투명), 최소화된 윈도우 애니메이션(지니 효과, 크기 조절 효과), 자동으로 Dock 가리기(항상, 전체 화면일 때, 안 함. 전체 화면일 때는 최대화한 창도 포함한다), 열린 응용 프로그램에 대한 표시기 보기.
 - 투명도는 macOS에 없고 buntOS에서 더했다. 슬라이더를 끄는 동안 Dock이 바로 따라 바뀐다.
 - "데스크탑" 묶음: 항목 보기(☑ 데스크탑에서). macOS의 "데스크탑 및 스테이지 매니저" 묶음에서 스테이지 매니저를 뺐다.
+- "Workspaces": the number (1 to 3, default 1) and "Show in Menu Bar" (Dots, Numbers. Default Dots), grey while the number is 1 (sections 4, 11).
 - 그 아래 "기본 웹 브라우저" 행과, 기본 앱 페이지로 가는 "기본 앱…" 단추.
 
 **모든 앱 페이지.** macOS 26의 Spotlight 설정에 해당한다(사이드바의 같은 자리: 데스크탑 및 Dock 다음). 묶음 "클립보드": 클립보드 기록(스위치), 모든 앱에서 클립보드 기록을 사용할 수 있음(30분, 8시간, 7일. 기본 8시간), 설명("…민감한 정보가 클립보드에 나타날 수 있습니다…"). 아래에 [클립보드 기록 지우기…]가 있고 시트에서 한 번 더 묻는다. 끄면 기록을 지운다.
@@ -906,8 +912,8 @@ macOS 26 시스템 설정을 따른다. 코드는 `settings/src/window.rs`(틀),
 - 포인트 및 클릭: 이동 속도(느리게 ↔ 빠르게, 마우스와 따로), 보조 클릭(두 손가락으로 클릭 또는 탭하기, 오른쪽 아래 모서리 클릭), 탭하여 클릭하기("한 손가락으로 탭하기").
   - 탭하여 클릭하기는 기본으로 켠다. macOS와 iPadOS는 꺼 두지만, 키보드 덮개의 트랙패드를 두고 사용자가 골랐다(2026-11-11). 두 손가락 탭은 보조 클릭, 세 손가락 탭은 가운데 클릭이다.
   - 누르는 트랙패드(clickpad)는 두 손가락으로 누르면 보조 클릭이다. "오른쪽 아래 모서리 클릭"을 고르면 오른쪽 아래를 눌러야 보조 클릭이다(두 손가락 탭은 그대로 보조 클릭이다).
-- 스크롤 및 확대/축소: 자연스러운 스크롤("손가락 움직임에 따라 콘텐츠 이동"). macOS처럼 마우스 페이지와 같은 값이다. "Zoom in or out" (pinch with two fingers) sends the pinch to the app; on by default.
-- More Gestures: a menu for each swipe with three fingers. Left or right: Switch Apps (default), Move Window to Half of Screen, Off. Up: Show Apps (default). Down: Minimize Window (default). Up and down offer Show Apps, Maximize Window, Minimize Window, Show or Hide Agent Terminal and Off. A switch lets the same swipes work on the touch screen; on by default. The swipes themselves are in section 11.
+- 스크롤 및 확대/축소: 자연스러운 스크롤("손가락 움직임에 따라 콘텐츠 이동"). macOS처럼 마우스 페이지와 같은 값이다. "Zoom in or out" (pinch with two fingers) sends the pinch to the app; on by default. "Scrolling speed" has 10 steps from 0.1 to 1.0; the fastest is the distance of libinput, the default is half of it. The mouse wheel has its own.
+- More Gestures: a menu for each swipe with three fingers. Left or right: Switch Apps (default), Switch Workspaces, Move Window to Half of Screen, Off. Up: Show Apps (default). Down: Minimize Window (default). Up and down offer Show Apps, Maximize Window, Minimize Window, Show or Hide Agent Terminal and Off. A switch lets the same swipes work on the touch screen; on by default. The swipes themselves are in section 11.
 - 연결된 트랙패드가 없으면 맨 위에 "연결된 트랙패드가 없습니다. 연결하면 이 설정을 씁니다."를 보인다. 설정은 그대로 바꿀 수 있다.
 - 컴포지터가 연결된 트랙패드(libinput에서 탭을 아는 장치)에 쓰고 다음 로그인에도 남는다(`comp-state.toml`의 `[touchpad]`). 마우스 페이지의 보조 클릭(왼쪽 클릭)은 트랙패드에 쓰지 않는다.
 
@@ -1011,8 +1017,16 @@ macOS 26 시스템 설정을 따른다. 코드는 `settings/src/window.rs`(틀),
 
 **Swipes with three fingers.** The same on the trackpad and the touch screen. System Settings > Trackpad picks what they do (section 9).
 - Left or right switches apps with the window of ⌘⇥. The mark follows the fingers, one app for each step; lifting them opens the marked app. Up and down act once for each swipe.
+- With "Switch Workspaces" the windows follow the fingers: on the touch screen they stay under them, on the trackpad about 5cm is one screen. The other workspace stays if it came 35% of the way or the swipe was fast; else it goes back. Before the first and after the last one the windows follow only a little.
 - On the touch screen the fingers must land within 0.3 s and move together for about 1 cm. Until then the app gets them, then it gets a cancel. A pinch or a tap with three fingers, and fingers that start on the on-screen keyboard, stay with the app. A direction that is off stays with the app too.
 - No swipes on the lock screen, on the login screen, or while a person picks the area of a screenshot.
+
+**Workspaces.** A fixed number of places for windows, next to each other (`comp/src/workspaces.rs`). All screens show the same one. A login starts on the first.
+- There is one at first, and then the desktop is as without them: no dots, and the swipe and the keys below stay with the app. Three at most, because ⇧⌘4 and ⇧⌘5 take a screenshot.
+- Ways to go there: the swipe, a click in the menu bar (section 4), and ⌘1 to ⌘3. ⇧⌘1 to ⇧⌘3 move the window in front with its dialogs, and the person goes with it, as in Omarchy. A window that is dragged while the workspace changes comes along. The shortcuts are off at first, because apps get these keys as Ctrl shortcuts.
+- Only the windows slide, for 280ms. The wallpaper, the bars and the agent terminal stay. The other workspace counts at once, so a quick click goes to the right window.
+- The Dock and ⌘⇥ show the apps of all workspaces. An app on another workspace brings its workspace with it. A minimized window comes back on the one that is shown.
+- A new dialog goes to the workspace of its window. If there are fewer workspaces than before, the windows of those that went away move to the last one.
 
 **Agent terminal.** A terminal with the coding agent of the person drops from the top over the other windows (`comp/src/agent_terminal.rs`), as the Quake console of Omarchy does. It is the normal terminal (foot) in a window that the compositor places.
 - Place: under the menu bar, in the middle, 980px wide or the whole width of a smaller screen, half of the height under the menu bar. It stays above the on-screen keyboard. Over a full screen window it starts at the top of the screen.
@@ -1219,7 +1233,8 @@ macOS 26 시스템 설정을 따른다. 코드는 `settings/src/window.rs`(틀),
 | Flatpak 앱의 창 단추 | 샌드박스가 `~/.config/gtk-*/gtk.css`와 `/usr/share/buntos`를 읽지 못해 신호등이 아닌 런타임 기본 단추로 보인다 | 런타임 재정의를 정할 때 |
 | 스크린샷 | 마우스 포인터 보기(스크린샷은 늘 빼고 화면 기록은 늘 넣는다), Mail·메시지·미리보기로 보내기가 없다. 창 찍기에 그림자를 넣지 않고(macOS는 넣는다), 가리킨 창을 덮는 파랑의 모서리가 둥글지 않다. 미리 보기에 단축 메뉴와 밀어서 치우기가 없다. 선택 영역은 놓인 화면 안에서만 옮기고(다른 화면은 새로 드래그해 고른다), 마지막 선택 영역은 로그아웃하면 잊는다. 화면 기록에 ⌃⌘⎋(기록 중단)와 기록 중 ⇧⌘5의 중단 단추, 마이크·마우스 클릭 보기 옵션이 없고, 화면 하나만 기록한다 | |
 | 키보드 단축키 시트 | 같은 키를 쓰면 받지 않고 안내한다(macOS는 노란 경고 표시). Mission Control·서비스·손쉬운 사용·기능 키·보조 키 분류와 앱별 메뉴 단축키(+/−)가 없다. 줄마다 Tab이 멈춘다(GTK ListBox) | |
-| 트랙패드 페이지 | 탭하여 클릭하기가 기본으로 켜져 있다(macOS는 꺼짐, 사용자 선택). 보조 클릭에 왼쪽 아래 모서리와 끔이 없다(libinput에 맞는 방식이 없다). 강제 클릭, 스마트 확대가 없다. Swipes use three fingers only, because the trackpads of keyboard covers are small. Left and right switch apps, because there are no spaces; up opens the apps, because there is no Mission Control | Spaces and Mission Control |
+| 트랙패드 페이지 | 탭하여 클릭하기가 기본으로 켜져 있다(macOS는 꺼짐, 사용자 선택). 보조 클릭에 왼쪽 아래 모서리와 끔이 없다(libinput에 맞는 방식이 없다). 강제 클릭, 스마트 확대가 없다. Swipes use three fingers only, because the trackpads of keyboard covers are small. Left and right switch apps, because workspaces are a choice (section 11); up opens the apps, because there is no Mission Control | Spaces and Mission Control |
+| Workspaces | macOS makes and removes spaces in Mission Control, and a full screen window gets its own. Here the number is fixed, a full screen window stays on its workspace, and all screens change together | An overview of all windows (three fingers up), where windows move between workspaces |
 | Agent terminal | Not in macOS. The middle of the menu bar is the place where a MacBook Pro with a Dynamic Island opens Spotlight | |
 | 포인터 색·흔들어 찾기 | 없음 | 손쉬운 사용 |
 | 앱 메뉴의 편집·보기 메뉴 | 앱이 내보낸 동작만 | 앱 메뉴 내보내기 연구 |

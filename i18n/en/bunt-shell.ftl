@@ -27,6 +27,7 @@ app-menu-window = Window
 app-menu-zoom = Zoom
 app-menu-fullscreen-enter = Enter Full Screen
 app-menu-fullscreen-leave = Exit Full Screen
+app-menu-move-to-workspace = Move to Workspace { $number }
 app-menu-help = Help
 app-menu-help-app = { $app } Help
 
@@ -259,6 +260,11 @@ screenshot-preview = Screenshot preview
 recording-preview = Screen recording preview
 # The menu bar button while recording the screen
 recording-stop = Stop Recording
+
+# The workspaces in the menu bar, for a screen reader and as a tooltip
+workspaces = Workspaces
+workspace = Workspace { $number }
+workspace-current = Workspace { $number }, shown now
 
 ## Session items in the logo menu (like the Apple menu on macOS)
 menu-force-quit = Force Quit…

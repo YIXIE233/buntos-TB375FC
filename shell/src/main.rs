@@ -63,6 +63,7 @@ mod switcher;
 mod toplevels;
 mod volume_hud;
 mod wallpaper;
+mod workspaces;
 // 로고 메뉴의 강제 종료, 잠자기, 화면 잠금, 로그아웃
 mod session;
 // 시스템 서비스가 사람에게 묻는 창: Bluetooth 페어링(BlueZ 에이전트), Wi-Fi 암호(NetworkManager 비밀
@@ -150,6 +151,7 @@ fn main() -> glib::ExitCode {
             sound: Sound::start(),
             stay_awake: CompositorSwitch::start("StayAwake"),
             auto_rotate: CompositorSwitch::start("AutoRotate"),
+            workspaces: workspaces::Workspaces::start(shell_settings()),
         };
         // 배터리가 20, 10, 5 %로 내려가면 알린다
         crate::power::watch_low_battery(&services.power, &tr);

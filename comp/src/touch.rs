@@ -1053,6 +1053,15 @@ impl BuntState {
         };
         let verdict = three.update(slot, pos);
         let claimed = three.claimed;
+        let sideways = three.tracker.sideways().filter(|_| claimed);
+        // On the screen the windows stay under the fingers
+        let width = self
+            .touch_output()
+            .and_then(|output| self.space.output_geometry(&output))
+            .map(|geo| f64::from(geo.size.w));
+        if let (Some(x), Some(width)) = (sideways, width) {
+            self.swipe_slides(x / width);
+        }
         match verdict {
             Three::Undecided => claimed,
             Three::Failed => {
@@ -1061,7 +1070,7 @@ impl BuntState {
             }
             Three::Swipe(moved) => {
                 if !claimed {
-                    if !self.gesture_prefs().uses(moved) {
+                    if !self.swipe_prefs().uses(moved) {
                         self.touch.three = None;
                         return false;
                     }
@@ -1371,7 +1380,7 @@ impl BuntState {
         }
     }
 
-    fn close_menus_outside(&mut self, touched: Option<&WlSurface>) {
+    pub(crate) fn close_menus_outside(&mut self, touched: Option<&WlSurface>) {
         let Some(mut grab) = self.touch.popup_grab.take() else {
             return;
         };

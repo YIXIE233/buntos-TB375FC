@@ -27,6 +27,7 @@ app-menu-window = 창
 app-menu-zoom = 확대/축소
 app-menu-fullscreen-enter = 전체 화면 시작
 app-menu-fullscreen-leave = 전체 화면 종료
+app-menu-move-to-workspace = 작업공간 { $number }(으)로 이동
 app-menu-help = 도움말
 app-menu-help-app = { $app } 도움말
 
@@ -258,6 +259,11 @@ screenshot-preview = 스크린샷 미리 보기
 recording-preview = 화면 기록 미리 보기
 # 화면 기록 중 메뉴 막대의 단추
 recording-stop = 기록 중단
+
+# The workspaces in the menu bar, for a screen reader and as a tooltip
+workspaces = 작업공간
+workspace = 작업공간 { $number }
+workspace-current = 작업공간 { $number }, 지금 표시됨
 
 ## 로고 메뉴의 세션 항목 (macOS의 Apple 메뉴)
 menu-force-quit = 강제 종료…

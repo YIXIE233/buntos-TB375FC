@@ -585,6 +585,8 @@ impl BuntState {
             Builtin::ToggleFullscreen => self.toggle_fullscreen(),
             Builtin::Snap(side) => self.snap_active(side),
             Builtin::ToggleMaximized => self.toggle_maximized(),
+            Builtin::SwitchWorkspace(to) => self.switch_workspace(to),
+            Builtin::MoveToWorkspace(to) => self.move_to_workspace(to),
             Builtin::CloseWindow => {
                 let focus = self
                     .seat

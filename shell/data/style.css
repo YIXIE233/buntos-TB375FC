@@ -118,6 +118,65 @@ window.bunt-agent-control.background {
   -gtk-icon-shadow: none;
 }
 
+/* The workspaces (workspaces.rs). The whole height of the bar takes the click, a dot alone is too small for a finger */
+.bar .workspaces {
+  margin: 0 6px;
+}
+
+.bar button.workspace {
+  min-width: 20px;
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+}
+
+.workspace-dot {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: var(--radius-capsule);
+  background: currentColor;
+  box-shadow: var(--on-wallpaper-shadow);
+  opacity: 0.42;
+  transition: opacity 200ms ease-out;
+}
+
+.workspace-number {
+  min-width: 20px;
+  min-height: 18px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-callout);
+  font-weight: 600;
+  opacity: 0.7;
+  transition: opacity 200ms ease-out, background-color 200ms ease-out;
+}
+
+.workspace:hover .workspace-dot,
+.workspace:hover .workspace-number {
+  opacity: 0.85;
+}
+
+.workspace.current .workspace-dot,
+.workspace.current .workspace-number {
+  opacity: 1;
+}
+
+.workspace.current .workspace-number {
+  background: var(--on-wallpaper-hover);
+}
+
+.bar.background .workspace.current .workspace-number {
+  background: var(--hover);
+}
+
+.bar.solid .workspace-dot,
+.bar.background .workspace-dot {
+  box-shadow: none;
+}
+
 /* 메뉴 막대의 AI 표시(agent_control.rs): AI가 제어하는 동안과 사람이 멈춘 동안만 보인다. 메뉴가 없는 단추라 메뉴
  * 막대 단추 모양을 따로 준다(기록 중단 단추와 같다). 캡슐이 아이콘보다 넓어 좌우 여백은 좁다 */
 .bar button.agent-indicator {

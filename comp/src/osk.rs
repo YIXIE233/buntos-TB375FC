@@ -1319,7 +1319,7 @@ mod tests {
             typing: true,
             terminal: true,
         };
-        let shortcuts = Shortcuts::new(&Default::default());
+        let shortcuts = Shortcuts::new(&Default::default(), 1);
         let pressed = |text: &str| Accel::parse(text).unwrap();
         for (accel, command) in [
             ("<Super>x", EditCommand::Cut),
@@ -1374,7 +1374,7 @@ mod tests {
         )]
         .into_iter()
         .collect();
-        let shortcuts = Shortcuts::new(&prefs);
+        let shortcuts = Shortcuts::new(&prefs, 1);
         assert_eq!(
             shortcuts.lookup(crate::shortcuts::Accel::parse("<Super>c").unwrap(), place),
             Some(Hit::Send {

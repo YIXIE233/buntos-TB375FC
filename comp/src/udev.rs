@@ -112,6 +112,8 @@ use crate::{
     screenshot,
     state::{BuntState, follows_primary},
     texture_shader,
+    windows::Hidden,
+    workspaces,
 };
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
@@ -1661,10 +1663,16 @@ impl BuntState {
         let windows: Vec<(Window, Option<Output>)> = self
             .space
             .elements()
+            // Windows on other workspaces move with their screen too (workspaces.rs)
+            .chain(
+                self.hidden
+                    .iter()
+                    .filter(|hidden| hidden.kind == Hidden::Workspace)
+                    .map(|hidden| &hidden.window),
+            )
             .map(|window| {
                 let output = self
-                    .space
-                    .element_geometry(window)
+                    .window_geometry(window)
                     .and_then(|geo| self.output_for(geo));
                 (window.clone(), output)
             })
@@ -1691,8 +1699,8 @@ impl BuntState {
             }) else {
                 continue;
             };
-            if let Some(loc) = self.space.element_location(window) {
-                self.space.map_element(window.clone(), loc + *shift, false);
+            if let Some(geo) = self.window_geometry(window) {
+                self.put_window(window, geo.loc + *shift, false);
                 moved = true;
             }
         }
@@ -3560,6 +3568,7 @@ impl BuntState {
         self.update_bars(None);
         self.update_minimize_effects();
         self.update_agent_terminal();
+        self.update_workspaces();
         self.check_recording();
         let bar_places = match self.backend.outputs.get(&crtc) {
             Some(surface) => self.bar_places(&surface.output),
@@ -3571,6 +3580,12 @@ impl BuntState {
             }
             _ => None,
         };
+        let workspace_scene = self
+            .backend
+            .outputs
+            .get(&crtc)
+            .filter(|_| !self.session_lock.is_locked())
+            .and_then(|surface| self.workspace_scene(&surface.output));
         // AI 대상 강조 (agent_target.rs): 창의 지금 자리를 따르고, 그 창의 쌓인 자리에 그린다. 잠긴 동안에는 그리지 않는다
         let agent_target = if self.session_lock.is_locked() {
             None
@@ -3739,6 +3754,9 @@ impl BuntState {
             Ok(_) if locked => {}
             Ok(mut space_elements) => {
                 render::place_bars(renderer, &mut space_elements, &bar_places, scale);
+                if let Some(scene) = &workspace_scene {
+                    workspaces::place_windows(renderer, &mut space_elements, scene, &output, scale);
+                }
                 // 최소화 칸에서 나오는 창은 효과가 그리는 동안 공간에서 빼 둔다
                 self.minimize_effects.hide_restoring(&mut space_elements);
                 elements.extend(space_elements.into_iter().map(OutputRenderElements::Space))
@@ -4434,6 +4452,7 @@ impl BuntState {
         self.bars_sliding()
             || self.minimize_effects.is_running()
             || self.agent_terminal_slides()
+            || self.workspaces_slide()
             || self
                 .recording
                 .as_ref()

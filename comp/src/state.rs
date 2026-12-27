@@ -132,6 +132,7 @@ use crate::{
     toplevels::ForeignToplevelState,
     udev::UdevData,
     windows::{self, HiddenWindow, Side, Switching},
+    workspaces::Workspaces,
 };
 
 /// 새 창을 계단식으로 놓을 때의 간격 (논리 픽셀)
@@ -258,6 +259,7 @@ pub struct BuntState {
     /// Swipes, pinch and hold (gestures.rs)
     pub gestures: crate::gestures::Gestures,
     pub agent_terminal: AgentTerminal,
+    pub workspaces: Workspaces,
     /// The active pen (pen.rs)
     pub pen: crate::pen::Pen,
     /// 붙은 입력 장치와 입력 모드 (input_mode.rs)
@@ -324,7 +326,8 @@ impl BuntState {
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
 
         let prefs = Prefs::load();
-        let shortcuts = Shortcuts::new(&prefs.shortcuts);
+        let workspaces = Workspaces::new(prefs.workspaces);
+        let shortcuts = Shortcuts::new(&prefs.shortcuts, workspaces.count);
         let repeat = prefs.keyboard.unwrap_or(KeyRepeat {
             delay: config.keyboard.repeat_delay.max(0) as u32,
             rate: config.keyboard.repeat_rate.max(0) as u32,
@@ -362,6 +365,7 @@ impl BuntState {
             snapshot.back_is_escape = back_is_escape;
             snapshot.gestures = prefs.gestures.unwrap_or_default();
             snapshot.agent_terminal = prefs.agent_terminal.clone().unwrap_or_default();
+            snapshot.workspaces = (workspaces.count, workspaces.current + 1);
             snapshot.shortcuts = shortcuts.info();
         });
         let (input_method_exited, exited_channel) = channel::channel();
@@ -472,6 +476,7 @@ impl BuntState {
             touch: crate::touch::Touch::default(),
             gestures: crate::gestures::Gestures::default(),
             agent_terminal: AgentTerminal::default(),
+            workspaces,
             pen: crate::pen::Pen::default(),
             input_devices,
             osk,
@@ -718,7 +723,7 @@ impl BuntState {
     }
 
     /// `window`가 `ancestor` 창의 대화 상자이거나 그 대화 상자의 대화 상자인지
-    fn descends_from(&self, window: &Window, ancestor: &WlSurface) -> bool {
+    pub(crate) fn descends_from(&self, window: &Window, ancestor: &WlSurface) -> bool {
         let mut parent = window.toplevel().and_then(ToplevelSurface::parent);
         // 부모 고리가 잘못 이어져 있어도 끝나도록 창 수만큼만 따라간다
         for _ in 0..self.space.elements().count() {
@@ -759,14 +764,24 @@ impl BuntState {
     /// 키보드 포커스를 가진 창과 그 대화 상자를 다시 맨 위로 올린다. 사람의 창 뒤에 뜬 새 창(R3)이 자리를 정하거나
     /// 크기를 바꾸며 위로 올라와도 사람의 창을 덮지 않게 한다. 활성 상태는 바꾸지 않는다
     fn keep_focused_in_front(&mut self) {
-        let Some(mut top) = self
+        let Some(window) = self
             .keyboard_focus()
             .map(|surface| self.root_surface(&surface))
             .and_then(|root| self.window_for_surface(&root))
         else {
             return;
         };
-        // 대화 상자에 포커스가 있으면 그 부모부터 올린다. 부모 고리가 잘못 이어져 있어도 끝나도록 창 수만큼만 따라간다
+        // 대화 상자에 포커스가 있으면 그 부모부터 올린다
+        let top = self.first_parent(&window);
+        if self.space.element_geometry(&top).is_some() {
+            self.raise_with_dialogs(&top);
+        }
+    }
+
+    /// The window at the start of the chain of parents: the window itself if it is no dialog
+    pub(crate) fn first_parent(&self, window: &Window) -> Window {
+        let mut top = window.clone();
+        // 부모 고리가 잘못 이어져 있어도 끝나도록 창 수만큼만 따라간다
         for _ in 0..self.space.elements().count() {
             match top
                 .toplevel()
@@ -777,9 +792,7 @@ impl BuntState {
                 None => break,
             }
         }
-        if self.space.element_geometry(&top).is_some() {
-            self.raise_with_dialogs(&top);
-        }
+        top
     }
 
     /// 모달 대화 상자인지 (xdg-dialog-v1. 부모가 없는 창의 모달 표시는 뜻이 없다)
@@ -826,6 +839,15 @@ impl BuntState {
             return;
         }
         pending.0.set(false);
+        // A dialog goes to the workspace of its window (workspaces.rs)
+        let away = window
+            .toplevel()
+            .and_then(ToplevelSurface::parent)
+            .and_then(|parent| self.window_for_surface(&parent))
+            .and_then(|parent| self.other_workspace_of(&parent));
+        if let Some(workspace) = away {
+            self.send_to_workspace(window, workspace);
+        }
         let (Some(toplevel), Some(area)) = (window.toplevel(), self.usable_area()) else {
             return;
         };
@@ -839,7 +861,7 @@ impl BuntState {
         let parent = toplevel
             .parent()
             .and_then(|parent| self.window_for_surface(&parent))
-            .and_then(|parent| self.space.element_geometry(&parent));
+            .and_then(|parent| self.window_geometry(&parent));
         let (center, offset) = match parent {
             Some(parent) => (parent.loc + parent.size.downscale(2).to_point(), 0),
             None => {
@@ -868,7 +890,7 @@ impl BuntState {
             fit(center.x + offset, size.w, area.loc.x, area.size.w),
             fit(center.y + offset, size.h, area.loc.y, area.size.h),
         ));
-        self.space.map_element(window.clone(), location, false);
+        self.put_window(window, location, false);
         // 사람의 창 뒤에 뜬 새 창은 자리를 정한 뒤에도 그 뒤에 둔다 (map_element는 맨 위로 올린다)
         if Self::opened_behind(window) {
             self.keep_focused_in_front();
@@ -1046,7 +1068,7 @@ impl BuntState {
     }
 
     fn window_screen(&self, window: &Window) -> Option<Output> {
-        match self.space.element_geometry(window) {
+        match self.window_geometry(window) {
             Some(geo) => self.output_for(geo),
             None => self.space.outputs().next().cloned(),
         }
@@ -1584,7 +1606,8 @@ impl BuntState {
             return;
         }
         // 내린 창의 크기를 바꾸면(앱이 스스로 최대화를 청하면) 다시 놓고 바꾼다
-        if windows::is_hidden(&window) {
+        // A window on another workspace stays there: only the person goes to another workspace
+        if windows::is_hidden(&window) && self.other_workspace_of(&window).is_none() {
             self.restore_hidden(&window);
         }
         let restore = window.user_data().get_or_insert(RestoreGeometry::default);
@@ -1595,7 +1618,7 @@ impl BuntState {
         });
         // 보통 창이던 자리만 기억한다: 왼쪽에서 오른쪽으로, 최대화로 바꿔도 처음 자리로 돌아간다
         if was_free && !is_free {
-            *restore.0.borrow_mut() = self.space.element_geometry(&window);
+            *restore.0.borrow_mut() = self.window_geometry(&window);
         }
 
         // 사람의 창 뒤에 뜬 새 창(R3)이 처음부터 최대화를 청해도 활성화하거나 사람의 창 위로 올리지 않는다
@@ -1606,7 +1629,7 @@ impl BuntState {
         match filled {
             Some(area) => {
                 surface.with_pending_state(|pending| pending.size = Some(area.size));
-                self.space.map_element(window.clone(), area.loc, !behind);
+                self.put_window(&window, area.loc, !behind);
             }
             None => {
                 let previous = restore.0.borrow_mut().take();
@@ -1615,7 +1638,7 @@ impl BuntState {
                     pending.size = previous.map(|geo| geo.size).filter(|size| !size.is_empty());
                 });
                 if let Some(geo) = previous {
-                    self.space.map_element(window.clone(), geo.loc, !behind);
+                    self.put_window(&window, geo.loc, !behind);
                 }
             }
         }
@@ -2616,44 +2639,11 @@ impl BuntState {
     pub fn refit_windows(&mut self) {
         let windows: Vec<Window> = self.space.elements().cloned().collect();
         for window in &windows {
-            let Some(toplevel) = window.toplevel() else {
-                continue;
-            };
-            // 창은 지금 있는 화면에 맞춘다. 빠진 화면에 있던 창은 주 디스플레이로 온다
-            let Some(output) = self.window_screen(window) else {
-                continue;
-            };
-            let Some(usable) = self.window_area_on(&output, Fill::Normal) else {
-                continue;
-            };
-            toplevel.with_pending_state(|state| state.bounds = Some(usable.size));
-            if let Some(restore) = window.user_data().get::<RestoreGeometry>() {
-                let mut restore = restore.0.borrow_mut();
-                if let Some(geo) = restore.as_mut() {
-                    *geo = fit_into(*geo, usable);
-                }
-            }
-            match self.filled_area(&output, toplevel) {
-                Some(area) => {
-                    toplevel.with_pending_state(|state| state.size = Some(area.size));
-                    self.space.map_element(window.clone(), area.loc, false);
-                }
-                None => {
-                    let Some(geo) = self.space.element_geometry(window) else {
-                        continue;
-                    };
-                    let fitted = fit_into(geo, usable);
-                    if fitted.size != geo.size {
-                        toplevel.with_pending_state(|state| state.size = Some(fitted.size));
-                    }
-                    if fitted.loc != geo.loc {
-                        self.space.map_element(window.clone(), fitted.loc, false);
-                    }
-                }
-            }
-            if toplevel.is_initial_configure_sent() {
-                toplevel.send_pending_configure();
-            }
+            self.refit_window(window, true);
+        }
+        // The windows of the other workspaces follow when they are shown
+        for hidden in &mut self.hidden {
+            hidden.stale = true;
         }
         // map_element는 옮긴 창을 맨 위로 올린다. 원래 쌓인 순서(아래부터)대로 다시 올려 되돌린다
         for window in &windows {
@@ -2661,6 +2651,49 @@ impl BuntState {
         }
         self.window_areas = None;
         self.watch_window_areas();
+    }
+
+    /// One window for `refit_windows`. Without `fit` only a window that fills the screen or a half of it changes
+    pub(crate) fn refit_window(&mut self, window: &Window, fit: bool) {
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        // 창은 지금 있는 화면에 맞춘다. 빠진 화면에 있던 창은 주 디스플레이로 온다
+        let Some(output) = self.window_screen(window) else {
+            return;
+        };
+        let Some(usable) = self.window_area_on(&output, Fill::Normal) else {
+            return;
+        };
+        toplevel.with_pending_state(|state| state.bounds = Some(usable.size));
+        if let Some(restore) = window.user_data().get::<RestoreGeometry>().filter(|_| fit) {
+            let mut restore = restore.0.borrow_mut();
+            if let Some(geo) = restore.as_mut() {
+                *geo = fit_into(*geo, usable);
+            }
+        }
+        match self.filled_area(&output, toplevel) {
+            Some(area) => {
+                toplevel.with_pending_state(|state| state.size = Some(area.size));
+                self.space.map_element(window.clone(), area.loc, false);
+            }
+            None if !fit => {}
+            None => {
+                let Some(geo) = self.space.element_geometry(window) else {
+                    return;
+                };
+                let fitted = fit_into(geo, usable);
+                if fitted.size != geo.size {
+                    toplevel.with_pending_state(|state| state.size = Some(fitted.size));
+                }
+                if fitted.loc != geo.loc {
+                    self.space.map_element(window.clone(), fitted.loc, false);
+                }
+            }
+        }
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
     }
 
     pub fn handle_request(&mut self, request: Request) {
@@ -2694,6 +2727,9 @@ impl BuntState {
             Request::Gestures(prefs) => self.set_gesture_prefs(prefs),
             Request::ShowAgentTerminal => self.show_agent_terminal(),
             Request::AgentTerminal(prefs) => self.set_agent_terminal_prefs(prefs),
+            Request::WorkspaceCount(count) => self.set_workspace_count(count),
+            Request::SwitchWorkspace(to) => self.switch_workspace(to),
+            Request::MoveToWorkspace(to) => self.move_to_workspace(to),
             Request::Shortcut {
                 id,
                 accelerator,
@@ -2727,7 +2763,7 @@ impl BuntState {
     /// 바꾼 단축키를 저장하고 쓰기 시작한다
     fn shortcuts_changed(&mut self) {
         self.prefs.save();
-        self.shortcuts = Shortcuts::new(&self.prefs.shortcuts);
+        self.shortcuts = Shortcuts::new(&self.prefs.shortcuts, self.workspaces.count);
         let info = self.shortcuts.info();
         self.dbus.update(|snapshot| snapshot.shortcuts = info);
         self.dbus.send(dbus::Command::ShortcutsChanged);

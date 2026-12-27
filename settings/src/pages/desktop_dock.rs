@@ -6,15 +6,28 @@
 //! 바로 따른다(최소화 효과는 셸이 컴포지터에 알린다). 투명도는 macOS에 없고 buntOS에서 더했다.
 //! 자동으로 Dock 가리기는 macOS의 켜고 끄는 "자동으로 Dock 가리기와 보기" 대신 숨는 때를 고른다.
 //! 기본 웹 브라우저는 기본 앱 페이지와 같은 값이다
+//!
+//! "Workspaces": how many there are (the compositor, GetWorkspaces and SetWorkspaceCount), and how the menu bar shows them
+//! (org.buntos.shell)
 
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
-use gtk4::{self as gtk, prelude::*};
+use gtk4::{self as gtk, gio, glib, prelude::*};
 
 use super::{
     Context, Page, bind_choice, bind_scale, bind_switch, default_apps, has_key, shell_settings,
 };
-use crate::widgets::{self, BadgeSize, Tint, badge};
+use crate::{
+    dbus::{self, Remote},
+    widgets::{self, BadgeSize, Tint, badge},
+};
+
+const COMPOSITOR: &str = "org.buntos.Compositor";
+const COMPOSITOR_PATH: &str = "/org/buntos/Compositor";
+const COMPOSITOR_INTERFACE: &str = "org.buntos.Compositor1";
 
 /// 셸이 설치하는 아이콘 (shell/data/icons)
 const ICON: &str = "org.buntos.Dock-symbolic";
@@ -31,6 +44,14 @@ const SIZE_RANGE: (f64, f64) = (32.0, 96.0);
 /// 드롭다운 항목 순서대로의 minimize-effect 값 (지니 효과, 크기 조절 효과. macOS의 차례)
 const MINIMIZE_EFFECTS: [&str; 2] = ["genie", "scale"];
 const MINIMIZE_LABELS: [&str; 2] = ["desktop-dock-minimize-genie", "desktop-dock-minimize-scale"];
+/// The numbers of workspaces in the order of the menu (FEWEST and MOST in comp/src/workspaces.rs)
+const WORKSPACE_COUNTS: [u32; 3] = [1, 2, 3];
+/// The values of menu-bar-workspaces in the order of the menu (shell/src/workspaces.rs)
+const WORKSPACES_IN_BAR: [&str; 2] = ["dots", "numbers"];
+const WORKSPACES_IN_BAR_LABELS: [&str; 2] = [
+    "workspaces-in-menu-bar-dots",
+    "workspaces-in-menu-bar-numbers",
+];
 
 pub fn build(context: &Rc<Context>) -> gtk::Widget {
     let tr = &context.tr;
@@ -99,6 +120,8 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
                 &tr.get("desktop-dock-show-items"),
                 &on_desktop,
             ));
+
+            workspaces(context, &scroller, &column, &settings);
         }
         None => column.append(&widgets::placeholder(
             ICON,
@@ -123,6 +146,119 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
     scroller.upcast()
 }
 
+/// The menu with the number of workspaces
+struct WorkspaceCount {
+    context: Rc<Context>,
+    compositor: RefCell<Option<Remote>>,
+    menu: gtk::DropDown,
+    /// The row with dots or numbers: grey while there is only one
+    look: gtk::ListBoxRow,
+    /// While the number of the compositor goes into the menu, it is not sent back
+    loading: Cell<bool>,
+}
+
+/// The group "Workspaces"
+fn workspaces(
+    context: &Rc<Context>,
+    page: &gtk::ScrolledWindow,
+    column: &gtk::Box,
+    settings: &gio::Settings,
+) {
+    let tr = &context.tr;
+    let group = widgets::group(
+        column,
+        Some(&tr.get("workspaces")),
+        Some(&tr.get("workspaces-description")),
+    );
+    let labels = WORKSPACE_COUNTS.map(|count| count.to_string());
+    let menu = gtk::DropDown::from_strings(&labels.each_ref().map(String::as_str));
+    menu.set_valign(gtk::Align::Center);
+    // The compositor may be older than this program
+    menu.set_sensitive(false);
+    group.append(&widgets::row(&tr.get("workspaces-number"), &menu));
+
+    let labels = WORKSPACES_IN_BAR_LABELS.map(|id| tr.get(id));
+    let look = gtk::DropDown::from_strings(&labels.each_ref().map(String::as_str));
+    look.set_valign(gtk::Align::Center);
+    bind_choice(settings, "menu-bar-workspaces", &look, &WORKSPACES_IN_BAR);
+    let look = widgets::row(&tr.get("workspaces-in-menu-bar"), &look);
+    look.set_sensitive(false);
+    group.append(&look);
+
+    let count = Rc::new(WorkspaceCount {
+        context: context.clone(),
+        compositor: RefCell::new(None),
+        menu: menu.clone(),
+        look,
+        loading: Cell::new(false),
+    });
+    let weak = Rc::downgrade(&count);
+    menu.connect_selected_notify(move |_| {
+        if let Some(count) = weak.upgrade() {
+            count.look.set_sensitive(count.menu.selected() > 0);
+            count.apply();
+        }
+    });
+    let weak = Rc::downgrade(&count);
+    widgets::while_mapped(
+        page,
+        move || {
+            if let Some(count) = weak.upgrade() {
+                glib::spawn_future_local(async move { count.refresh().await });
+            }
+        },
+        || {},
+    );
+    widgets::keep_alive(page, count);
+}
+
+impl WorkspaceCount {
+    async fn refresh(&self) {
+        let Ok(bus) = dbus::session().await else {
+            return;
+        };
+        let compositor = Remote::new(&bus, COMPOSITOR, COMPOSITOR_PATH);
+        let reply = compositor
+            .call(COMPOSITOR_INTERFACE, "GetWorkspaces", None)
+            .await;
+        let index = reply
+            .ok()
+            .and_then(|reply| reply.get::<(u32, u32)>())
+            .and_then(|(count, _)| WORKSPACE_COUNTS.iter().position(|known| *known == count));
+        self.menu.set_sensitive(index.is_some());
+        let Some(index) = index else {
+            return;
+        };
+        self.compositor.replace(Some(compositor));
+        self.loading.set(true);
+        self.menu.set_selected(index as u32);
+        self.look.set_sensitive(index > 0);
+        self.loading.set(false);
+    }
+
+    fn apply(self: &Rc<Self>) {
+        if self.loading.get() {
+            return;
+        }
+        let Some(compositor) = self.compositor.borrow().clone() else {
+            return;
+        };
+        let Some(count) = WORKSPACE_COUNTS.get(self.menu.selected() as usize) else {
+            return;
+        };
+        let (args, this) = ((*count,).to_variant(), self.clone());
+        glib::spawn_future_local(async move {
+            if let Err(err) = compositor
+                .call(COMPOSITOR_INTERFACE, "SetWorkspaceCount", Some(args))
+                .await
+            {
+                this.context
+                    .notify_error("workspaces-error", dbus::message(&err));
+            }
+        });
+    }
+}
+
 /// 너비는 widgets::slider_row가 정한다
 fn slider((low, high): (f64, f64), step: f64) -> gtk::Scale {
     let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, low, high, step);
@@ -141,6 +277,7 @@ mod tests {
         for (key, values) in [
             ("dock-autohide", &AUTOHIDE[..]),
             ("minimize-effect", &MINIMIZE_EFFECTS[..]),
+            ("menu-bar-workspaces", &WORKSPACES_IN_BAR[..]),
         ] {
             let start = schema
                 .find(&format!("<key name=\"{key}\""))
@@ -155,5 +292,14 @@ mod tests {
         }
         assert_eq!(MINIMIZE_EFFECTS.len(), MINIMIZE_LABELS.len());
         assert_eq!(AUTOHIDE.len(), AUTOHIDE_LABELS.len());
+    }
+
+    #[test]
+    fn the_menu_has_every_number_of_workspaces() {
+        let source = include_str!("../../../comp/src/workspaces.rs");
+        let (fewest, most) = (WORKSPACE_COUNTS[0], WORKSPACE_COUNTS[2]);
+        assert!(source.contains(&format!("pub const FEWEST: u32 = {fewest};")));
+        assert!(source.contains(&format!("pub const MOST: u32 = {most};")));
+        assert_eq!(most - fewest + 1, WORKSPACE_COUNTS.len() as u32);
     }
 }

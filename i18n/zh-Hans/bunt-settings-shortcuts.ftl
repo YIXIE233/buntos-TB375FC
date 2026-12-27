@@ -113,3 +113,12 @@ shortcut-session-log-out-now = 不经确认直接退出登录
 # AI 控制（合成器的 agent.pause；与菜单栏 AI 控制面板的用词相同）
 shortcut-category-agent = AI 智能体
 shortcut-agent-pause = 暂停或恢复 AI 控制
+# 工作区（comp/src/workspaces.rs）
+shortcut-category-workspaces = 工作区
+shortcuts-note-workspaces = 应用也使用这些按键，因此默认关闭。最前面的窗口会移过去，您也会一同前往。
+shortcut-workspaces-switch-1 = 前往工作区 1
+shortcut-workspaces-switch-2 = 前往工作区 2
+shortcut-workspaces-switch-3 = 前往工作区 3
+shortcut-workspaces-move-1 = 将窗口移到工作区 1
+shortcut-workspaces-move-2 = 将窗口移到工作区 2
+shortcut-workspaces-move-3 = 将窗口移到工作区 3

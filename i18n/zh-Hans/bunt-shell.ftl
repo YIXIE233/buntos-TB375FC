@@ -27,6 +27,7 @@ app-menu-window = 窗口
 app-menu-zoom = 缩放
 app-menu-fullscreen-enter = 进入全屏
 app-menu-fullscreen-leave = 退出全屏
+app-menu-move-to-workspace = 移到工作区 { $number }
 app-menu-help = 帮助
 app-menu-help-app = { $app }帮助
 
@@ -259,6 +260,11 @@ screenshot-preview = 截屏预览
 recording-preview = 录屏预览
 # 录屏时菜单栏中的按钮
 recording-stop = 停止录制
+
+# The workspaces in the menu bar, for a screen reader and as a tooltip
+workspaces = 工作区
+workspace = 工作区 { $number }
+workspace-current = 工作区 { $number }，当前显示
 
 ## 标志菜单中的会话项目（类似 macOS 的苹果菜单）
 menu-force-quit = 强制退出…

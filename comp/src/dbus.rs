@@ -53,6 +53,7 @@ use zbus::{
 };
 // AI 제어 상태 (GetAgentState, AgentStateChanged)
 use crate::agent_guard::AgentStatus;
+use crate::workspaces;
 
 const BUS_NAME: &str = "org.buntos.Compositor";
 const OBJECT_PATH: &str = "/org/buntos/Compositor";
@@ -200,6 +201,8 @@ pub struct Snapshot {
     pub gestures: GesturePrefs,
     /// The command and the folder of the agent terminal (agent_terminal.rs)
     pub agent_terminal: AgentTerminalPrefs,
+    /// How many workspaces there are, and the one that is shown, from 1 (workspaces.rs)
+    pub workspaces: (u32, u32),
     pub pointer_devices: Vec<PointerDevice>,
     pub focus: Option<Focus>,
     pub shortcuts: Vec<ShortcutInfo>,
@@ -630,6 +633,10 @@ pub enum Request {
     /// The agent terminal comes down (agent_terminal.rs)
     ShowAgentTerminal,
     AgentTerminal(AgentTerminalPrefs),
+    /// Workspaces (workspaces.rs). They count from 0 here
+    WorkspaceCount(u32),
+    SwitchWorkspace(u32),
+    MoveToWorkspace(u32),
     /// 단축키 하나를 바꾼다 (가속기는 확인해 바르게 썼다. 비면 키가 없다)
     Shortcut {
         id: String,
@@ -713,6 +720,8 @@ pub enum Command {
     Notify { title: String, body: String },
     /// MinimizedWindowsChanged 신호를 보낸다
     MinimizedWindowsChanged,
+    /// Send the signal WorkspacesChanged: how many there are, and the one that is shown, from 1
+    WorkspacesChanged(u32, u32),
     /// AppSwitcherChanged 신호를 보낸다: 앱 전환 창의 앱(앱 ID, 최근 차례)과 고른 앱. -1이면 숨긴다
     AppSwitcher { apps: Vec<String>, selected: i32 },
     /// ScreenshotSaved 신호를 보낸다: 저장한 스크린샷 파일의 경로 (셸이 미리 보기를 띄운다)
@@ -876,6 +885,9 @@ fn run(api: Api, commands: mpsc::Receiver<Command>) {
             Command::ShortcutActivated(id) => emit(&connection, "ShortcutActivated", &(id,)),
             Command::Notify { title, body } => notify(&connection, &title, &body),
             Command::MinimizedWindowsChanged => emit(&connection, "MinimizedWindowsChanged", &()),
+            Command::WorkspacesChanged(count, current) => {
+                emit(&connection, "WorkspacesChanged", &(count, current))
+            }
             Command::AppSwitcher { apps, selected } => {
                 emit(&connection, "AppSwitcherChanged", &(apps, selected))
             }
@@ -1000,6 +1012,18 @@ struct Api {
 }
 
 impl Api {
+    /// The workspace that people call `number`, from 0
+    fn workspace(&self, number: u32) -> fdo::Result<u32> {
+        let count = self.snapshot.lock().unwrap().workspaces.0;
+        if (1..=count).contains(&number) {
+            Ok(number - 1)
+        } else {
+            Err(fdo::Error::InvalidArgs(format!(
+                "there is no workspace {number}: they go from 1 to {count}"
+            )))
+        }
+    }
+
     fn request(&self, request: Request) -> fdo::Result<()> {
         self.requests
             .lock()
@@ -2072,7 +2096,8 @@ impl Api {
         )
     }
 
-    /// Change the gestures. They stay for the next login. Left and right: "switch-apps", "halves" or "off". Up and down:
+    /// Change the gestures. They stay for the next login. Left and right: "switch-apps",
+    /// "workspaces", "halves" or "off". Up and down:
     /// "all-apps", "maximize", "minimize", "agent-terminal" or "off"
     fn set_gestures(
         &self,
@@ -2084,7 +2109,7 @@ impl Api {
     ) -> fdo::Result<()> {
         let Some(sideways) = SidewaysAction::from_name(sideways) else {
             return Err(fdo::Error::InvalidArgs(format!(
-                "left and right must be switch-apps, halves or off (got {sideways})"
+                "left and right must be switch-apps, workspaces, halves or off (got {sideways})"
             )));
         };
         let vertical = |name: &str| {
@@ -2122,6 +2147,34 @@ impl Api {
             command: command.trim().to_owned(),
             folder: if folder.is_empty() { "~" } else { folder }.to_owned(),
         }))
+    }
+
+    /// Workspaces: (how many there are, the one that is shown, from 1)
+    fn get_workspaces(&self) -> (u32, u32) {
+        self.snapshot.lock().unwrap().workspaces
+    }
+
+    /// Change the number of workspaces. It stays for the next login
+    fn set_workspace_count(&self, count: u32) -> fdo::Result<()> {
+        let range = workspaces::FEWEST..=workspaces::MOST;
+        if !range.contains(&count) {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "the number of workspaces must be from {} to {} (got {count})",
+                range.start(),
+                range.end()
+            )));
+        }
+        self.request(Request::WorkspaceCount(count))
+    }
+
+    /// Go to a workspace, from 1
+    fn switch_workspace(&self, workspace: u32) -> fdo::Result<()> {
+        self.request(Request::SwitchWorkspace(self.workspace(workspace)?))
+    }
+
+    /// Move the window in front to a workspace, from 1, and go there
+    fn move_window_to_workspace(&self, workspace: u32) -> fdo::Result<()> {
+        self.request(Request::MoveToWorkspace(self.workspace(workspace)?))
     }
 
     /// 연결된 포인터 장치. 물리 장치마다 하나이고, name(s), vendor(u), product(u), bus(s: usb, bluetooth 등.
@@ -2516,6 +2569,14 @@ impl Api {
     /// 창을 최소화하거나, 최소화한 창이 돌아오거나 닫힌 뒤 보낸다
     #[zbus(signal)]
     async fn minimized_windows_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    /// The person went to another workspace, or the number changed. As GetWorkspaces
+    #[zbus(signal)]
+    async fn workspaces_changed(
+        emitter: &SignalEmitter<'_>,
+        count: u32,
+        current: u32,
+    ) -> zbus::Result<()>;
 
     /// ⌘⇥로 앱을 고르는 동안 보낸다: 늘어놓을 앱(앱 ID, 최근 차례)과 고른 앱의 차례. ⌘를 떼거나
     /// 그만두면 빈 목록과 -1을 보낸다
@@ -3238,6 +3299,27 @@ mod tests {
         ));
         proxy.call::<_, _, ()>("ShowAgentTerminal", &()).unwrap();
         assert!(matches!(next(), Request::ShowAgentTerminal));
+
+        // The workspaces: the copy, and requests that count from 0
+        service.update(|snapshot| snapshot.workspaces = (3, 2));
+        let workspaces = proxy.call::<_, _, (u32, u32)>("GetWorkspaces", &());
+        assert_eq!(workspaces.unwrap(), (3, 2));
+        let ask = |method: &str, number: u32| proxy.call::<_, _, ()>(method, &(number,));
+        ask("SwitchWorkspace", 1).unwrap();
+        assert!(matches!(next(), Request::SwitchWorkspace(0)));
+        ask("MoveWindowToWorkspace", 3).unwrap();
+        assert!(matches!(next(), Request::MoveToWorkspace(2)));
+        ask("SetWorkspaceCount", 3).unwrap();
+        assert!(matches!(next(), Request::WorkspaceCount(3)));
+        for (method, number) in [
+            ("SwitchWorkspace", 0),
+            ("SwitchWorkspace", 4),
+            ("MoveWindowToWorkspace", 4),
+            ("SetWorkspaceCount", 0),
+            ("SetWorkspaceCount", 4),
+        ] {
+            assert!(ask(method, number).is_err(), "{method} {number}");
+        }
 
         // The automatic rotation: the copy, the signal, and the switch
         let auto_rotate = || proxy.call::<_, _, (bool, bool)>("GetAutoRotate", &());

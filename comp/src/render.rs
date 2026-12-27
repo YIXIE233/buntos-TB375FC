@@ -108,7 +108,7 @@ pub fn place_bars(
 }
 
 /// 레이어 표면과 그 하위 표면, 팝업의 렌더 요소 ID
-fn surface_ids(layer: &LayerSurface) -> HashSet<Id> {
+pub(crate) fn surface_ids(layer: &LayerSurface) -> HashSet<Id> {
     let mut ids = HashSet::new();
     let mut add_tree = |root: &WlSurface| {
         with_surface_tree_downward(

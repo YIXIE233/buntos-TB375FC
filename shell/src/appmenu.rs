@@ -5,12 +5,18 @@
 //! GNOME 앱 같은 GApplication은 창 안의 메뉴를 밖으로 내보내지 않지만, 동작(정보, 설정, 새 창,
 //! 종료, 도움말)은 D-Bus로 내보낸다. 그 동작으로 메뉴를 만들고, 창 조작은 창 목록 프로토콜로 한다.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use bunt_i18n::{FluentArgs, Translations};
 use gtk4::{self as gtk, gio, prelude::*};
 
-use crate::toplevels::{Toplevel, Toplevels};
+use crate::{
+    toplevels::{Toplevel, Toplevels},
+    workspaces::{self, Workspaces},
+};
 
 /// 메뉴 모델이 앱의 원격 동작과 셸의 창 동작을 가리킬 때 쓰는 이름 앞부분
 const APP_ACTIONS: &str = "focused";
@@ -22,15 +28,21 @@ struct AppMenuState {
     menubar: gtk::PopoverMenuBar,
     app_id: RefCell<Option<String>>,
     remote: RefCell<Option<gio::DBusActionGroup>>,
+    /// The number of workspaces in the menu. 0 if there is only one
+    offered: Cell<u32>,
     /// 지금 메뉴를 만든 창의 (앱 ID, 전체 화면). 창 제목처럼 메뉴에 없는 것만 바뀌면 다시 만들지
     /// 않는다. 메뉴 막대를 다시 만드는 일은 느려서 자동 가리기 같은 다른 처리를 늦춘다
     built: RefCell<Option<(String, bool)>>,
 }
 
-pub fn build(tr: &Rc<Translations>, toplevels: &Toplevels) -> gtk::PopoverMenuBar {
+pub fn build(
+    tr: &Rc<Translations>,
+    toplevels: &Toplevels,
+    workspaces: &Workspaces,
+) -> gtk::PopoverMenuBar {
     let menubar = gtk::PopoverMenuBar::from_model(None::<&gio::MenuModel>);
     menubar.add_css_class("app-menus");
-    menubar.insert_action_group(WINDOW_ACTIONS, Some(&window_actions(toplevels)));
+    menubar.insert_action_group(WINDOW_ACTIONS, Some(&window_actions(toplevels, workspaces)));
 
     let state = Rc::new(AppMenuState {
         tr: tr.clone(),
@@ -38,14 +50,24 @@ pub fn build(tr: &Rc<Translations>, toplevels: &Toplevels) -> gtk::PopoverMenuBa
         menubar: menubar.clone(),
         app_id: RefCell::new(None),
         remote: RefCell::new(None),
+        offered: Cell::new(0),
         built: RefCell::new(None),
+    });
+    let weak = Rc::downgrade(&state);
+    workspaces.subscribe(move |workspaces| {
+        let count = workspaces.visible().map_or(0, |(count, _)| count);
+        if let Some(state) = weak.upgrade()
+            && state.offered.replace(count) != count
+        {
+            rebuild(&state, state.toplevels.active());
+        }
     });
     toplevels.subscribe(move |toplevels| update(&state, toplevels.active()));
     menubar
 }
 
 /// 앞에 있는 창을 다루는 동작
-fn window_actions(toplevels: &Toplevels) -> gio::SimpleActionGroup {
+fn window_actions(toplevels: &Toplevels, workspaces: &Workspaces) -> gio::SimpleActionGroup {
     let group = gio::SimpleActionGroup::new();
     let add = |name: &str, run: fn(&Toplevels, &Toplevel)| {
         let action = gio::SimpleAction::new(name, None);
@@ -67,7 +89,28 @@ fn window_actions(toplevels: &Toplevels) -> gio::SimpleActionGroup {
     add("fullscreen", |toplevels, active| {
         toplevels.set_fullscreen(active, !active.fullscreen)
     });
+    for number in 1..=workspaces::MOST {
+        let action = gio::SimpleAction::new(&workspace_action(number), None);
+        let target = workspaces.clone();
+        action.connect_activate(move |_, _| target.move_window(number));
+        // The window is on the workspace that is shown: that item is grey
+        let weak = action.downgrade();
+        workspaces.subscribe(move |workspaces| {
+            if let Some(action) = weak.upgrade() {
+                action.set_enabled(
+                    workspaces
+                        .visible()
+                        .is_some_and(|(_, current)| current != number),
+                );
+            }
+        });
+        group.add_action(&action);
+    }
     group
+}
+
+fn workspace_action(number: u32) -> String {
+    format!("move-to-workspace-{number}")
 }
 
 fn update(state: &Rc<AppMenuState>, active: Option<Toplevel>) {
@@ -131,7 +174,13 @@ fn rebuild(state: &AppMenuState, active: Option<Toplevel>) {
     let model = active.map(|active| {
         let remote = state.remote.borrow();
         let has = |action: &str| remote.as_ref().is_some_and(|r| r.has_action(action));
-        menu_model(&state.tr, &active, &app_name(&active.app_id), &has)
+        menu_model(
+            &state.tr,
+            &active,
+            &app_name(&active.app_id),
+            state.offered.get(),
+            &has,
+        )
     });
     state.menubar.set_menu_model(model.as_ref());
     // 펼친 메뉴의 항목도 로고 메뉴처럼 이름 없이 나왔다(GTK 4.24의 GtkModelButton). 막대는 모델을 바꿀 때마다
@@ -143,6 +192,7 @@ fn menu_model(
     tr: &Translations,
     active: &Toplevel,
     name: &str,
+    workspaces: u32,
     has: &dyn Fn(&str) -> bool,
 ) -> gio::Menu {
     let mut args = FluentArgs::new();
@@ -195,6 +245,19 @@ fn menu_model(
         "app-menu-fullscreen-enter"
     };
     window.append_item(&item(tr.get(fullscreen), "toplevel.fullscreen"));
+    if workspaces > 0 {
+        let moves: Vec<gio::MenuItem> = (1..=workspaces)
+            .map(|number| {
+                let mut args = FluentArgs::new();
+                args.set("number", number.to_string());
+                item(
+                    tr.get_with("app-menu-move-to-workspace", &args),
+                    &format!("{WINDOW_ACTIONS}.{}", workspace_action(number)),
+                )
+            })
+            .collect();
+        window.append_section(None, &section(&moves));
+    }
     menubar.append_submenu(Some(&tr.get("app-menu-window")), &window);
 
     if has("help") {

@@ -42,6 +42,9 @@ pub struct Prefs {
     /// 와야 한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock_after_blank_secs: Option<u32>,
+    /// How many workspaces there are (workspaces.rs). Must stand before the tables
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<KeyRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -215,6 +218,8 @@ impl Default for AgentTerminalPrefs {
 #[serde(rename_all = "kebab-case")]
 pub enum SidewaysAction {
     SwitchApps,
+    /// The next workspace comes with the fingers (workspaces.rs)
+    Workspaces,
     /// The window goes to the left or right half of the screen
     Halves,
     #[serde(other)]
@@ -226,13 +231,14 @@ impl SidewaysAction {
     pub fn name(self) -> &'static str {
         match self {
             Self::SwitchApps => "switch-apps",
+            Self::Workspaces => "workspaces",
             Self::Halves => "halves",
             Self::Off => "off",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::SwitchApps, Self::Halves, Self::Off]
+        [Self::SwitchApps, Self::Workspaces, Self::Halves, Self::Off]
             .into_iter()
             .find(|choice| choice.name() == name)
     }
@@ -523,7 +529,7 @@ mod tests {
         assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
 
         // From a newer version. The other settings in the file stay
-        let newer = "clamshell = false\n[gestures]\nsideways = \"workspaces\"\nup = \"overview\"\n";
+        let newer = "clamshell = false\n[gestures]\nsideways = \"desktops\"\nup = \"overview\"\n";
         let prefs: Prefs = toml::from_str(newer).unwrap();
         assert_eq!(prefs.clamshell, Some(false));
         assert_eq!(
@@ -536,6 +542,7 @@ mod tests {
         );
         for choice in [
             SidewaysAction::SwitchApps,
+            SidewaysAction::Workspaces,
             SidewaysAction::Halves,
             SidewaysAction::Off,
         ] {

@@ -28,6 +28,7 @@ use crate::{
     notifications::Notifications,
     popups, power, recording, session, shell_settings, sound, status_items, stay_awake,
     toplevels::Toplevels,
+    workspaces,
 };
 
 /// 시스템 설정 앱의 실행 파일. 인자는 처음 보여 줄 페이지 이름이다
@@ -88,11 +89,15 @@ fn bar_window(
     let start = gtk::Box::builder().spacing(2).build();
     start.append(&logo_menu(tr));
     if let Some(toplevels) = toplevels {
-        start.append(&appmenu::build(tr, toplevels));
+        start.append(&appmenu::build(tr, toplevels, &services.workspaces));
     }
     // 오른쪽 항목은 macOS와 같은 순서다: ... 배터리, Wi-Fi, 제어 센터, 시계
     // 화면 기록 중에만 보이는 기록 중단 단추는 맨 왼쪽에 둔다 (macOS)
-    let mut items: Vec<gtk::Widget> = vec![recording::stop_button(tr).upcast()];
+    // The workspaces come before it: they do not move when an item appears for a short time
+    let mut items: Vec<gtk::Widget> = vec![
+        workspaces::indicator(tr, &services.workspaces).upcast(),
+        recording::stop_button(tr).upcast(),
+    ];
     if monitor.is_none() {
         // AI가 제어하는 동안과 사람이 멈춘 동안만 보이는 AI 표시. 누르면 사람만 누르는 AI 제어 창을 연다
         items.push(agent_control::indicator(app, tr).upcast());

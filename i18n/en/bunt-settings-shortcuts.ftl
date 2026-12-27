@@ -113,3 +113,12 @@ shortcut-session-log-out-now = Log Out Without Confirming
 # AI control (the compositor's agent.pause; same words as the menu bar AI control panel)
 shortcut-category-agent = AI Agents
 shortcut-agent-pause = Pause or Resume AI Control
+# Workspaces (comp/src/workspaces.rs)
+shortcut-category-workspaces = Workspaces
+shortcuts-note-workspaces = These are off until you turn them on, because apps use the same keys. The window in front moves, and you go with it.
+shortcut-workspaces-switch-1 = Go to workspace 1
+shortcut-workspaces-switch-2 = Go to workspace 2
+shortcut-workspaces-switch-3 = Go to workspace 3
+shortcut-workspaces-move-1 = Move window to workspace 1
+shortcut-workspaces-move-2 = Move window to workspace 2
+shortcut-workspaces-move-3 = Move window to workspace 3

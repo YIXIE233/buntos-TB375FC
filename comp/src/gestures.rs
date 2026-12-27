@@ -44,6 +44,9 @@ pub const TRACKPAD: Distances = Distances {
     step: 80.0,
 };
 
+/// The way on the trackpad that moves the workspaces by one screen, in the same units: about 5 cm
+const TRACKPAD_WIDTH: f64 = 600.0;
+
 /// In logical pixels of the screen: about 1 cm and 1.7 cm on the TB375FC
 pub const TOUCH_SCREEN: Distances = Distances {
     first: 50.0,
@@ -68,6 +71,8 @@ pub struct Tracker {
     distances: Distances,
     total: Point<f64, Logical>,
     course: Option<Course>,
+    /// Where the fingers were when a swipe to the side began to count
+    from_x: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +88,7 @@ impl Tracker {
             distances,
             total: Point::default(),
             course: None,
+            from_x: 0.0,
         }
     }
 
@@ -102,6 +108,7 @@ impl Tracker {
                 if total.x.abs() > total.y.abs() {
                     let steps = self.step_at(total.x);
                     self.course = Some(Course::Sideways(steps));
+                    self.from_x = self.distances.first.copysign(total.x);
                     Some(Moved::Sideways { steps, first: true })
                 } else {
                     self.course = Some(Course::Vertical);
@@ -125,6 +132,15 @@ impl Tracker {
         }
     }
 
+    /// How far a swipe to the left or right came since it counts, to the right. So the picture starts to move from its place
+    pub fn sideways(&self) -> Option<f64> {
+        let Some(Course::Sideways(_)) = self.course else {
+            return None;
+        };
+        // From the side on which it started: back over the start, it goes on to the other side
+        Some(self.total.x - self.from_x)
+    }
+
     fn step_at(&self, x: f64) -> i32 {
         let beyond = x.abs() - self.distances.first;
         if beyond < 0.0 {
@@ -145,6 +161,8 @@ pub struct Gestures {
     holding: bool,
     /// This swipe opened the app switcher. It closes when the fingers lift
     switching: bool,
+    /// This swipe moves the workspaces. They go to their place when the fingers lift
+    sliding: bool,
 }
 
 impl GesturePrefs {
@@ -161,6 +179,15 @@ impl GesturePrefs {
 impl BuntState {
     pub fn gesture_prefs(&self) -> GesturePrefs {
         self.prefs.gestures.unwrap_or_default()
+    }
+
+    /// The settings as they count now: with one workspace a swipe that switches them is off, and an app gets the fingers
+    pub(crate) fn swipe_prefs(&self) -> GesturePrefs {
+        let mut prefs = self.gesture_prefs();
+        if prefs.sideways == SidewaysAction::Workspaces && self.workspaces.count == 1 {
+            prefs.sideways = SidewaysAction::Off;
+        }
+        prefs
     }
 
     pub fn set_gesture_prefs(&mut self, prefs: GesturePrefs) {
@@ -180,7 +207,7 @@ impl BuntState {
 
     /// The swipe came this far
     pub(crate) fn swipe_moved(&mut self, moved: Moved) {
-        let prefs = self.gesture_prefs();
+        let prefs = self.swipe_prefs();
         match (moved, prefs.sideways) {
             // The mark in the switcher follows the fingers
             (Moved::Sideways { steps, .. }, SidewaysAction::SwitchApps) => {
@@ -219,8 +246,19 @@ impl BuntState {
         }
     }
 
+    /// The swipe moves the workspaces by `moved`, a part of the width of the screen
+    pub(crate) fn swipe_slides(&mut self, moved: f64) {
+        if self.swipe_prefs().sideways == SidewaysAction::Workspaces && self.swipes_work() {
+            self.gestures.sliding = true;
+            self.drag_workspaces(moved);
+        }
+    }
+
     /// The fingers are up: the marked app comes to the front
     pub(crate) fn swipe_ended(&mut self) {
+        if std::mem::take(&mut self.gestures.sliding) {
+            self.release_workspaces(!self.swipes_work());
+        }
         if !std::mem::take(&mut self.gestures.switching) {
             return;
         }
@@ -233,6 +271,9 @@ impl BuntState {
 
     /// The swipe ends without a choice: the screen locks, or the touch screen is gone
     pub(crate) fn swipe_abandoned(&mut self) {
+        if std::mem::take(&mut self.gestures.sliding) {
+            self.release_workspaces(true);
+        }
         if std::mem::take(&mut self.gestures.switching) {
             self.switcher_key_pressed(SwitcherKey::Cancel);
         }
@@ -257,6 +298,9 @@ impl BuntState {
             .and_then(|swipe| swipe.moved_by(event.delta()));
         if let Some(moved) = moved {
             self.swipe_moved(moved);
+        }
+        if let Some(x) = self.gestures.swipe.as_ref().and_then(Tracker::sideways) {
+            self.swipe_slides(x / TRACKPAD_WIDTH);
         }
     }
 
@@ -407,6 +451,22 @@ mod tests {
         );
         // A quick swipe jumps over several steps at once
         assert_eq!(swipe(&[(-210.0, 0.0)]), [side(-3, true)]);
+    }
+
+    #[test]
+    fn the_workspaces_start_at_their_place() {
+        let mut tracker = Tracker::new(HERE);
+        tracker.moved_to((-40.0, 0.0).into());
+        assert_eq!(tracker.sideways(), None);
+        tracker.moved_to((-55.0, 5.0).into());
+        assert_eq!(tracker.sideways(), Some(-5.0));
+        tracker.moved_to((-350.0, 90.0).into());
+        assert_eq!(tracker.sideways(), Some(-300.0));
+        tracker.moved_to((20.0, 0.0).into());
+        assert_eq!(tracker.sideways(), Some(70.0));
+        let mut up = Tracker::new(HERE);
+        up.moved_to((0.0, -80.0).into());
+        assert_eq!(up.sideways(), None);
     }
 
     #[test]

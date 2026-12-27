@@ -188,6 +188,10 @@ pub enum Builtin {
     Snap(Side),
     /// Maximizes the window, or puts a maximized window back
     ToggleMaximized,
+    /// Goes to a workspace, from 0 (workspaces.rs)
+    SwitchWorkspace(u32),
+    /// Takes the window in front along to a workspace
+    MoveToWorkspace(u32),
     CloseWindow,
     OpenTerminal,
     SwitchInputSource,
@@ -357,6 +361,8 @@ impl Action {
 pub enum Category {
     Launcher,
     Windows,
+    /// Workspaces. Off until the person turns them on: a Mac has other keys, and ⇧⌘3 takes a screenshot
+    Workspaces,
     Input,
     Screenshots,
     Text,
@@ -368,9 +374,10 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Category; 8] = [
+    pub const ALL: [Category; 9] = [
         Category::Launcher,
         Category::Windows,
+        Category::Workspaces,
         Category::Input,
         Category::Screenshots,
         Category::Text,
@@ -383,6 +390,7 @@ impl Category {
         match self {
             Category::Launcher => "launcher",
             Category::Windows => "windows",
+            Category::Workspaces => "workspaces",
             Category::Input => "input",
             Category::Screenshots => "screenshots",
             Category::Text => "text",
@@ -403,6 +411,13 @@ pub struct Def {
     pub action: Action,
     /// 누르고 있으면 되풀이한다 (키 반복 설정을 따른다)
     pub repeat: bool,
+}
+
+impl Def {
+    /// Whether the shortcut works before the person changes anything
+    fn on_at_first(&self) -> bool {
+        self.category != Category::Workspaces
+    }
 }
 
 const fn run(id: &'static str, category: Category, default: &'static str, builtin: Builtin) -> Def {
@@ -552,6 +567,43 @@ pub const DEFS: &[Def] = &[
         Category::Windows,
         "<Alt>Return",
         Builtin::OpenTerminal,
+    ),
+    // As in Omarchy: ⌘1 goes to the workspace, ⇧⌘1 takes the window along
+    run(
+        "workspaces.switch-1",
+        Category::Workspaces,
+        "<Super>1",
+        Builtin::SwitchWorkspace(0),
+    ),
+    run(
+        "workspaces.switch-2",
+        Category::Workspaces,
+        "<Super>2",
+        Builtin::SwitchWorkspace(1),
+    ),
+    run(
+        "workspaces.switch-3",
+        Category::Workspaces,
+        "<Super>3",
+        Builtin::SwitchWorkspace(2),
+    ),
+    run(
+        "workspaces.move-1",
+        Category::Workspaces,
+        "<Shift><Super>1",
+        Builtin::MoveToWorkspace(0),
+    ),
+    run(
+        "workspaces.move-2",
+        Category::Workspaces,
+        "<Shift><Super>2",
+        Builtin::MoveToWorkspace(1),
+    ),
+    run(
+        "workspaces.move-3",
+        Category::Workspaces,
+        "<Shift><Super>3",
+        Builtin::MoveToWorkspace(2),
     ),
     // macOS의 "이전 입력 소스 선택". 한/영 키는 표에 없는 고정 키다
     run(
@@ -961,10 +1013,12 @@ struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shortcuts {
     entries: Vec<Entry>,
+    /// The number of workspaces. The keys of the others stay with the app
+    pub workspaces: u32,
 }
 
 impl Shortcuts {
-    pub fn new(prefs: &BTreeMap<String, ShortcutPref>) -> Self {
+    pub fn new(prefs: &BTreeMap<String, ShortcutPref>, workspaces: u32) -> Self {
         let entries = DEFS
             .iter()
             .map(|def| match prefs.get(def.id) {
@@ -974,11 +1028,14 @@ impl Shortcuts {
                 },
                 None => Entry {
                     accel: Accel::parse(def.default),
-                    enabled: true,
+                    enabled: def.on_at_first(),
                 },
             })
             .collect();
-        Self { entries }
+        Self {
+            entries,
+            workspaces,
+        }
     }
 
     pub fn info(&self) -> Vec<ShortcutInfo> {
@@ -998,7 +1055,7 @@ impl Shortcuts {
                     .map(|accel| accel.name())
                     .unwrap_or_default(),
                 enabled: entry.enabled,
-                default_enabled: true,
+                default_enabled: def.on_at_first(),
             })
             .collect()
     }
@@ -1032,12 +1089,22 @@ impl Shortcuts {
             .any(|(def, entry)| def.action == Action::OtherCommandKeys && entry.enabled)
     }
 
+    fn has_workspace(&self, def: &Def) -> bool {
+        match def.action {
+            Action::Run(Builtin::SwitchWorkspace(to) | Builtin::MoveToWorkspace(to)) => {
+                self.workspaces > 1 && to < self.workspaces
+            }
+            _ => true,
+        }
+    }
+
     /// 누른 키로 할 일. 없으면 키를 그대로 앱에 보낸다
     pub fn lookup(&self, pressed: Accel, place: Place) -> Option<Hit> {
         let bindings = || {
             DEFS.iter()
                 .zip(&self.entries)
                 .filter(|(_, entry)| entry.enabled)
+                .filter(|(def, _)| self.has_workspace(def))
                 .filter_map(|(def, entry)| entry.accel.map(|accel| (def, accel)))
         };
         // 정확히 같은 키가 먼저다. 그다음 ⇧를 더해 선택을 넓히는 텍스트 편집 키
@@ -1180,7 +1247,7 @@ pub fn remember(
     let default = Accel::parse(def.default)
         .map(|accel| accel.name())
         .unwrap_or_default();
-    if accelerator == default && enabled {
+    if accelerator == default && enabled == def.on_at_first() {
         prefs.remove(id);
     } else {
         prefs.insert(
@@ -1312,8 +1379,11 @@ mod tests {
                 "write {} in canonical form",
                 def.id
             );
-            assert!(!seen.contains(&accel), "{} reuses {}", def.id, def.default);
-            seen.push(accel);
+            // A shortcut that is off may wait for a key that another one has
+            if def.on_at_first() {
+                assert!(!seen.contains(&accel), "{} reuses {}", def.id, def.default);
+                seen.push(accel);
+            }
         }
         for (index, def) in DEFS.iter().enumerate() {
             assert!(
@@ -1331,8 +1401,79 @@ mod tests {
     }
 
     #[test]
+    fn workspaces_take_their_keys_only_when_they_are_on() {
+        let picture = Hit::Run(Builtin::Screenshot {
+            area: false,
+            clipboard: false,
+        });
+        let mut prefs = BTreeMap::new();
+        let shortcuts = Shortcuts::new(&prefs, 3);
+        assert_eq!(
+            shortcuts.lookup(accel("<Super>1"), APP),
+            send(&["<Control>1"])
+        );
+        assert_eq!(
+            shortcuts.lookup(accel("<Shift><Super>3"), APP),
+            Some(picture.clone())
+        );
+        // The key has to be free first
+        let info = shortcuts.info();
+        let entry = info.iter().find(|info| info.id == "workspaces.move-3");
+        assert!(entry.is_some_and(|entry| !entry.enabled && !entry.default_enabled));
+        assert_eq!(
+            check(&info, "workspaces.move-3", "<Shift><Super>3", true),
+            Err("<Shift><Super>3 is already used by screenshot.screen".into())
+        );
+        let full = "<Alt><Shift><Super>4";
+        assert_eq!(
+            check(&info, "screenshot.screen", full, true),
+            Ok(full.into())
+        );
+
+        remember(&mut prefs, "screenshot.screen", full.into(), true);
+        for (id, key) in [
+            ("workspaces.switch-1", "<Super>1"),
+            ("workspaces.move-3", "<Shift><Super>3"),
+        ] {
+            remember(&mut prefs, id, key.into(), true);
+            assert!(prefs[id].enabled);
+        }
+        let shortcuts = Shortcuts::new(&prefs, 3);
+        for place in [APP, TYPING, TERMINAL] {
+            let lookup = |key: &str| shortcuts.lookup(accel(key), place);
+            assert_eq!(
+                lookup("<Super>1"),
+                Some(Hit::Run(Builtin::SwitchWorkspace(0)))
+            );
+            assert_eq!(
+                lookup("<Shift><Super>3"),
+                Some(Hit::Run(Builtin::MoveToWorkspace(2)))
+            );
+            assert_eq!(lookup(full), Some(picture.clone()));
+        }
+        // Off again is the default, so nothing stays in the file
+        // The keys of a workspace that does not exist stay with the app
+        let two = Shortcuts::new(&prefs, 2);
+        assert_eq!(
+            two.lookup(accel("<Super>1"), APP),
+            Some(Hit::Run(Builtin::SwitchWorkspace(0)))
+        );
+        assert_ne!(
+            two.lookup(accel("<Shift><Super>3"), APP),
+            Some(Hit::Run(Builtin::MoveToWorkspace(2)))
+        );
+        assert_eq!(
+            Shortcuts::new(&prefs, 1).lookup(accel("<Super>1"), APP),
+            send(&["<Control>1"])
+        );
+
+        remember(&mut prefs, "workspaces.switch-1", "<Super>1".into(), false);
+        assert!(!prefs.contains_key("workspaces.switch-1"));
+    }
+
+    #[test]
     fn command_keys_become_the_apps_ctrl_keys() {
-        let shortcuts = Shortcuts::new(&BTreeMap::new());
+        let shortcuts = Shortcuts::new(&BTreeMap::new(), 3);
         let lookup = |text: &str, place| without_repeat(shortcuts.lookup(accel(text), place));
         assert_eq!(lookup("<Super>c", APP), send(&["<Control>c"]));
         assert_eq!(lookup("<Shift><Super>z", APP), send(&["<Control><Shift>z"]));
@@ -1348,7 +1489,7 @@ mod tests {
 
     #[test]
     fn terminals_get_their_own_keys() {
-        let shortcuts = Shortcuts::new(&BTreeMap::new());
+        let shortcuts = Shortcuts::new(&BTreeMap::new(), 3);
         let lookup = |text: &str| without_repeat(shortcuts.lookup(accel(text), TERMINAL));
         assert_eq!(lookup("<Super>c"), send(&["<Control><Shift>c"]));
         assert_eq!(lookup("<Super>v"), send(&["<Control><Shift>v"]));
@@ -1363,7 +1504,7 @@ mod tests {
 
     #[test]
     fn text_keys_work_while_typing_and_shift_extends_the_selection() {
-        let shortcuts = Shortcuts::new(&BTreeMap::new());
+        let shortcuts = Shortcuts::new(&BTreeMap::new(), 3);
         let lookup = |text: &str, place| without_repeat(shortcuts.lookup(accel(text), place));
         assert_eq!(lookup("<Super>Left", TYPING), send(&["Home"]));
         assert_eq!(lookup("<Shift><Super>Left", TYPING), send(&["<Shift>Home"]));
@@ -1387,7 +1528,7 @@ mod tests {
 
     #[test]
     fn system_shortcuts_run_in_the_compositor() {
-        let shortcuts = Shortcuts::new(&BTreeMap::new());
+        let shortcuts = Shortcuts::new(&BTreeMap::new(), 3);
         let lookup = |text: &str| shortcuts.lookup(accel(text), TYPING);
         assert_eq!(
             lookup("<Super>space"),
@@ -1414,7 +1555,7 @@ mod tests {
     /// The window keys work in every app, and the text keys on the same arrows keep their job
     #[test]
     fn arrows_with_control_and_command_place_the_window() {
-        let shortcuts = Shortcuts::new(&BTreeMap::new());
+        let shortcuts = Shortcuts::new(&BTreeMap::new(), 3);
         for place in [APP, TYPING, TERMINAL] {
             for (key, builtin) in [
                 ("<Control><Super>Left", Builtin::Snap(Side::Left)),
@@ -1450,7 +1591,7 @@ mod tests {
 
     #[test]
     fn logo_menu_shortcuts_lock_log_out_and_force_quit() {
-        let shortcuts = Shortcuts::new(&BTreeMap::new());
+        let shortcuts = Shortcuts::new(&BTreeMap::new(), 3);
         let lookup = |text: &str| shortcuts.lookup(accel(text), APP);
         assert_eq!(
             lookup("<Control><Super>q"),
@@ -1486,7 +1627,7 @@ mod tests {
     /// ⌃⌥⌘.로 AI 제어를 멈추고 다시 한다. 글을 치는 중에도, 터미널에서도 컴포지터가 받는다
     #[test]
     fn control_option_command_period_pauses_ai_control() {
-        let shortcuts = Shortcuts::new(&BTreeMap::new());
+        let shortcuts = Shortcuts::new(&BTreeMap::new(), 3);
         for place in [APP, TYPING, TERMINAL] {
             assert_eq!(
                 shortcuts.lookup(accel("<Control><Alt><Super>period"), place),
@@ -1513,7 +1654,7 @@ mod tests {
             "<Control><Super>F12".into(),
             true,
         );
-        let changed = Shortcuts::new(&prefs);
+        let changed = Shortcuts::new(&prefs, 3);
         assert_eq!(
             changed.lookup(accel("<Control><Super>F12"), APP),
             Some(Hit::Run(Builtin::ToggleAgentPause))
@@ -1533,7 +1674,7 @@ mod tests {
         // 기본값으로 돌린 항목은 적지 않는다
         remember(&mut prefs, "app.cut", "<Super>x".into(), true);
         assert_eq!(prefs.len(), 3);
-        let shortcuts = Shortcuts::new(&prefs);
+        let shortcuts = Shortcuts::new(&prefs, 3);
         let lookup = |text: &str| without_repeat(shortcuts.lookup(accel(text), APP));
         assert_eq!(lookup("<Alt>c"), send(&["<Control>c"]));
         assert_eq!(lookup("<Super>c"), None);
@@ -1559,7 +1700,7 @@ mod tests {
         assert!(shortcuts.caps_lock_switches());
         let mut off = BTreeMap::new();
         remember(&mut off, "input.caps-lock", String::new(), false);
-        assert!(!Shortcuts::new(&off).caps_lock_switches());
+        assert!(!Shortcuts::new(&off, 3).caps_lock_switches());
 
         reset(&mut prefs, "launcher");
         assert_eq!(prefs.len(), 3);
@@ -1575,7 +1716,7 @@ mod tests {
         // 수정 키 하나는 칠 때마다 걸리므로 받지 않는다
         assert_eq!(Accel::parse("<Control>"), None);
 
-        let info = Shortcuts::new(&BTreeMap::new()).info();
+        let info = Shortcuts::new(&BTreeMap::new(), 3).info();
         assert_eq!(
             check(&info, "input.switch-source", "<Control><Shift>", true),
             Ok("<Control><Shift>".into())
@@ -1589,7 +1730,7 @@ mod tests {
             "<Control><Shift>".into(),
             true,
         );
-        let shortcuts = Shortcuts::new(&prefs);
+        let shortcuts = Shortcuts::new(&prefs, 3);
         let mods = |text: &str| accel(&format!("{text}a")).mods;
         assert_eq!(
             shortcuts.modifiers_only(mods("<Control><Shift>")),
@@ -1597,7 +1738,7 @@ mod tests {
         );
         assert_eq!(shortcuts.modifiers_only(mods("<Alt><Shift>")), None);
         assert_eq!(
-            Shortcuts::new(&BTreeMap::new()).modifiers_only(mods("<Control><Shift>")),
+            Shortcuts::new(&BTreeMap::new(), 3).modifiers_only(mods("<Control><Shift>")),
             None
         );
         // 끈 단축키는 걸리지 않는다
@@ -1608,14 +1749,14 @@ mod tests {
             false,
         );
         assert_eq!(
-            Shortcuts::new(&prefs).modifiers_only(mods("<Control><Shift>")),
+            Shortcuts::new(&prefs, 3).modifiers_only(mods("<Control><Shift>")),
             None
         );
     }
 
     #[test]
     fn a_key_in_use_is_refused() {
-        let info = Shortcuts::new(&BTreeMap::new()).info();
+        let info = Shortcuts::new(&BTreeMap::new(), 3).info();
         assert_eq!(
             check(&info, "app.copy", "<Super>v", true),
             Err("<Super>v is already used by app.paste".into())

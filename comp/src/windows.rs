@@ -55,6 +55,8 @@ pub enum Hidden {
     App,
     /// The agent terminal went away (agent_terminal.rs)
     AgentTerminal,
+    /// The window is on a workspace that is not shown (workspaces.rs)
+    Workspace,
 }
 
 /// 공간에서 내린 창과 돌아올 자리
@@ -62,6 +64,10 @@ pub struct HiddenWindow {
     pub window: Window,
     pub location: Point<i32, Logical>,
     pub kind: Hidden,
+    /// The workspace that the window was on (workspaces.rs)
+    pub workspace: u32,
+    /// The screens changed while the window was away, so its place may not fit any more
+    pub stale: bool,
     /// 최소화한 창의 번호와 내리기 전에 뜬 그림 (가린 창은 없다)
     minimized: Option<(u32, Option<Arc<Image>>)>,
 }
@@ -239,27 +245,42 @@ impl BuntState {
 
     /// 내린 창을 제자리에 다시 놓는다. 가린 앱의 창이면 그 앱의 가린 창을 모두 놓는다
     pub fn restore_hidden(&mut self, window: &Window) {
-        let Some(kind) = self
+        let Some((kind, workspace)) = self
             .hidden
             .iter()
             .find(|hidden| hidden.window == *window)
-            .map(|hidden| hidden.kind)
+            .map(|hidden| (hidden.kind, hidden.workspace))
         else {
             return;
         };
+        // The window brings its workspace. A minimized window comes back on the one that is shown, as on a Mac
+        if matches!(kind, Hidden::Workspace | Hidden::App) && workspace != self.workspaces.current {
+            self.go_to_workspace(workspace, Vec::new());
+        }
+        if kind == Hidden::Workspace {
+            return;
+        }
         let client = client_of(window);
         let (restore, keep): (Vec<HiddenWindow>, Vec<HiddenWindow>) =
             std::mem::take(&mut self.hidden)
                 .into_iter()
                 .partition(|hidden| match kind {
-                    Hidden::Minimized | Hidden::AgentTerminal => hidden.window == *window,
+                    Hidden::Minimized | Hidden::AgentTerminal | Hidden::Workspace => {
+                        hidden.window == *window
+                    }
                     Hidden::App => {
                         hidden.kind == Hidden::App && client_of(&hidden.window) == client
                     }
                 });
         self.hidden = keep;
         let minimized = restore.iter().any(|hidden| hidden.minimized.is_some());
-        for hidden in restore {
+        for mut hidden in restore {
+            // The other windows of the app are not hidden any more either, but stay on their workspace
+            if hidden.kind == Hidden::App && hidden.workspace != self.workspaces.current {
+                hidden.kind = Hidden::Workspace;
+                self.hidden.push(hidden);
+                continue;
+            }
             // 최소화한 창은 칸에서 나와 제자리로 가는 효과를 그린다. 창은 바로 놓여 입력을 받는다 (minimize.rs)
             if let Some((id, _)) = &hidden.minimized {
                 self.start_restore_effect(&hidden.window, *id, hidden.location);
@@ -271,6 +292,22 @@ impl BuntState {
         }
         if minimized {
             self.publish_minimized();
+        }
+    }
+
+    /// Puts the windows of the current workspace on the screen, in the order in which they were (workspaces.rs)
+    pub(crate) fn show_current_workspace(&mut self) {
+        let current = self.workspaces.current;
+        let (show, keep): (Vec<HiddenWindow>, Vec<HiddenWindow>) = std::mem::take(&mut self.hidden)
+            .into_iter()
+            .partition(|hidden| hidden.kind == Hidden::Workspace && hidden.workspace == current);
+        self.hidden = keep;
+        for hidden in show {
+            set_hidden(&hidden.window, false);
+            self.space
+                .map_element(hidden.window.clone(), hidden.location, false);
+            self.refit_window(&hidden.window, hidden.stale);
+            self.refresh_window_info(&hidden.window);
         }
     }
 
@@ -354,6 +391,8 @@ impl BuntState {
             window: window.clone(),
             location,
             kind,
+            workspace: self.workspaces.current,
+            stale: false,
             minimized,
         });
         self.refresh_window_info(window);
@@ -525,9 +564,11 @@ impl BuntState {
                 }
             }
             // Over the agent terminal the first app is the one behind it, not the next one
-            let over_terminal = self.agent_terminal_shown();
+            // The same on a workspace without windows
+            let over_terminal = self.agent_terminal_shown()
+                || order.first().is_some_and(|first| !self.is_shown(first));
             // 앱이 하나뿐이면 그 앱이 가려져 있을 때만 할 일이 있다
-            if order.len() == 1 && (over_terminal || !self.is_shown(&order[0])) {
+            if order.len() == 1 && over_terminal {
                 self.focus_window(&order[0].clone(), SERIAL_COUNTER.next_serial());
                 return;
             }

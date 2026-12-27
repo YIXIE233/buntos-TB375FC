@@ -113,3 +113,12 @@ shortcut-session-log-out-now = 확인 없이 로그아웃
 # AI 제어 (컴포지터의 agent.pause. 메뉴 막대 AI 표시의 제어 창과 같은 말)
 shortcut-category-agent = AI 에이전트
 shortcut-agent-pause = AI 제어 멈추기 또는 다시 허용
+# 작업공간 (comp/src/workspaces.rs)
+shortcut-category-workspaces = 작업공간
+shortcuts-note-workspaces = 앱도 같은 키를 쓰므로 켜기 전에는 꺼져 있습니다. 앞에 있는 윈도우가 옮겨 가고 화면도 함께 갑니다.
+shortcut-workspaces-switch-1 = 작업공간으로 가기 1
+shortcut-workspaces-switch-2 = 작업공간으로 가기 2
+shortcut-workspaces-switch-3 = 작업공간으로 가기 3
+shortcut-workspaces-move-1 = 윈도우를 작업공간으로 이동 1
+shortcut-workspaces-move-2 = 윈도우를 작업공간으로 이동 2
+shortcut-workspaces-move-3 = 윈도우를 작업공간으로 이동 3
