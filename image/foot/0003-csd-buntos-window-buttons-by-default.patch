@@ -1,0 +1,84 @@
+From: buntOS contributors
+Subject: [PATCH] csd: buntOS window buttons by default
+
+The same buttons as in the other apps of buntOS (DESIGN-SPEC section 9):
+14 px circles with 8 px between them, on the left. They are defaults and
+not settings in foot.ini, because foot does not read that file when the
+user has an own one, and it comes only with the image, not with an
+update of the package.
+---
+diff --git a/config.c b/config.c
+index ba26fb0..057f3e5 100644
+--- a/config.c
++++ b/config.c
+@@ -3642,9 +3642,17 @@ config_load(struct config *conf, const char *conf_path,
+             .title_height = 26,
+             .border_width = 5,
+             .border_width_visible = 0,
+-            .button_width = 26,
+-            .button_side = CSD_BUTTON_SIDE_RIGHT,
+-            .button_shape = CSD_BUTTON_SHAPE_SYMBOL,
++            .button_width = 22,
++            .button_side = CSD_BUTTON_SIDE_LEFT,
++            .button_shape = CSD_BUTTON_SHAPE_CIRCLE,
++            .color = {
++                .minimize_set = true,
++                .maximize_set = true,
++                .close_set = true,
++                .minimize = 0xfffebc2e,
++                .maximize = 0xff28c840,
++                .quit = 0xffff5f57,
++            },
+         },
+ 
+         .render_worker_count = sysconf(_SC_NPROCESSORS_ONLN),
+diff --git a/doc/foot.ini.5.scd b/doc/foot.ini.5.scd
+index ae735a9..b87a744 100644
+--- a/doc/foot.ini.5.scd
++++ b/doc/foot.ini.5.scd
+@@ -1249,18 +1249,18 @@ Examples:
+ 
+ *button-width*
+ 	Width, in pixels (subject to output scaling), of the
+-	minimize/maximize/close buttons. Default: _26_.
++	minimize/maximize/close buttons. Default: _22_.
+ 
+ *button-side*
+ 	Side of the titlebar with the buttons, *right* or *left*. On the
+-	left the order is close, minimize, maximize. Default: _right_.
++	left the order is close, minimize, maximize. Default: _left_.
+ 
+ *button-shape*
+ 	*symbol* draws the button symbols on the titlebar. *circle* draws
+ 	filled circles in *button-close-color*, *button-minimize-color* and
+ 	*button-maximize-color*, with the symbol only while the pointer is on
+ 	the button, and gray ones when the window is not focused. Default:
+-	_symbol_.
++	_circle_.
+ 
+ *button-color*
+ 	Foreground color on the minimize/maximize/close buttons and the
+diff --git a/foot.ini b/foot.ini
+index d29b78b..424f437 100644
+--- a/foot.ini
++++ b/foot.ini
+@@ -189,13 +189,13 @@
+ # double-click-to-maximize=yes
+ # border-width=0
+ # border-color=<csd.color>
+-# button-width=26
+-# button-side=right
+-# button-shape=symbol
++# button-width=22
++# button-side=left
++# button-shape=circle
+ # button-color=<background color>
+-# button-minimize-color=<regular4>
+-# button-maximize-color=<regular2>
+-# button-close-color=<regular1>
++# button-minimize-color=fffebc2e
++# button-maximize-color=ff28c840
++# button-close-color=ffff5f57
+ 
+ [key-bindings]
+ # scrollback-up-page=Shift+Page_Up Shift+KP_Page_Up
