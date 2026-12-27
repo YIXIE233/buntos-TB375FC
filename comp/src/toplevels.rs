@@ -17,7 +17,8 @@ use smithay::{
         },
         wayland_server::{
             Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-            backend::ClientId, protocol::wl_surface::WlSurface,
+            backend::{ClientId, ObjectId},
+            protocol::wl_surface::WlSurface,
         },
     },
     utils::SERIAL_COUNTER,
@@ -25,6 +26,7 @@ use smithay::{
 };
 
 use crate::{
+    appmenu::{self, MenuAddress},
     state::{BuntState, ClientState},
     windows,
 };
@@ -52,6 +54,8 @@ struct AnnouncedInner {
     handles: Vec<ZwlrForeignToplevelHandleV1>,
     title: String,
     app_id: String,
+    /// The menu that the app exports for the window (appmenu.rs)
+    menu: MenuAddress,
     states: Vec<u8>,
 }
 
@@ -78,6 +82,13 @@ pub fn title_and_app_id(window: &Window) -> (String, String) {
             })
             .unwrap_or_default()
     })
+}
+
+fn exported_menu(window: &Window) -> MenuAddress {
+    window
+        .toplevel()
+        .map(|toplevel| appmenu::menu_of(toplevel.wl_surface()))
+        .unwrap_or_default()
 }
 
 /// 프로토콜의 state 배열: 상태 값(u32)을 기계 바이트 순서로 이어 붙인다. 최소화하거나 가린 창은
@@ -119,6 +130,7 @@ impl BuntState {
             Announced(RefCell::new(AnnouncedInner {
                 title,
                 app_id,
+                menu: exported_menu(window),
                 states: encoded_states(window),
                 ..Default::default()
             }))
@@ -153,11 +165,34 @@ impl BuntState {
         handle.title(inner.title.clone());
         handle.app_id(inner.app_id.clone());
         handle.state(inner.states.clone());
+        let pid = self.surface_pid(toplevel.wl_surface());
+        self.appmenu.send(&handle, pid, &inner.menu);
         handle.done();
         inner.handles.push(handle);
     }
 
-    /// 창의 제목, 앱 ID, 상태(활성, 최대화, 전체 화면)가 바뀌었으면 셸에 알린다.
+    /// Tells a client that just asked for the menus (appmenu.rs) those of the windows that it knows
+    pub(crate) fn send_window_menus(&self, client: &ObjectId) {
+        for window in self.all_windows() {
+            let (Some(announced), Some(toplevel)) =
+                (window.user_data().get::<Announced>(), window.toplevel())
+            else {
+                continue;
+            };
+            let inner = announced.0.borrow();
+            let pid = self.surface_pid(toplevel.wl_surface());
+            for handle in inner
+                .handles
+                .iter()
+                .filter(|handle| handle.id().same_client_as(client))
+            {
+                self.appmenu.send(handle, pid, &inner.menu);
+                handle.done();
+            }
+        }
+    }
+
+    /// 창의 제목, 앱 ID, 메뉴의 주소, 상태(활성, 최대화, 전체 화면)가 바뀌었으면 셸에 알린다.
     pub fn refresh_window_info(&self, window: &Window) {
         let Some(announced) = window.user_data().get::<Announced>() else {
             return;
@@ -180,6 +215,17 @@ impl BuntState {
                 .iter()
                 .for_each(|handle| handle.app_id(app_id.clone()));
             inner.app_id = app_id;
+            changed = true;
+        }
+        let menu = exported_menu(window);
+        if inner.menu != menu
+            && let Some(toplevel) = window.toplevel()
+        {
+            let pid = self.surface_pid(toplevel.wl_surface());
+            for handle in &inner.handles {
+                self.appmenu.send(handle, pid, &menu);
+            }
+            inner.menu = menu;
             changed = true;
         }
         if inner.states != states {

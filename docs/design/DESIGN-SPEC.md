@@ -284,6 +284,7 @@ macOS의 "더 큰 텍스트 ↔ 더 많은 공간"과 같다. 화면에 보내�
   - 잠들기 시작하면 컴포지터가 백라이트부터 끄고 깨어나면 원래 밝기로 돌린다. 앱이 잠금 화면으로 바뀌는 모습이 보이지 않아 macOS처럼 화면이 바로 꺼진 것으로 보인다.
   - logind가 잠자기를 받지 않으면(CanSuspend가 yes나 challenge가 아니다) 잠자기를 흐리게 둔다. 지금 고를 수 없는 메뉴 항목은 흐리게 두는 HIG의 규칙이다. 가상 기기에서는 잠든 VM을 깨울 수 없어 이미지가 잠자기를 끈다([설계안 5.4절](ARCHITECTURE.md#54-세션-화면-잠금-로그아웃-강제-종료)).
 - **앱 메뉴.** 앱이 D-Bus로 내보낸 동작(GAction)과 창 조작으로 만든다. 순서는 HIG를 따른다: 앱 이름, 파일, 편집, 보기, 창, 도움말.
+  - An app that exports its whole menu (com.canonical.dbusmenu: Chromium browsers, Electron and Qt apps) has that menu here. The menu with the name of the app stays ours. File, Window and Help of the app replace ours, and its Window menu gets our items for windows below its own. Our Window menu comes before Help if the app has none.
 - **오른쪽.** 순서는 macOS를 따른다. 앱 항목이 왼쪽 끝이다.
 
   ```
@@ -1265,7 +1266,7 @@ macOS 26 시스템 설정을 따른다. 코드는 `settings/src/window.rs`(틀),
 | Overview | Mission Control always shows the row of spaces, adds and removes them there, and gives each full screen window its own. Here the row comes from two workspaces on, their number is in System Settings, and a window cannot move to another screen in it | |
 | Agent terminal | Not in macOS. The middle of the menu bar is the place where a MacBook Pro with a Dynamic Island opens Spotlight | |
 | 포인터 색·흔들어 찾기 | 없음 | 손쉬운 사용 |
-| 앱 메뉴의 편집·보기 메뉴 | 앱이 내보낸 동작만 | 앱 메뉴 내보내기 연구 |
+| 앱 메뉴의 편집·보기 메뉴 | Only in apps that export their menu. GTK 4 apps and Firefox do not. The menus show no shortcuts of the app | |
 | 디스플레이의 Night Shift, True Tone, 색상 프로파일, 여러 화면 배치 | 없음 | 디스플레이 페이지 |
 | 인증 창의 Touch ID, 암호 보기 | 없음 | |
 | 로그인 화면의 사용자 배경화면 | 시스템 기본 배경화면 | 사용자가 고른 배경화면을 로그인 화면이 읽을 수 있는 곳에 알린다 |

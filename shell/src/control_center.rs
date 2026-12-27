@@ -41,6 +41,8 @@ pub struct Services {
     /// The built-in screen turns with the device. No state without an accelerometer
     pub auto_rotate: CompositorSwitch,
     pub workspaces: crate::workspaces::Workspaces,
+    /// The menus that apps export for their windows
+    pub menus: crate::menu_registrar::MenuRegistrar,
 }
 
 pub fn notification_settings() -> Option<gio::Settings> {

@@ -10,6 +10,7 @@ mod agent_guard;
 mod agent_target;
 mod agent_terminal;
 // The built-in screen turns with the device (iio-sensor-proxy)
+mod appmenu;
 mod auto_rotate;
 mod background_effect;
 mod blur;

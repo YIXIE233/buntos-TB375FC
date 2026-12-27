@@ -95,7 +95,7 @@ fn item_text(item: &gtk::Widget) -> Option<String> {
 }
 
 /// 위젯 아래의 모든 위젯 (자기 자신은 빼고, 깊이 우선)
-fn for_each_descendant(widget: &gtk::Widget, visit: &mut dyn FnMut(&gtk::Widget)) {
+pub fn for_each_descendant(widget: &gtk::Widget, visit: &mut dyn FnMut(&gtk::Widget)) {
     let mut child = widget.first_child();
     while let Some(current) = child {
         visit(&current);

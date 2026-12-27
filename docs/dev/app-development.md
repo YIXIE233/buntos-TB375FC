@@ -54,6 +54,7 @@ buntOS에서 잘 도는 앱을 만들 때 알아 둘 것을 모았다. buntOS는
 | `ext_data_control_manager_v1`, `zwlr_data_control_manager_v1` | 포커스 없이 클립보드를 읽고 쓴다. 샌드박스 앱에는 보이지 않는다(8장) |
 | `wp_security_context_manager_v1` | Flatpak이 앱마다 따로 소켓을 만든다 |
 | `ext_background_effect_manager_v1` | 창의 반투명한 곳 뒤를 흐린다(10장) |
+| `org_kde_kwin_appmenu_manager`(2판) | Gives the D-Bus address of the menu of a window (com.canonical.dbusmenu). The menu bar shows that menu. The shell also has the D-Bus name `com.canonical.AppMenu.Registrar` |
 | `zwlr_layer_shell_v1` | 패널이나 오버레이를 띄운다. 셸의 메뉴 막대, Dock과 자리가 겹칠 수 있다 |
 
 ### 2.2 없는 것

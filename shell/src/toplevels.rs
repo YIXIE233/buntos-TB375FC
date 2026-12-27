@@ -16,6 +16,34 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 
+use crate::menu_registrar::MenuAddress;
+
+use protocol::bunt_appmenu_v1::{self, BuntAppmenuV1};
+
+/// The client side of bunt_appmenu_v1 (comp/src/appmenu.rs)
+mod protocol {
+    #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables)]
+    #![allow(non_upper_case_globals, non_snake_case, unused_imports)]
+    #![allow(missing_docs, clippy::all)]
+
+    use wayland_client;
+    use wayland_client::protocol::*;
+    use wayland_protocols_wlr::foreign_toplevel::v1::client::*;
+
+    pub mod __interfaces {
+        use wayland_client::backend as wayland_backend;
+        use wayland_client::protocol::__interfaces::*;
+        use wayland_protocols_wlr::foreign_toplevel::v1::client::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../comp/protocols/bunt-appmenu-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../comp/protocols/bunt-appmenu-v1.xml");
+
+    // Cargo does not know the files that a proc macro reads
+    const _: &str = include_str!("../../comp/protocols/bunt-appmenu-v1.xml");
+}
+
 /// GTK가 소켓에서 읽어 둔 이 목록의 이벤트를 처리하는 간격
 const DISPATCH_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -27,6 +55,10 @@ pub struct Toplevel {
     pub activated: bool,
     pub maximized: bool,
     pub fullscreen: bool,
+    /// The process of the app. 0 if the compositor does not say it
+    pub pid: u32,
+    /// The menu that the app gave the compositor for this window. menu_registrar.rs has the other menus
+    pub menu: Option<MenuAddress>,
     handle: ZwlrForeignToplevelHandleV1,
 }
 
@@ -38,8 +70,14 @@ impl Toplevel {
             activated: false,
             maximized: false,
             fullscreen: false,
+            pid: 0,
+            menu: None,
             handle,
         }
+    }
+
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.handle == other.handle
     }
 }
 
@@ -55,6 +93,7 @@ struct Entry {
 struct WaylandState {
     seat: Option<WlSeat>,
     manager: Option<ZwlrForeignToplevelManagerV1>,
+    menus: Option<BuntAppmenuV1>,
     entries: Vec<Entry>,
     activations: u64,
     changed: bool,
@@ -232,6 +271,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WaylandState {
             "zwlr_foreign_toplevel_manager_v1" => {
                 state.manager = Some(registry.bind(name, version.min(3), queue, ()));
             }
+            "bunt_appmenu_v1" => {
+                state.menus = Some(registry.bind(name, 1, queue, ()));
+            }
             "wl_seat" if state.seat.is_none() => {
                 state.seat = Some(registry.bind(name, 1, queue, ()));
             }
@@ -273,6 +315,33 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for WaylandState {
     event_created_child!(WaylandState, ZwlrForeignToplevelManagerV1, [
         zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ()),
     ]);
+}
+
+impl Dispatch<BuntAppmenuV1, ()> for WaylandState {
+    fn event(
+        state: &mut Self,
+        _menus: &BuntAppmenuV1,
+        event: bunt_appmenu_v1::Event,
+        _data: &(),
+        _connection: &Connection,
+        _queue: &QueueHandle<Self>,
+    ) {
+        let bunt_appmenu_v1::Event::WindowMenu {
+            toplevel,
+            pid,
+            service,
+            path,
+        } = event;
+        // It counts from the next done of the window
+        if let Some(entry) = state
+            .entries
+            .iter_mut()
+            .find(|entry| entry.pending.handle == toplevel)
+        {
+            entry.pending.pid = pid;
+            entry.pending.menu = MenuAddress::new(&service, &path);
+        }
+    }
 }
 
 impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for WaylandState {

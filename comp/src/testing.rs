@@ -160,6 +160,8 @@ pub struct ServerState {
     pub renderer: Option<GlesRenderer>,
     /// 버퍼를 커밋한 표면 (처음 커밋한 차례)
     pub surfaces: Vec<WlSurface>,
+    /// The surfaces whose menu changed (appmenu.rs), one entry for each change
+    pub menu_changes: Vec<WlSurface>,
 }
 
 #[derive(Default)]
@@ -275,6 +277,13 @@ delegate_shm!(ServerState);
 delegate_viewporter!(ServerState);
 delegate_dmabuf!(ServerState);
 background_effect::delegate_background_effect!(ServerState);
+crate::appmenu::delegate_appmenu!(ServerState);
+
+impl crate::appmenu::AppmenuHandler for ServerState {
+    fn menu_changed(&mut self, surface: &WlSurface) {
+        self.menu_changes.push(surface.clone());
+    }
+}
 
 /// 시험 서버를 만들 때 고르는 것
 pub struct ServerOptions {
@@ -298,6 +307,7 @@ impl Server {
             None => Dmabufs::new::<ServerState>(&dh, None),
         };
         ViewporterState::new::<ServerState>(&dh);
+        crate::appmenu::open_for_apps::<ServerState>(&dh);
         let state = ServerState {
             compositor: CompositorState::new::<ServerState>(&dh),
             xdg_shell: XdgShellState::new::<ServerState>(&dh),
@@ -307,6 +317,7 @@ impl Server {
             effects: BackgroundEffectState::new::<ServerState>(&dh, options.blur),
             renderer,
             surfaces: Vec::new(),
+            menu_changes: Vec::new(),
         };
         Self { display, state }
     }
@@ -660,6 +671,8 @@ impl Dispatch<ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1, ()
     }
 }
 
+delegate_noop!(ClientEvents: wayland_protocols_plasma::appmenu::client::org_kde_kwin_appmenu_manager::OrgKdeKwinAppmenuManager);
+delegate_noop!(ClientEvents: wayland_protocols_plasma::appmenu::client::org_kde_kwin_appmenu::OrgKdeKwinAppmenu);
 delegate_noop!(ClientEvents: ignore wl_compositor::WlCompositor);
 delegate_noop!(ClientEvents: ignore wl_surface::WlSurface);
 delegate_noop!(ClientEvents: ignore wl_callback::WlCallback);

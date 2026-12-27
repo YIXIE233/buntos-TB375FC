@@ -89,7 +89,12 @@ fn bar_window(
     let start = gtk::Box::builder().spacing(2).build();
     start.append(&logo_menu(tr));
     if let Some(toplevels) = toplevels {
-        start.append(&appmenu::build(tr, toplevels, &services.workspaces));
+        start.append(&appmenu::build(
+            tr,
+            toplevels,
+            &services.workspaces,
+            &services.menus,
+        ));
     }
     // 오른쪽 항목은 macOS와 같은 순서다: ... 배터리, Wi-Fi, 제어 센터, 시계
     // 화면 기록 중에만 보이는 기록 중단 단추는 맨 왼쪽에 둔다 (macOS)

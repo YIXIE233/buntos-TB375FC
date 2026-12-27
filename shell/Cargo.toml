@@ -34,5 +34,7 @@ toml = "1"
 # 않고 실행 중에 연다(dlopen). GTK가 이미 연 라이브러리를 같이 쓴다
 wayland-client = { version = "0.31", features = ["dlopen"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# Makes the client code of comp/protocols/bunt-appmenu-v1.xml
+wayland-scanner = "0.31"
 # 클립보드 기록의 ext_data_control_v1
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

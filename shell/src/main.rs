@@ -30,6 +30,7 @@ mod control_layout;
 mod control_tile;
 mod controls;
 mod dbus;
+mod dbus_menu;
 // 데스크탑 폴더의 파일과 폴더(배경화면 위 층)
 mod desktop;
 mod dock;
@@ -45,6 +46,7 @@ mod launcher;
 mod menubar;
 // GTK 메뉴 항목의 접근성 이름 (GTK 4.24까지 비어 있다)
 mod menu_names;
+mod menu_registrar;
 mod minimized;
 mod network;
 mod notification_center;
@@ -154,6 +156,7 @@ fn main() -> glib::ExitCode {
             stay_awake: CompositorSwitch::start("StayAwake"),
             auto_rotate: CompositorSwitch::start("AutoRotate"),
             workspaces: workspaces::Workspaces::start(shell_settings()),
+            menus: menu_registrar::MenuRegistrar::start(),
         };
         // 배터리가 20, 10, 5 %로 내려가면 알린다
         crate::power::watch_low_battery(&services.power, &tr);
