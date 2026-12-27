@@ -53,6 +53,8 @@ pub enum Hidden {
     Minimized,
     /// ⌘H, ⌥⌘H: 앱의 창을 모두 내렸다. 그중 하나를 활성화하면 함께 돌아온다
     App,
+    /// The agent terminal went away (agent_terminal.rs)
+    AgentTerminal,
 }
 
 /// 공간에서 내린 창과 돌아올 자리
@@ -203,7 +205,7 @@ impl BuntState {
 
     /// 포커스를 받은 창을 최근 순서 맨 앞에 둔다. 앱·윈도우를 전환하는 중에는 ⌘를 뗄 때 한다
     pub fn note_focus(&mut self, window: &Window) {
-        if self.switching.is_some() {
+        if self.switching.is_some() || self.agent_terminal.is(window) {
             return;
         }
         self.recent.retain(|other| other != window);
@@ -250,7 +252,7 @@ impl BuntState {
             std::mem::take(&mut self.hidden)
                 .into_iter()
                 .partition(|hidden| match kind {
-                    Hidden::Minimized => hidden.window == *window,
+                    Hidden::Minimized | Hidden::AgentTerminal => hidden.window == *window,
                     Hidden::App => {
                         hidden.kind == Hidden::App && client_of(&hidden.window) == client
                     }
@@ -321,7 +323,7 @@ impl BuntState {
     }
 
     /// 창을 공간에서 내린다. 그 창의 팝업 메뉴는 닫는다
-    fn hide_window(&mut self, window: &Window, kind: Hidden) {
+    pub(crate) fn hide_window(&mut self, window: &Window, kind: Hidden) {
         let Some(location) = self.space.element_location(window) else {
             return;
         };
@@ -361,7 +363,7 @@ impl BuntState {
     }
 
     /// 창을 내린 뒤 포커스를 줄 창: 최근 순서로 보이는 창 (`prefer` 앱의 창이 먼저)
-    fn focus_next_shown(&mut self, prefer: Option<ClientId>) {
+    pub(crate) fn focus_next_shown(&mut self, prefer: Option<ClientId>) {
         let shown: Vec<Window> = self
             .recent
             .iter()
@@ -376,7 +378,7 @@ impl BuntState {
             })
             .or(shown.first())
             .cloned()
-            .or_else(|| self.space.elements().last().cloned());
+            .or_else(|| self.top_window());
         let serial = SERIAL_COUNTER.next_serial();
         match next {
             Some(window) => self.focus_window(&window, serial),
@@ -387,6 +389,10 @@ impl BuntState {
     /// ⌘M, 창의 최소화 단추(xdg_toplevel.set_minimized), 창 목록(셸)의 최소화 요청
     pub fn minimize(&mut self, window: &Window) {
         if !self.is_shown(window) {
+            return;
+        }
+        if self.agent_terminal.is(window) {
+            self.hide_agent_terminal();
             return;
         }
         self.hide_window(window, Hidden::Minimized);
@@ -404,6 +410,10 @@ impl BuntState {
         let Some(active) = self.active_window() else {
             return;
         };
+        if self.agent_terminal.is(&active) {
+            self.hide_agent_terminal();
+            return;
+        }
         let client = client_of(&active);
         let windows: Vec<Window> = self
             .space
@@ -419,14 +429,18 @@ impl BuntState {
 
     /// ⌥⌘H: 활성 앱이 아닌 앱의 창을 모두 가린다
     pub fn hide_other_apps(&mut self) {
-        let Some(active) = self.active_window() else {
+        // The agent terminal is no app in front of others: it goes away by itself
+        let Some(active) = self
+            .active_window()
+            .filter(|active| !self.agent_terminal.is(active))
+        else {
             return;
         };
         let client = client_of(&active);
         let windows: Vec<Window> = self
             .space
             .elements()
-            .filter(|window| client_of(window) != client)
+            .filter(|window| client_of(window) != client && !self.agent_terminal.is(window))
             .cloned()
             .collect();
         for window in &windows {
@@ -510,18 +524,25 @@ impl BuntState {
                     order.push(window.clone());
                 }
             }
+            // Over the agent terminal the first app is the one behind it, not the next one
+            let over_terminal = self.agent_terminal_shown();
             // 앱이 하나뿐이면 그 앱이 가려져 있을 때만 할 일이 있다
-            if order.len() == 1 && !self.is_shown(&order[0]) {
+            if order.len() == 1 && (over_terminal || !self.is_shown(&order[0])) {
                 self.focus_window(&order[0].clone(), SERIAL_COUNTER.next_serial());
                 return;
             }
             if order.len() < 2 {
                 return;
             }
+            let index = if over_terminal && step > 0 {
+                order.len() - 1
+            } else {
+                0
+            };
             self.switching = Some(Switching {
                 windows: false,
                 order,
-                index: 0,
+                index,
             });
         }
         self.step_switching(step);

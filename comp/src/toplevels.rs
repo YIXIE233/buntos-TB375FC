@@ -110,6 +110,10 @@ impl BuntState {
         if window.user_data().get::<Announced>().is_some() || window.geometry().size.is_empty() {
             return;
         }
+        // The agent terminal has no place in the Dock
+        if self.agent_terminal.is(window) {
+            return;
+        }
         let (title, app_id) = title_and_app_id(window);
         window.user_data().get_or_insert(|| {
             Announced(RefCell::new(AnnouncedInner {

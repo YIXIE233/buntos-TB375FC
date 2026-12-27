@@ -44,10 +44,11 @@ const SIDEWAYS: [(&str, &str); 3] = [
     ("off", "trackpad-swipe-off"),
 ];
 /// The same for up and down
-const VERTICAL: [(&str, &str); 4] = [
+const VERTICAL: [(&str, &str); 5] = [
     ("all-apps", "trackpad-swipe-all-apps"),
     ("maximize", "trackpad-swipe-maximize"),
     ("minimize", "trackpad-swipe-minimize"),
+    ("agent-terminal", "trackpad-swipe-agent-terminal"),
     ("off", "trackpad-swipe-off"),
 ];
 const APPLY_DELAY: Duration = Duration::from_millis(250);
@@ -506,7 +507,8 @@ mod tests {
     fn swipe_names_map_to_the_menus() {
         assert_eq!(index_of(&SIDEWAYS, "halves"), Some(1));
         assert_eq!(index_of(&VERTICAL, "all-apps"), Some(0));
-        assert_eq!(index_of(&VERTICAL, "agent-terminal"), None);
+        assert_eq!(index_of(&VERTICAL, "agent-terminal"), Some(3));
+        assert_eq!(index_of(&VERTICAL, "mission-control"), None);
         // What the page shows for a name that it does not know
         assert_eq!(SIDEWAYS.last().unwrap().0, "off");
         assert_eq!(VERTICAL.last().unwrap().0, "off");

@@ -3545,10 +3545,17 @@ impl BuntState {
         // 숨기고 꺼낼 때의 미끄러짐은 이 렌더 루프가 프레임마다 그린다. 최소화 효과는 칸의 자리를 새로 본다
         self.update_bars(None);
         self.update_minimize_effects();
+        self.update_agent_terminal();
         self.check_recording();
         let bar_places = match self.backend.outputs.get(&crtc) {
             Some(surface) => self.bar_places(&surface.output),
             None => Vec::new(),
+        };
+        let agent_terminal = match self.backend.outputs.get(&crtc) {
+            Some(surface) if !self.session_lock.is_locked() => {
+                self.agent_terminal_on(&surface.output)
+            }
+            _ => None,
         };
         // AI 대상 강조 (agent_target.rs): 창의 지금 자리를 따르고, 그 창의 쌓인 자리에 그린다. 잠긴 동안에는 그리지 않는다
         let agent_target = if self.session_lock.is_locked() {
@@ -3723,6 +3730,16 @@ impl BuntState {
                 elements.extend(space_elements.into_iter().map(OutputRenderElements::Space))
             }
             Err(err) => tracing::warn!("failed to collect windows: {err:?}"),
+        }
+        if let Some(window) = agent_terminal.filter(|_| !locked) {
+            self.agent_terminal.draw(
+                renderer,
+                &mut elements,
+                space_start,
+                window,
+                output_geo,
+                scale,
+            );
         }
         if !locked {
             screenshot::place_overlay(&mut elements, space_start, selection, &output);
@@ -4402,6 +4419,7 @@ impl BuntState {
     pub fn is_animating(&self) -> bool {
         self.bars_sliding()
             || self.minimize_effects.is_running()
+            || self.agent_terminal_slides()
             || self
                 .recording
                 .as_ref()

@@ -150,6 +150,15 @@ impl Reveal {
         }
     }
 
+    /// Out of sight, and not moving
+    pub fn hidden() -> Self {
+        Self {
+            from: 0.0,
+            shown: false,
+            ..Self::default()
+        }
+    }
+
     pub fn shown(&self) -> bool {
         self.shown
     }

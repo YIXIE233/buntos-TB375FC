@@ -50,6 +50,8 @@ pub struct Prefs {
     pub touchpad: Option<TouchpadPrefs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gestures: Option<GesturePrefs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_terminal: Option<AgentTerminalPrefs>,
     #[serde(default, rename = "output", skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<OutputPrefs>,
     /// 기본값과 다르게 바꾼 단축키 (단축키 ID → 값)
@@ -182,6 +184,25 @@ impl Default for GesturePrefs {
     }
 }
 
+/// The agent terminal (agent_terminal.rs). A missing field has its default
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentTerminalPrefs {
+    /// What a login shell runs. Empty: only the shell
+    pub command: String,
+    /// Where it starts. `~` is the home folder
+    pub folder: String,
+}
+
+impl Default for AgentTerminalPrefs {
+    fn default() -> Self {
+        Self {
+            command: "claude".into(),
+            folder: "~/Projects".into(),
+        }
+    }
+}
+
 /// What a swipe to the left or right does. A name that this version does not know (saved by a newer one) is Off, so the
 /// other settings in the file still count
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +239,8 @@ pub enum VerticalAction {
     AllApps,
     Maximize,
     Minimize,
+    /// The agent terminal comes down or goes away
+    AgentTerminal,
     #[serde(other)]
     Off,
 }
@@ -228,14 +251,21 @@ impl VerticalAction {
             Self::AllApps => "all-apps",
             Self::Maximize => "maximize",
             Self::Minimize => "minimize",
+            Self::AgentTerminal => "agent-terminal",
             Self::Off => "off",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::AllApps, Self::Maximize, Self::Minimize, Self::Off]
-            .into_iter()
-            .find(|choice| choice.name() == name)
+        [
+            Self::AllApps,
+            Self::Maximize,
+            Self::Minimize,
+            Self::AgentTerminal,
+            Self::Off,
+        ]
+        .into_iter()
+        .find(|choice| choice.name() == name)
     }
 }
 

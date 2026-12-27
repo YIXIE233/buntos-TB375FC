@@ -868,6 +868,12 @@ impl BuntState {
             self.focus_lock_surface_at(location);
         }
 
+        if !pointer.is_grabbed()
+            && self.agent_terminal_button(button, state == ButtonState::Pressed, location)
+        {
+            return None;
+        }
+
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
             self.focus_at(location, serial);
         }

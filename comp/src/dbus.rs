@@ -34,7 +34,8 @@ use crate::{
     minimize::{self, Effect},
     panels::{Autohide, Panels},
     prefs::{
-        GesturePrefs, PointerPrefs, SecondaryClick, SidewaysAction, TouchpadPrefs, VerticalAction,
+        AgentTerminalPrefs, GesturePrefs, PointerPrefs, SecondaryClick, SidewaysAction,
+        TouchpadPrefs, VerticalAction,
     },
     recording,
     session::SessionRequest,
@@ -197,6 +198,8 @@ pub struct Snapshot {
     pub touchpad: TouchpadPrefs,
     /// Pinch and the swipes with three fingers (gestures.rs)
     pub gestures: GesturePrefs,
+    /// The command and the folder of the agent terminal (agent_terminal.rs)
+    pub agent_terminal: AgentTerminalPrefs,
     pub pointer_devices: Vec<PointerDevice>,
     pub focus: Option<Focus>,
     pub shortcuts: Vec<ShortcutInfo>,
@@ -622,6 +625,9 @@ pub enum Request {
     },
     /// Pinch and the swipes with three fingers (gestures.rs)
     Gestures(GesturePrefs),
+    /// The agent terminal comes down (agent_terminal.rs)
+    ShowAgentTerminal,
+    AgentTerminal(AgentTerminalPrefs),
     /// 단축키 하나를 바꾼다 (가속기는 확인해 바르게 썼다. 비면 키가 없다)
     Shortcut {
         id: String,
@@ -2048,7 +2054,7 @@ impl Api {
     }
 
     /// Change the gestures. They stay for the next login. Left and right: "switch-apps", "halves" or "off". Up and down:
-    /// "all-apps", "maximize", "minimize" or "off"
+    /// "all-apps", "maximize", "minimize", "agent-terminal" or "off"
     fn set_gestures(
         &self,
         pinch: bool,
@@ -2065,7 +2071,7 @@ impl Api {
         let vertical = |name: &str| {
             VerticalAction::from_name(name).ok_or_else(|| {
                 fdo::Error::InvalidArgs(format!(
-                    "up and down must be all-apps, maximize, minimize or off (got {name})"
+                    "up and down must be all-apps, maximize, minimize, agent-terminal or off (got {name})"
                 ))
             })
         };
@@ -2075,6 +2081,27 @@ impl Api {
             sideways,
             up: vertical(up)?,
             down: vertical(down)?,
+        }))
+    }
+
+    /// Bring down the agent terminal. The first time starts the agent
+    fn show_agent_terminal(&self) -> fdo::Result<()> {
+        self.request(Request::ShowAgentTerminal)
+    }
+
+    /// The agent terminal: (command, folder)
+    fn get_agent_terminal(&self) -> (String, String) {
+        let prefs = self.snapshot.lock().unwrap().agent_terminal.clone();
+        (prefs.command, prefs.folder)
+    }
+
+    /// Change the agent terminal. It counts from the next start of the agent, and stays for the next login. An empty
+    /// command starts only the shell, an empty folder is the home folder
+    fn set_agent_terminal(&self, command: &str, folder: &str) -> fdo::Result<()> {
+        let folder = folder.trim();
+        self.request(Request::AgentTerminal(AgentTerminalPrefs {
+            command: command.trim().to_owned(),
+            folder: if folder.is_empty() { "~" } else { folder }.to_owned(),
         }))
     }
 
@@ -3158,6 +3185,30 @@ mod tests {
         ));
         assert!(set("halves", "halves").is_err());
         assert!(set("minimize", "off").is_err());
+        set("off", "agent-terminal").unwrap();
+        assert!(matches!(
+            next(),
+            Request::Gestures(GesturePrefs {
+                up: VerticalAction::AgentTerminal,
+                ..
+            })
+        ));
+
+        // The agent terminal: the defaults, a change, and the swipe from the menu bar
+        let (command, folder) = proxy
+            .call::<_, _, (String, String)>("GetAgentTerminal", &())
+            .unwrap();
+        assert_eq!([command, folder], ["claude", "~/Projects"]);
+        proxy
+            .call::<_, _, ()>("SetAgentTerminal", &(" agy --yes ", " "))
+            .unwrap();
+        assert!(matches!(
+            next(),
+            Request::AgentTerminal(AgentTerminalPrefs { command, folder })
+                if command == "agy --yes" && folder == "~"
+        ));
+        proxy.call::<_, _, ()>("ShowAgentTerminal", &()).unwrap();
+        assert!(matches!(next(), Request::ShowAgentTerminal));
 
         // The automatic rotation: the copy, the signal, and the switch
         let auto_rotate = || proxy.call::<_, _, (bool, bool)>("GetAutoRotate", &());

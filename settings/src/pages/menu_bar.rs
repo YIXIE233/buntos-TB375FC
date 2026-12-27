@@ -5,13 +5,29 @@
 //! 항목(macOS의 메뉴 막대 컨트롤)과 앱이 넣는 메뉴 막대 항목(StatusNotifierItem) 허용.
 //! bunt-shell이 같은 설정(org.buntos.shell)을 바로 따른다. "최대화하거나 전체 화면일 때"는
 //! macOS의 "데스크탑에서만" 대신 buntOS가 둔 값이다
+//!
+//! The command and the folder of the agent terminal are settings of the compositor (GetAgentTerminal and
+//! SetAgentTerminal, comp/src/agent_terminal.rs)
 
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
-use gtk4::{self as gtk, prelude::*};
+use gtk4::{self as gtk, glib, prelude::*};
 
 use super::{Context, bind_choice, bind_switch, shell_settings};
-use crate::widgets::{self, BadgeSize, Tint, badge};
+use crate::{
+    dbus::{self, Debounce, Remote},
+    widgets::{self, BadgeSize, Tint, badge},
+};
+
+const COMPOSITOR: &str = "org.buntos.Compositor";
+const COMPOSITOR_PATH: &str = "/org/buntos/Compositor";
+const COMPOSITOR_INTERFACE: &str = "org.buntos.Compositor1";
+/// After the last letter, so that not every letter is written to the disk
+const APPLY_DELAY: Duration = Duration::from_millis(500);
 
 /// 드롭다운 항목 순서대로의 menu-bar-autohide 값 (macOS와 같은 순서)
 const AUTOHIDE: [&str; 4] = ["always", "maximized", "fullscreen", "never"];
@@ -23,10 +39,16 @@ const AUTOHIDE_LABELS: [&str; 4] = [
 ];
 
 /// The values of the menu-bar-swipe keys in the order of the menu (shell/src/bar_swipe.rs)
-const SWIPE: [&str; 3] = ["notification-center", "control-center", "off"];
-const SWIPE_LABELS: [&str; 3] = [
+const SWIPE: [&str; 4] = [
+    "notification-center",
+    "control-center",
+    "agent-terminal",
+    "off",
+];
+const SWIPE_LABELS: [&str; 4] = [
     "menu-bar-swipe-notification-center",
     "menu-bar-swipe-control-center",
+    "menu-bar-swipe-agent-terminal",
     "menu-bar-swipe-off",
 ];
 
@@ -105,13 +127,15 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         Some(&tr.get("menu-bar-swipe-description")),
     );
     // The keys and their Fluent messages have the same names
-    for key in ["menu-bar-swipe-left", "menu-bar-swipe-right"] {
+    for key in ["menu-bar-swipe-middle", "menu-bar-swipe-right"] {
         let labels = SWIPE_LABELS.map(|id| tr.get(id));
         let panel = gtk::DropDown::from_strings(&labels.each_ref().map(String::as_str));
         panel.set_valign(gtk::Align::Center);
         bind_choice(&settings, key, &panel, &SWIPE);
         swipe.append(&widgets::row(&tr.get(key), &panel));
     }
+
+    agent_terminal(context, &scroller, &column);
 
     let controls = widgets::group(
         &column,
@@ -148,4 +172,112 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
     bind_switch(&settings, "show-status-items", &switch);
     apps.append(&row);
     scroller.upcast()
+}
+
+/// The group "Agent Terminal"
+struct AgentTerminal {
+    context: Rc<Context>,
+    compositor: RefCell<Option<Remote>>,
+    command: gtk::Entry,
+    folder: gtk::Entry,
+    /// While the values of the compositor go into the entries, they are not sent back
+    loading: Cell<bool>,
+    debounce: Debounce,
+}
+
+fn agent_terminal(context: &Rc<Context>, page: &gtk::ScrolledWindow, column: &gtk::Box) {
+    let tr = &context.tr;
+    let group = widgets::group(
+        column,
+        Some(&tr.get("agent-terminal")),
+        Some(&tr.get("agent-terminal-description")),
+    );
+    let entry = |title: &str| {
+        let entry = gtk::Entry::builder()
+            .width_chars(24)
+            .valign(gtk::Align::Center)
+            // The compositor may be older than this program
+            .sensitive(false)
+            .build();
+        group.append(&widgets::row(&tr.get(title), &entry));
+        entry
+    };
+    let terminal = Rc::new(AgentTerminal {
+        context: context.clone(),
+        compositor: RefCell::new(None),
+        command: entry("agent-terminal-command"),
+        folder: entry("agent-terminal-folder"),
+        loading: Cell::new(false),
+        debounce: Debounce::default(),
+    });
+    for entry in [&terminal.command, &terminal.folder] {
+        let weak = Rc::downgrade(&terminal);
+        entry.connect_changed(move |_| {
+            if let Some(terminal) = weak.upgrade() {
+                terminal.schedule_apply();
+            }
+        });
+    }
+    let weak = Rc::downgrade(&terminal);
+    widgets::while_mapped(
+        page,
+        move || {
+            if let Some(terminal) = weak.upgrade() {
+                glib::spawn_future_local(async move { terminal.refresh().await });
+            }
+        },
+        || {},
+    );
+    widgets::keep_alive(page, terminal);
+}
+
+impl AgentTerminal {
+    async fn refresh(&self) {
+        let Ok(bus) = dbus::session().await else {
+            return;
+        };
+        let compositor = Remote::new(&bus, COMPOSITOR, COMPOSITOR_PATH);
+        let reply = compositor
+            .call(COMPOSITOR_INTERFACE, "GetAgentTerminal", None)
+            .await;
+        let values = reply.ok().and_then(|reply| reply.get::<(String, String)>());
+        for entry in [&self.command, &self.folder] {
+            entry.set_sensitive(values.is_some());
+        }
+        let Some((command, folder)) = values else {
+            return;
+        };
+        self.compositor.replace(Some(compositor));
+        self.loading.set(true);
+        self.command.set_text(&command);
+        self.folder.set_text(&folder);
+        self.loading.set(false);
+    }
+
+    fn schedule_apply(self: &Rc<Self>) {
+        if self.loading.get() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.debounce.run(APPLY_DELAY, move || {
+            let Some(terminal) = weak.upgrade() else {
+                return;
+            };
+            let Some(compositor) = terminal.compositor.borrow().clone() else {
+                return;
+            };
+            let (command, folder) = (terminal.command.text(), terminal.folder.text());
+            let args = (command.as_str(), folder.as_str()).to_variant();
+            glib::spawn_future_local(async move {
+                if let Err(err) = compositor
+                    .call(COMPOSITOR_INTERFACE, "SetAgentTerminal", Some(args))
+                    .await
+                {
+                    terminal
+                        .context
+                        .notify_error("agent-terminal-error", dbus::message(&err));
+                }
+            });
+        });
+    }
 }

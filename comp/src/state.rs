@@ -111,6 +111,7 @@ use smithay::{
 };
 
 use crate::{
+    agent_terminal::AgentTerminal,
     clipboard::ClipboardAccess,
     config::Config,
     cursor,
@@ -256,6 +257,7 @@ pub struct BuntState {
     pub touch: crate::touch::Touch,
     /// Swipes, pinch and hold (gestures.rs)
     pub gestures: crate::gestures::Gestures,
+    pub agent_terminal: AgentTerminal,
     /// The active pen (pen.rs)
     pub pen: crate::pen::Pen,
     /// 붙은 입력 장치와 입력 모드 (input_mode.rs)
@@ -359,6 +361,7 @@ impl BuntState {
             snapshot.repeat_rate = repeat.rate;
             snapshot.back_is_escape = back_is_escape;
             snapshot.gestures = prefs.gestures.unwrap_or_default();
+            snapshot.agent_terminal = prefs.agent_terminal.clone().unwrap_or_default();
             snapshot.shortcuts = shortcuts.info();
         });
         let (input_method_exited, exited_channel) = channel::channel();
@@ -468,6 +471,7 @@ impl BuntState {
             session,
             touch: crate::touch::Touch::default(),
             gestures: crate::gestures::Gestures::default(),
+            agent_terminal: AgentTerminal::default(),
             pen: crate::pen::Pen::default(),
             input_devices,
             osk,
@@ -556,6 +560,15 @@ impl BuntState {
         }
     }
 
+    /// A program that connects to this compositor. 앱의 그리기 방식(gpu.rs)도 준다
+    pub(crate) fn client_command(&self, program: &str) -> std::process::Command {
+        let mut command = std::process::Command::new(program);
+        command
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .envs(self.backend.client_env().iter().copied());
+        command
+    }
+
     /// 이 컴포지터에 붙는 프로그램을 실행한다.
     pub fn spawn(&self, command: &[String]) {
         let _ = self.try_spawn(command);
@@ -566,13 +579,7 @@ impl BuntState {
         let Some((program, args)) = command.split_first() else {
             return false;
         };
-        // 앱의 그리기 방식(gpu.rs)도 준다
-        match std::process::Command::new(program)
-            .args(args)
-            .env("WAYLAND_DISPLAY", &self.socket_name)
-            .envs(self.backend.client_env().iter().copied())
-            .spawn()
-        {
+        match self.client_command(program).args(args).spawn() {
             Ok(mut child) => {
                 // 끝난 자식 프로세스를 거둔다
                 std::thread::spawn(move || {
@@ -651,6 +658,9 @@ impl BuntState {
         // 잠긴 동안에는 창이 키보드를 받지 않는다. 새 창이 떠도 포커스는 잠금 화면에 남는다 (session_lock.rs)
         if self.session_lock.is_locked() {
             return;
+        }
+        if !self.agent_terminal.is(window) {
+            self.agent_terminal_leaves();
         }
         self.restore_hidden(window);
         let target = self.raise_with_dialogs(window);
@@ -790,6 +800,7 @@ impl BuntState {
         if self.session_lock.is_locked() {
             return;
         }
+        self.agent_terminal_leaves();
         self.space.elements().for_each(|window| {
             window.set_activated(false);
             if let Some(toplevel) = window.toplevel() {
@@ -1049,7 +1060,11 @@ impl BuntState {
 
     /// 창이 놓일 영역 (전역 좌표). 출력 전체에서 그 창이 덮지 않는 레이어의 독점 영역을 뺀다.
     /// 메뉴 막대와 Dock은 자동 가리기 설정(panels)을 따르고, 다른 레이어는 전체 화면 창만 덮는다
-    fn window_area_on(&self, output: &Output, fill: Fill) -> Option<Rectangle<i32, Logical>> {
+    pub(crate) fn window_area_on(
+        &self,
+        output: &Output,
+        fill: Fill,
+    ) -> Option<Rectangle<i32, Logical>> {
         let mut area = self.space.output_geometry(output)?;
         // 화면 키보드(osk.rs)의 위쪽 끝. keyboard_top도 레이어 맵을 잠그므로 맵을 잠그기 전에 읽는다
         let keyboard_top = self.keyboard_top(output);
@@ -1106,11 +1121,11 @@ impl BuntState {
 
     /// 그 화면의 앞 창이 (최대화, 전체 화면)인지. 키보드를 받는 창이 그 화면에 있으면 그 창이고, 아니면
     /// 그 화면에서 맨 위에 쌓인 창이다 (화면마다 막대가 있다)
-    fn front_window_fills_on(&self, output: &Output) -> (bool, bool) {
+    pub(crate) fn front_window_fills_on(&self, output: &Output) -> (bool, bool) {
         let on_output: Vec<&Window> = self
             .space
             .elements()
-            .filter(|window| !windows::is_hidden(window))
+            .filter(|window| !windows::is_hidden(window) && !self.agent_terminal.is(window))
             .filter(|window| self.window_screen(window).as_ref() == Some(output))
             .collect();
         let activated = on_output.iter().copied().find(|window| {
@@ -1507,6 +1522,9 @@ impl BuntState {
         output: &Output,
         toplevel: &ToplevelSurface,
     ) -> Option<Rectangle<i32, Logical>> {
+        if let Some(area) = self.agent_terminal_area(toplevel) {
+            return Some(area);
+        }
         match Self::fill_of(toplevel) {
             Fill::Normal => {
                 let side = Side::of(toplevel)?;
@@ -1561,6 +1579,10 @@ impl BuntState {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
+        // The agent terminal has a fixed place
+        if self.agent_terminal.is(&window) {
+            return;
+        }
         // 내린 창의 크기를 바꾸면(앱이 스스로 최대화를 청하면) 다시 놓고 바꾼다
         if windows::is_hidden(&window) {
             self.restore_hidden(&window);
@@ -1616,6 +1638,9 @@ impl BuntState {
         window: &Window,
         grab_x: f64,
     ) -> Option<Point<i32, Logical>> {
+        if self.agent_terminal.is(window) {
+            return None;
+        }
         let mut initial_window_location = self.space.element_location(window)?;
         if Self::has_state(surface, xdg_toplevel::State::Maximized) || Side::of(surface).is_some() {
             let maximized_width = window.geometry().size.w.max(1);
@@ -1806,6 +1831,7 @@ impl CompositorHandler for BuntState {
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
                 self.place_new_window(&window);
+                self.agent_terminal_drew(&window);
                 self.announce_window(&window);
             }
         }
@@ -1846,6 +1872,9 @@ impl XdgShellHandler for BuntState {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        if self.agent_terminal_opened(&surface) {
+            return;
+        }
         // 앱이 화면에 맞는 기본 크기를 고르도록 쓸 수 있는 영역의 크기를 알린다 (configure_bounds)
         let area = self.usable_area();
         if let Some(area) = area {
@@ -1935,6 +1964,12 @@ impl XdgShellHandler for BuntState {
         let Some(seat) = Seat::<Self>::from_resource(&seat) else {
             return;
         };
+        if self
+            .window_for_surface(surface.wl_surface())
+            .is_some_and(|window| self.agent_terminal.is(&window))
+        {
+            return;
+        }
         // 손가락으로 누른 serial이면 그 손가락으로 크기를 바꾼다 (touch.rs)
         if self.touch_resize_request(&surface, serial, edges.into()) {
             return;
@@ -2019,9 +2054,10 @@ impl XdgShellHandler for BuntState {
         self.forget_window(&window);
         self.forget_recent(&window);
         self.space.unmap_elem(&window);
+        self.agent_terminal_closed(&window);
         if self.active_window().is_none() {
             let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-            match self.space.elements().last().cloned() {
+            match self.top_window() {
                 Some(next) => self.focus_window(&next, serial),
                 None => self.clear_focus(serial),
             }
@@ -2293,6 +2329,15 @@ impl BuntState {
         })
     }
 
+    /// The window on top, without the agent terminal: that one is on its way out if the keyboard needs a new place
+    pub(crate) fn top_window(&self) -> Option<Window> {
+        self.space
+            .elements()
+            .rev()
+            .find(|window| !self.agent_terminal.is(window))
+            .cloned()
+    }
+
     /// 활성 상태인 창
     pub(crate) fn active_window(&self) -> Option<Window> {
         self.space
@@ -2421,10 +2466,7 @@ impl BuntState {
                 keyboard.set_focus(self, Some(root), serial);
                 return;
             }
-            match self
-                .active_window()
-                .or_else(|| self.space.elements().last().cloned())
-            {
+            match self.active_window().or_else(|| self.top_window()) {
                 Some(window) => self.focus_window(&window, serial),
                 None => self.clear_focus(serial),
             }
@@ -2649,6 +2691,8 @@ impl BuntState {
                 natural_scroll,
             } => self.set_touchpad_prefs(prefs, natural_scroll),
             Request::Gestures(prefs) => self.set_gesture_prefs(prefs),
+            Request::ShowAgentTerminal => self.show_agent_terminal(),
+            Request::AgentTerminal(prefs) => self.set_agent_terminal_prefs(prefs),
             Request::Shortcut {
                 id,
                 accelerator,

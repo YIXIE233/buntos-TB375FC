@@ -158,15 +158,6 @@ impl GesturePrefs {
     }
 }
 
-fn vertical(action: VerticalAction) -> Option<Builtin> {
-    match action {
-        VerticalAction::AllApps => Some(Builtin::ShowLauncher),
-        VerticalAction::Maximize => Some(Builtin::ToggleMaximized),
-        VerticalAction::Minimize => Some(Builtin::Minimize),
-        VerticalAction::Off => None,
-    }
-}
-
 impl BuntState {
     pub fn gesture_prefs(&self) -> GesturePrefs {
         self.prefs.gestures.unwrap_or_default()
@@ -219,8 +210,12 @@ impl BuntState {
     }
 
     fn run_vertical(&mut self, action: VerticalAction) {
-        if let Some(builtin) = vertical(action) {
-            self.run(builtin);
+        match action {
+            VerticalAction::AllApps => self.run(Builtin::ShowLauncher),
+            VerticalAction::Maximize => self.run(Builtin::ToggleMaximized),
+            VerticalAction::Minimize => self.run(Builtin::Minimize),
+            VerticalAction::AgentTerminal => self.toggle_agent_terminal(),
+            VerticalAction::Off => {}
         }
     }
 

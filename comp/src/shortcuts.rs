@@ -898,6 +898,7 @@ pub const DEFS: &[Def] = &[
 const TERMINALS: &[&str] = &[
     "foot",
     "footclient",
+    crate::agent_terminal::APP_ID,
     "org.codeberg.dnkl.foot",
     "kitty",
     "Alacritty",

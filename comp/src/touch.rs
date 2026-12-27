@@ -40,6 +40,7 @@ use smithay::{
 };
 
 use crate::{
+    agent_terminal::{self, Press},
     gestures::{Moved, TOUCH_SCREEN, Tracker},
     grabs::{ResizeEdges, TouchMoveSurfaceGrab, TouchResizeSurfaceGrab},
     panels::Bar,
@@ -270,6 +271,8 @@ enum Route {
     Client,
     /// ⇧⌘4·⇧⌘5의 고르기가 받는다 (screenshot.rs)
     Screenshot,
+    /// Landed on the handle of the agent terminal: a swipe up hides the window (agent_terminal.rs)
+    AgentTerminal,
     /// 가장자리 스와이프로 잡았다. 뗄 때까지 아무에게도 보내지 않는다
     Gesture,
     /// 받던 앱에서 거뒀다(wl_touch.cancel). 뗄 때까지 아무에게도 보내지 않는다
@@ -968,7 +971,14 @@ impl BuntState {
             if self.screenshot_touch_down(pos) {
                 finger.route = Route::Screenshot;
             } else {
-                self.finger_pressed(&mut finger, time);
+                match self.agent_terminal_press(pos) {
+                    Some(Press::Handle) => finger.route = Route::AgentTerminal,
+                    Some(Press::Outside) => {
+                        finger.route = Route::Cancelled;
+                        self.hide_agent_terminal();
+                    }
+                    None => self.finger_pressed(&mut finger, time),
+                }
             }
         }
         if finger.route == Route::Client {
@@ -1119,6 +1129,13 @@ impl BuntState {
                 self.screenshot_touch_motion(pos);
                 return;
             }
+            Route::AgentTerminal => {
+                if agent_terminal::pushed_up(self.touch.fingers[index].start, pos) {
+                    self.touch.fingers[index].route = Route::Cancelled;
+                    self.hide_agent_terminal();
+                }
+                return;
+            }
             Route::Gesture | Route::Cancelled | Route::Ignored => return,
         }
         let verdict = self
@@ -1173,7 +1190,7 @@ impl BuntState {
         match finger.route {
             Route::Screenshot => self.screenshot_touch_up(finger.position),
             Route::Client => self.note_release(finger.position),
-            Route::Gesture | Route::Cancelled | Route::Ignored => {}
+            Route::AgentTerminal | Route::Gesture | Route::Cancelled | Route::Ignored => {}
         }
         self.end_finger(&finger, time);
     }
