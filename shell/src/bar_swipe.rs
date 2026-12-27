@@ -6,8 +6,9 @@
 //! panel of each part. The left third has the menus of the app and no swipe.
 //!
 //! The finger starts on the menu bar and may leave it: the compositor sends the whole movement to the surface where it
-//! started. The panel opens while the finger is still down. GTK ignores the lift of that finger (`check_autohide` in
-//! gdksurface.c), so the panel stays. A tap still opens the item under the finger, and the mouse does not swipe.
+//! started. The panels of the shell follow the finger from there on (pull.rs). GTK ignores the lift of that finger
+//! (`check_autohide` in gdksurface.c), so the panel can stay. The agent terminal slides in by itself once the finger is
+//! far enough down. A tap still opens the item under the finger, and the mouse does not swipe.
 //!
 //! The menus of the app may reach into the middle. GTK opens them at the press, before a swipe can be known. So a finger
 //! on such a menu belongs to the swipe at first, and the menu opens when the finger lifts at the same place.
@@ -16,12 +17,12 @@ use std::{cell::RefCell, rc::Rc};
 
 use gtk4::{self as gtk, gio, prelude::*};
 
+use crate::pull::{Pull, TAP};
+
 const MIDDLE_KEY: &str = "menu-bar-swipe-middle";
 const RIGHT_KEY: &str = "menu-bar-swipe-right";
-/// How far down the finger goes until the panel opens: about 1 cm on the TB375FC
+/// How far down the finger goes until the agent terminal opens: about 1 cm on the TB375FC
 const DISTANCE: f64 = 44.0;
-/// A finger that moved less than this in each direction did not swipe: it is a tap
-const TAP: f64 = 16.0;
 
 const COMPOSITOR: &str = "org.buntos.Compositor";
 const COMPOSITOR_PATH: &str = "/org/buntos/Compositor";
@@ -44,11 +45,16 @@ impl Panel {
             _ => None,
         }
     }
-}
 
-/// Whether the finger went down far enough, and more down than sideways
-fn pulled(dx: f64, dy: f64) -> bool {
-    dy >= DISTANCE && dy > dx.abs()
+    /// Whether the finger went down far enough for this panel, and more down than sideways. A panel that follows the
+    /// finger starts as soon as it is no tap
+    fn pulled(self, dx: f64, dy: f64) -> bool {
+        let distance = match self {
+            Self::AgentTerminal => DISTANCE,
+            Self::NotificationCenter | Self::ControlCenter => TAP,
+        };
+        dy >= distance && dy > dx.abs()
+    }
 }
 
 /// The setting of the third in which the finger started
@@ -146,23 +152,24 @@ pub fn attach(
     });
 
     let (pending, held) = (panel.clone(), menu.clone());
-    let (notifications, controls) = (notifications.clone(), controls.clone());
+    let panel_of = |button: &gtk::MenuButton| {
+        let pull = button.popover().map(|popover| Pull::new(&popover));
+        (button.clone(), pull)
+    };
+    let (notifications, controls) = (panel_of(notifications), panel_of(controls));
     drag.connect_drag_update(move |drag, dx, dy| {
-        if !pulled(dx, dy) {
-            return;
-        }
-        let Some(panel) = pending.take() else {
+        let Some(panel) = pending.borrow_mut().take_if(|panel| panel.pulled(dx, dy)) else {
             return;
         };
         held.take();
         drag.set_state(gtk::EventSequenceState::Claimed);
-        let button = match panel {
+        let (button, pull) = match panel {
             Panel::NotificationCenter => &notifications,
             Panel::ControlCenter => &controls,
             Panel::AgentTerminal => return show_agent_terminal(),
         };
-        if !button.is_active() {
-            button.popup();
+        if let Some(pull) = pull {
+            pull.begin(button, drag, dy);
         }
     });
 
@@ -183,11 +190,17 @@ mod tests {
 
     #[test]
     fn a_swipe_goes_down_and_far_enough() {
-        assert!(pulled(0.0, 44.0));
-        assert!(pulled(-40.0, 60.0));
-        assert!(!pulled(0.0, 43.0));
-        assert!(!pulled(80.0, 60.0));
-        assert!(!pulled(0.0, -60.0));
+        for (panel, distance) in [
+            (Panel::AgentTerminal, 44.0),
+            (Panel::ControlCenter, 16.0),
+            (Panel::NotificationCenter, 16.0),
+        ] {
+            assert!(panel.pulled(0.0, distance));
+            assert!(panel.pulled(-40.0, 60.0));
+            assert!(!panel.pulled(0.0, distance - 1.0));
+            assert!(!panel.pulled(80.0, 60.0));
+            assert!(!panel.pulled(0.0, -60.0));
+        }
     }
 
     #[test]
