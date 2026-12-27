@@ -1,4 +1,4 @@
-# buntOS 디자인 스펙 v0.6.54
+# buntOS 디자인 스펙 v0.6.55
 
 - 상태: 초안 (Draft)
 - 작성일: 2026-10-28
@@ -63,6 +63,7 @@
   - v0.6.52 (2026-12-27): The agent terminal (section 11). It takes the middle of the menu bar for the swipe down, Control Center keeps the right third, and the left has no swipe (sections 4, 9)
   - v0.6.53 (2026-12-27): Workspaces (section 11), their dots or numbers in the menu bar (section 4), the Window menu, and their settings (section 9). Differences from macOS (section 15). The trackpad has its own scroll speed (section 9)
   - v0.6.54 (2026-12-27): The overview of all windows (section 11), its choice for the swipes up and down (section 9). Differences from macOS (section 15)
+  - v0.6.55 (2026-12-27): The agent terminal has one size on all screens (section 11)
 - 범위: buntOS가 직접 만든 화면(네이티브 UI). 지금은 `bunt-shell`(메뉴 막대, Dock, 모든 앱, 알림, 제어 센터, 배경화면, 데스크탑 항목, 화면 키보드, 인증 창, 얼굴 인식 확인 판, Wi-Fi 암호 창, Bluetooth 페어링 창, 로그아웃 확인 창, 강제 종료 창), `bunt-settings`(시스템 설정), `bunt-packages`(패키지 매니저), `bunt-greeter`(로그인 화면), `bunt-lock`(잠금 화면)이다. GNOME 앱처럼 가져온 앱은 이 스펙을 따르지 않는다.
 - 관련 문서: [설계안 5장 UI/UX](ARCHITECTURE.md#5-uiux-제2-목표)
 - 목적
@@ -1042,7 +1043,7 @@ macOS 26 시스템 설정을 따른다. 코드는 `settings/src/window.rs`(틀),
 - The windows are live, with their real places kept: only the picture moves. Apps get no input while it is open, and the on-screen keyboard goes away.
 
 **Agent terminal.** A terminal with the coding agent of the person drops from the top over the other windows (`comp/src/agent_terminal.rs`), as the Quake console of Omarchy does. It is the normal terminal (foot) in a window that the compositor places.
-- Place: under the menu bar, in the middle, 980px wide or the whole width of a smaller screen, half of the height under the menu bar. It stays above the on-screen keyboard. Over a full screen window it starts at the top of the screen.
+- Place: under the menu bar, in the middle, 762 × 545px on each screen and in portrait, so the text does not wrap again after a rotation. It stays above the on-screen keyboard and gets shorter where that needs the room (landscape on the TB375FC: 454px). Over a full screen window it starts at the top of the screen.
 - It slides in and out in 0.2 s, as the bars do. The windows behind it get 40% darker; the bars do not.
 - A press outside hides it, and that press does nothing else. A swipe up from the handle at the lower edge, a click on the handle, ⌘M, ⌘H, and another window that gets the keyboard hide it too. Escape does not: agents use it.
 - The first opening after the login starts the agent. After that it runs until it ends by itself, also while the window is hidden. The next opening then starts a new one. A command that fails at once leaves a shell, so that the message stays readable.

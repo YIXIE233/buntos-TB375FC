@@ -49,7 +49,9 @@ use crate::{
 
 /// Shortcuts treat the window as a terminal by this ID (shortcuts.rs)
 pub const APP_ID: &str = "org.buntos.AgentTerminal";
-const WIDTH: i32 = 980;
+/// Width and height, the same on each screen and in portrait, so the text does not wrap again after a rotation. The width
+/// is halfway between a square and the 980 px of the first version, the height two thirds of the built-in screen
+const SIZE: (i32, i32) = (762, 545);
 /// The strip at the lower edge with the handle. foot keeps it free of text (the padding in `command_line`)
 const HANDLE_STRIP: i32 = 28;
 /// Width and height of the handle
@@ -106,15 +108,11 @@ pub enum Press {
     Outside,
 }
 
-/// The place of the window: under the menu bar, in the middle, half of what is left of the screen. `area` is where windows
-/// go. It ends above the on-screen keyboard, and the window does too
-fn place(
-    screen: Rectangle<i32, Logical>,
-    area: Rectangle<i32, Logical>,
-) -> Rectangle<i32, Logical> {
-    let width = WIDTH.min(area.size.w);
-    let below = screen.loc.y + screen.size.h - area.loc.y;
-    let height = (below / 2).min(area.size.h).max(1);
+/// The place of the window: under the menu bar, in the middle. `area` is where windows go. It ends above the on-screen
+/// keyboard, so the window gets shorter if the keyboard needs the room
+fn place(area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let width = SIZE.0.min(area.size.w).max(1);
+    let height = SIZE.1.min(area.size.h).max(1);
     let x = area.loc.x + (area.size.w - width) / 2;
     Rectangle::new((x, area.loc.y).into(), (width, height).into())
 }
@@ -408,14 +406,13 @@ impl BuntState {
     /// The place of the window when it does not slide
     fn agent_terminal_place(&self) -> Option<Rectangle<i32, Logical>> {
         let output = self.space.outputs().next()?;
-        let screen = self.space.output_geometry(output)?;
         // As the window in front: over a full screen window there is no menu bar
         let fill = match self.front_window_fills_on(output) {
             (_, true) => Fill::Fullscreen,
             (true, _) => Fill::Maximized,
             _ => Fill::Normal,
         };
-        Some(place(screen, self.window_area_on(output, fill)?))
+        Some(place(self.window_area_on(output, fill)?))
     }
 
     /// For state.rs (filled_area): the size of the window and its place now, also while it slides
@@ -562,40 +559,31 @@ mod tests {
     }
 
     #[test]
-    fn half_of_the_screen_under_the_menu_bar() {
-        let screen = rect(0, 0, 1309, 818);
-        // The Dock takes a part of the area, not of the half
+    fn the_same_size_on_each_screen_under_the_menu_bar() {
+        // The built-in screen, with the Dock
+        assert_eq!(place(rect(0, 28, 1308, 700)), rect(273, 28, 762, 545));
+        // Portrait, with the on-screen keyboard
+        assert_eq!(place(rect(0, 28, 818, 904)), rect(28, 28, 762, 545));
+        // A 4K monitor at 1.5, not at the origin
         assert_eq!(
-            place(screen, rect(0, 28, 1309, 700)),
-            rect(164, 28, 980, 395)
-        );
-        // The on-screen keyboard leaves enough
-        assert_eq!(
-            place(screen, rect(0, 28, 1309, 454)),
-            rect(164, 28, 980, 395)
-        );
-        assert_eq!(
-            place(screen, rect(0, 28, 1309, 300)),
-            rect(164, 28, 980, 300)
-        );
-        // Portrait: the whole width
-        assert_eq!(
-            place(rect(0, 0, 818, 1309), rect(0, 28, 818, 1200)),
-            rect(0, 28, 818, 640)
-        );
-        // Over a full screen window, on a screen that is not at the origin
-        assert_eq!(
-            place(rect(100, 50, 1309, 818), rect(100, 50, 1309, 818)),
-            rect(264, 50, 980, 409)
+            place(rect(-482, -1412, 2560, 1320)),
+            rect(417, -1412, 762, 545)
         );
     }
 
     #[test]
+    fn shorter_or_narrower_where_there_is_less_room() {
+        // The on-screen keyboard in landscape
+        assert_eq!(place(rect(0, 28, 1308, 454)), rect(273, 28, 762, 454));
+        assert_eq!(place(rect(0, 28, 600, 900)), rect(0, 28, 600, 545));
+    }
+
+    #[test]
     fn slides_from_above_and_always_touches_the_screen() {
-        let place = rect(164, 0, 980, 395);
+        let place = rect(273, 0, 762, 545);
         assert_eq!(slid(place, 1.0), place.loc);
-        assert_eq!(slid(place, 0.0), Point::from((164, -394)));
-        assert_eq!(slid(place, 0.5), Point::from((164, -197)));
+        assert_eq!(slid(place, 0.0), Point::from((273, -544)));
+        assert_eq!(slid(place, 0.5), Point::from((273, -272)));
     }
 
     #[test]
