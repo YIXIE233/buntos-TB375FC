@@ -252,6 +252,11 @@ impl UdevData {
         &self.client_env
     }
 
+    /// 소프트웨어 렌더러(llvmpipe 등)로 합성 중인지
+    pub fn cpu_composited(&self) -> bool {
+        self.rendering.cpu_composited
+    }
+
     /// 출력 하나를 만든다. 화면에는 아직 아무것도 올리지 않는다: 첫 프레임을 그릴 때까지 앞 세션이 남긴 화면이
     /// 그대로 있다. 형식과 모드는 커널에 시험해 보므로 쓸 수 없는 조합이면 여기서 실패한다
     fn new_compositor(
