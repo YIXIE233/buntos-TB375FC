@@ -123,7 +123,7 @@ power-duration = { $hours ->
 # 电池电量低通知（20%、10%、5%）
 power-low-title = 电池电量低
 power-low-body = 电池剩余电量 { $percent }%。请连接充电器。
-power-low-critical-body = 电池剩余电量 { $percent }%。电量降到 2% 时平板电脑会关机。请立即保存你的工作并连接充电器。
+power-low-critical-body = 剩余 { $percent }%，降到 2% 时平板电脑会关机。请保存工作并连接充电器。
 power-mode = 电源模式
 power-mode-low = 低电量模式
 power-mode-automatic = 自动

@@ -37,6 +37,10 @@ const EDGE: i32 = 16;
 const GALLERY_SIZE: (i32, i32) = (716, 620);
 /// 갤러리와 화면 가장자리(메뉴 막대), 놓은 항목 사이의 틈
 const MARGIN: i32 = 44;
+/// Gallery width outside the item grid: the sidebar at its narrowest and the padding of the list (style.css)
+const GALLERY_SIDE: i32 = 241;
+/// Narrowest gallery item in which every word of a name fits
+const GALLERY_ITEM: i32 = 84;
 /// 이만큼 움직여야 끌기다
 const DRAG_THRESHOLD: f64 = 8.0;
 
@@ -179,8 +183,13 @@ pub fn open(app: &gtk::Application, tr: &Rc<Translations>, services: &Services, 
     });
 
     let search = editor.search();
-    let gallery = editor.gallery(&search);
     let (width, margin) = gallery_size(&place);
+    let columns = gallery_columns(width);
+    if columns < COLUMNS as u32 {
+        // The entry would widen the sidebar and take the room of the items
+        search.set_max_width_chars(1);
+    }
+    let gallery = editor.gallery(&search, columns);
     gallery.set_size_request(width, -1);
     gallery.set_margin_top(margin);
     gallery.set_margin_bottom(margin);
@@ -252,9 +261,27 @@ fn gallery_size(place: &Place) -> (i32, i32) {
     let Some(screen) = place.monitor.as_ref().map(|monitor| monitor.geometry()) else {
         return (width, MARGIN);
     };
-    let room = screen.width() - place.width - place.right - 2 * MARGIN;
+    // The board has its own EDGE on both sides. In portrait each pixel counts for the gallery
+    let room = screen.width() - place.width - place.right - 3 * EDGE;
     let margin = ((screen.height() - height) / 2).max(MARGIN);
     (width.min(room).max(0), margin)
+}
+
+/// Items in one row of the gallery: fewer when the gallery is narrow (portrait)
+fn gallery_columns(width: i32) -> u32 {
+    ((width - GALLERY_SIDE) / GALLERY_ITEM).clamp(1, COLUMNS as i32) as u32
+}
+
+/// Name under a gallery item
+fn gallery_label(name: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(name)
+        .justify(gtk::Justification::Center)
+        .wrap(true)
+        .lines(2)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(12)
+        .build()
 }
 
 impl Editor {
@@ -773,7 +800,7 @@ impl Editor {
     }
 
     /// 왼쪽 판: 검색 칸과 분류, 분류마다의 항목, 완료
-    fn gallery(self: &Rc<Self>, search: &gtk::SearchEntry) -> gtk::Widget {
+    fn gallery(self: &Rc<Self>, search: &gtk::SearchEntry, columns: u32) -> gtk::Widget {
         let sidebar = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .css_classes(["cc-sidebar"])
@@ -829,7 +856,7 @@ impl Editor {
             .css_classes(["cc-gallery-list"])
             .build();
         for group in groups {
-            let section = self.section(group, &present);
+            let section = self.section(group, &present, columns);
             list.append(&section);
             self.sections.borrow_mut().push((group, section));
         }
@@ -872,7 +899,12 @@ impl Editor {
     }
 
     /// 분류 하나: 제목과 그 분류의 항목
-    fn section(self: &Rc<Self>, group: Group, present: &[&'static Control]) -> gtk::Box {
+    fn section(
+        self: &Rc<Self>,
+        group: Group,
+        present: &[&'static Control],
+        columns: u32,
+    ) -> gtk::Box {
         let section = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .css_classes(["cc-gallery-section"])
@@ -887,8 +919,8 @@ impl Editor {
         let grid = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .homogeneous(true)
-            .min_children_per_line(COLUMNS as u32)
-            .max_children_per_line(COLUMNS as u32)
+            .min_children_per_line(columns)
+            .max_children_per_line(columns)
             .build();
         for control in present.iter().filter(|control| control.group == group) {
             let entry = self.entry(control);
@@ -919,16 +951,7 @@ impl Editor {
             .orientation(gtk::Orientation::Vertical)
             .build();
         content.append(&circle);
-        content.append(
-            &gtk::Label::builder()
-                .label(&name)
-                .justify(gtk::Justification::Center)
-                .wrap(true)
-                .lines(2)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .max_width_chars(12)
-                .build(),
-        );
+        content.append(&gallery_label(&name));
         let button = gtk::Button::builder()
             .child(&content)
             .css_classes(["cc-gallery-item"])
@@ -1031,4 +1054,38 @@ fn index_at(placed: &[Placed], at: Slot) -> Option<usize> {
     let sizes: Vec<Size> = placed.iter().map(|item| item.size).collect();
     let slots: Vec<Slot> = placed.iter().map(|item| item.slot).collect();
     control_layout::index_at(&sizes, &slots, at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_narrow_gallery_has_fewer_columns() {
+        assert_eq!(gallery_columns(GALLERY_SIZE.0), 4);
+        assert_eq!(gallery_columns(430), 2);
+        assert_eq!(gallery_columns(0), 1);
+    }
+
+    /// Skips without a display
+    #[test]
+    fn the_names_of_the_gallery_fit() {
+        const TEST: &str = "control_editor::tests::the_names_of_the_gallery_fit";
+        if !control_tile::tests::in_own_process(TEST) {
+            return;
+        }
+        let cut = control_tile::tests::cut_names(|_, name| {
+            let label = gallery_label(name);
+            let button = gtk::Button::builder()
+                .child(&label)
+                .css_classes(["cc-gallery-item"])
+                .width_request(GALLERY_ITEM)
+                .halign(gtk::Align::Start)
+                .build();
+            // The cell gives the item its width; without one the button takes the natural width
+            label.set_max_width_chars(1);
+            vec![(button.upcast(), label)]
+        });
+        assert!(cut.is_empty(), "{cut:#?}");
+    }
 }

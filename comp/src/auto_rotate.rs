@@ -4,7 +4,7 @@
 //! The picture of the built-in screen turns with the device. iio-sensor-proxy (net.hadess.SensorProxy on the system
 //! bus) reads the accelerometer and tells which edge is up.
 //!
-//! - The picture follows the device while "Rotate Automatically" is on in System Settings and the built-in screen
+//! - The picture follows the device while "Auto Rotate" is on in System Settings and the built-in screen
 //!   shows its own picture: not off, not behind a closed lid, and not a mirror of another screen.
 //! - With a keyboard cover in use the device stands on it, so the picture goes back to the standard orientation and
 //!   stays there. A cover that is folded behind the screen (SW_TABLET_MODE) does not count.

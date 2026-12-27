@@ -123,7 +123,7 @@ power-duration = { $hours ->
 # Low battery notifications (20, 10, 5 %)
 power-low-title = Low Battery
 power-low-body = { $percent }% battery left. Connect the charger.
-power-low-critical-body = { $percent }% battery left. The tablet turns off at 2%. Save your work now and connect the charger.
+power-low-critical-body = { $percent }% left. The tablet turns off at 2%. Save your work and connect the charger.
 power-mode = Power Mode
 power-mode-low = Low Power Mode
 power-mode-automatic = Automatic
@@ -157,7 +157,7 @@ cc-unavailable = Unavailable
 cc-focus = Do Not Disturb
 cc-dark-mode = Dark Mode
 cc-auto-brightness = Automatic Brightness
-cc-auto-rotate = Rotate Automatically
+cc-auto-rotate = Auto Rotate
 cc-low-power = Low Power Mode
 cc-stay-awake = Stay Awake
 cc-display = Display

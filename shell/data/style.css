@@ -1132,9 +1132,10 @@ button.cc-control.small:checked:active,
   min-width: 140px;
 }
 
+/* 76px stay for the text, so that "Lock Screen" fits on one line. control_tile tests that no name is cut */
 .cc-control.medium > box {
-  padding: 0 var(--space-3);
-  border-spacing: 9px;
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border-spacing: var(--space-2);
 }
 
 .cc-control.large {
@@ -1173,7 +1174,7 @@ button.cc-control.small:checked:active,
 
 .cc-title {
   font-size: var(--text-callout);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .cc-status {

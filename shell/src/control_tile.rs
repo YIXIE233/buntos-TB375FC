@@ -422,3 +422,114 @@ pub fn add_menu(
     long_press.connect_end(move |_, _| ended());
     target.add_controller(long_press);
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::controls::CONTROLS;
+
+    /// GTK works only in the thread that started it, so each GTK test runs in its own process (as in popups).
+    /// Returns true inside that process
+    pub(crate) fn in_own_process(test: &str) -> bool {
+        const INSIDE: &str = "BUNT_SHELL_TEST_TILE_PROCESS";
+        if std::env::var_os(INSIDE).is_some() {
+            return true;
+        }
+        let name = test.rsplit("::").next().unwrap_or(test);
+        let log = std::env::temp_dir().join(format!(
+            "bunt-shell-tile-test-{}-{name}.log",
+            std::process::id()
+        ));
+        let file = std::fs::File::create(&log).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(INSIDE, "1")
+            .env("GSK_RENDERER", "cairo")
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .status()
+            .unwrap();
+        let output = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(&log);
+        assert!(status.success(), "{output}");
+        false
+    }
+
+    /// Shows the name of every control in every language with the style of the shell and returns the names that are cut
+    /// or broken inside a word. `build` gives the widget and the label with the name. Empty without a display or
+    /// without the interface font, because another font has other widths
+    pub(crate) fn cut_names(
+        build: impl Fn(&'static Control, &str) -> Vec<(gtk::Widget, gtk::Label)>,
+    ) -> Vec<String> {
+        if gtk::init().is_err() {
+            eprintln!("no display: skipping the test of the names");
+            return Vec::new();
+        }
+        crate::load_style();
+        let window = gtk::Window::new();
+        let families = window.pango_context().list_families();
+        if !families.iter().any(|family| family.name() == "Pretendard") {
+            eprintln!("no Pretendard: skipping the test of the names");
+            return Vec::new();
+        }
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        window.set_child(Some(&column));
+        let mut labels = Vec::new();
+        for (language, source) in crate::TRANSLATIONS {
+            let tr = Translations::from_source(language, source);
+            for control in &CONTROLS {
+                for (widget, label) in build(control, &tr.get(control.name)) {
+                    column.append(&widget);
+                    labels.push((language, label));
+                }
+            }
+        }
+        window.present();
+        let context = gtk::glib::MainContext::default();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while labels.iter().any(|(_, label)| label.width() == 0) {
+            assert!(std::time::Instant::now() < end, "the window did not open");
+            context.iteration(false);
+        }
+        let cut = labels
+            .iter()
+            .filter(|(_, label)| {
+                let (layout, text) = (label.layout(), label.text());
+                // A line may end only at a space, or between two Chinese characters
+                let broken = (1..layout.line_count()).any(|line| {
+                    let start = layout.line_readonly(line).unwrap().start_index() as usize;
+                    let before = text[..start].chars().next_back();
+                    before.is_some_and(|c| c != ' ' && !('\u{4e00}'..='\u{9fff}').contains(&c))
+                });
+                layout.is_ellipsized() || broken
+            })
+            .map(|(language, label)| format!("{language}: {} ({} px)", label.text(), label.width()))
+            .collect();
+        window.destroy();
+        cut
+    }
+
+    /// Skips without a display
+    #[test]
+    fn the_names_on_the_tiles_fit() {
+        if !in_own_process("control_tile::tests::the_names_on_the_tiles_fit") {
+            return;
+        }
+        let cut = cut_names(|control, name| {
+            [Size::Medium, Size::Large]
+                .into_iter()
+                .filter(|size| control.sizes.contains(size))
+                .filter_map(|size| {
+                    let button = gtk::Button::builder()
+                        .css_classes(["cc-control", size.name()])
+                        .halign(gtk::Align::Start)
+                        .build();
+                    let face = Face::fill(&button, size);
+                    face.show(&button, control.icon, name, Some("On"));
+                    Some((button.upcast(), face.title?))
+                })
+                .collect()
+        });
+        assert!(cut.is_empty(), "{cut:#?}");
+    }
+}
