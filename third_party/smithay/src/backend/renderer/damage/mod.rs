@@ -326,7 +326,50 @@ impl OutputDamageTracker {
         R: Renderer,
         R::TextureId: Texture,
     {
-        let clear_color = clear_color.into();
+        self.render_output_inner(renderer, framebuffer, age, elements, clear_color.into(), false)
+    }
+
+    /// Render this output like [`render_output`](OutputDamageTracker::render_output), but only if
+    /// something changed since the last time
+    ///
+    /// A buffer that is older than one frame lacks what changed since then, and
+    /// [`render_output`](OutputDamageTracker::render_output) repairs it also if nothing else changed. A caller that
+    /// shows the buffer of the last call would then show the same picture again from another buffer. This does not
+    /// touch `framebuffer` in that case and reports no damage. The next change repairs the older buffer too.
+    ///
+    /// Only for a caller that keeps showing the buffer of the last call. An `age` of `0` always renders.
+    #[instrument(level = "trace", parent = &self.span, skip(renderer, framebuffer, elements, clear_color))]
+    #[profiling::function]
+    pub fn render_output_if_changed<E, R>(
+        &mut self,
+        renderer: &mut R,
+        framebuffer: &mut R::Framebuffer<'_>,
+        age: usize,
+        elements: &[E],
+        clear_color: impl Into<Color32F>,
+    ) -> Result<RenderOutputResult<'_>, Error<R::Error>>
+    where
+        E: RenderElement<R>,
+        R: Renderer,
+        R::TextureId: Texture,
+    {
+        self.render_output_inner(renderer, framebuffer, age, elements, clear_color.into(), true)
+    }
+
+    fn render_output_inner<E, R>(
+        &mut self,
+        renderer: &mut R,
+        framebuffer: &mut R::Framebuffer<'_>,
+        age: usize,
+        elements: &[E],
+        clear_color: Color32F,
+        only_if_changed: bool,
+    ) -> Result<RenderOutputResult<'_>, Error<R::Error>>
+    where
+        E: RenderElement<R>,
+        R: Renderer,
+        R::TextureId: Texture,
+    {
         let (output_size, output_scale, output_transform) =
             std::convert::TryInto::<(Size<i32, Physical>, Scale<f64>, Transform)>::try_into(&self.mode)?;
 
@@ -349,6 +392,7 @@ impl OutputDamageTracker {
             output_geo,
             Some(clear_color),
             &mut render_elements,
+            only_if_changed,
         );
 
         if self.damage.is_empty() {
@@ -489,6 +533,7 @@ impl OutputDamageTracker {
             output_geo,
             self.last_state.clear_color,
             &mut render_elements,
+            false,
         );
 
         if self.damage.is_empty() {
@@ -509,6 +554,7 @@ impl OutputDamageTracker {
         output_geo: Rectangle<i32, Physical>,
         clear_color: Option<Color32F>,
         render_elements: &mut Vec<&'a E>,
+        only_if_changed: bool,
     ) -> RenderElementStates
     where
         E: Element,
@@ -683,6 +729,20 @@ impl OutputDamageTracker {
                 "Output geometry, transform or clear color changed, damaging whole output geometry");
             self.damage.clear();
             self.damage.push(output_geo);
+        }
+
+        // Without new damage the buffer of the last call has this picture already. The state stays as it is, so the
+        // ages of the buffers still fit to the old damage: a buffer that is not rendered is not submitted either
+        if only_if_changed
+            && age > 0
+            && !self
+                .damage
+                .iter()
+                .any(|rect| rect.intersection(output_geo).is_some())
+        {
+            trace!("nothing changed, leaving the older buffer as it is");
+            self.damage.clear();
+            return element_render_states;
         }
 
         // That is all completely new damage, which we need to store for subsequent renders

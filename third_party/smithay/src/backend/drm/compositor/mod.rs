@@ -1703,7 +1703,10 @@ where
 
         // Just reset any next state, this will put
         // any already acquired slot back to the swapchain
-        std::mem::drop(self.next_frame.take());
+        if self.next_frame.take().is_some() {
+            // The damage tracker takes that frame as shown, but nobody queued it
+            self.swapchain.reset_buffer_ages();
+        }
 
         // If a commit is pending we may still be able to just use a previous
         // state, but we want to queue a frame so we just fake the damage to
@@ -2239,9 +2242,28 @@ where
             let mut framebuffer = renderer
                 .bind(&mut dmabuf)
                 .map_err(|err| RenderFrameError::RenderFrame(OutputDamageTrackerError::Rendering(err)))?;
-            let render_res =
+            // If the screen shows the buffer of the last render, it has everything that did not change
+            // since. A frame that only brings an older buffer up to date would show the same picture
+            // again: a second refresh for each picture, which a variable refresh rate shows as an
+            // uneven pace
+            let shows_last_render = previous_state
+                .plane_buffer(self.surface.plane())
+                .is_some_and(|config| match &config.buffer {
+                    ScanoutBuffer::Swapchain(slot) => self.swapchain.is_latest(slot),
+                    _ => false,
+                });
+            let render_res = if allow_partial_update && shows_last_render {
+                self.damage_tracker.render_output_if_changed(
+                    renderer,
+                    &mut framebuffer,
+                    age,
+                    &elements,
+                    clear_color,
+                )
+            } else {
                 self.damage_tracker
-                    .render_output(renderer, &mut framebuffer, age, &elements, clear_color);
+                    .render_output(renderer, &mut framebuffer, age, &elements, clear_color)
+            };
 
             // restore the renderer debug flags
             renderer.set_debug_flags(renderer_debug_flags);
@@ -2559,6 +2581,12 @@ where
         user_data: Option<U>,
         flip: Result<(), crate::backend::drm::error::Error>,
     ) -> FrameResult<(), A, F> {
+        // The damage tracker takes the frame as shown, but the screen keeps the old one. Without this,
+        // the next call would find nothing new, and the lost picture would not come before the next change
+        if flip.is_err() {
+            self.swapchain.reset_buffer_ages();
+        }
+
         match flip {
             Ok(_) => {
                 if prepared_frame.kind == PreparedFrameKind::Full {

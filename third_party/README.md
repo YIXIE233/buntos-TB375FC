@@ -10,7 +10,7 @@
 ## smithay 0.7.0
 
 - 사본: `smithay/`는 crates.io의 smithay 0.7.0 그대로다(업스트림 커밋 a166cf4c94b5, `smithay/.cargo_vcs_info.json`). 레지스트리 표시 파일 `.cargo-ok`는 뺐고, 저장소의 무시 규칙에 걸리는 `Cargo.toml.orig`(`*.orig`)와 `Cargo.lock`(smithay의 `.gitignore`)은 커밋되지 않는다. 둘 다 빌드에 쓰이지 않는다. 라이선스는 MIT(`smithay/LICENSE.txt`)다.
-- 고침: `smithay-layer-ceil.patch`, `smithay-drm-damage-transform.patch`, `smithay-tablet-removed.patch`, `smithay-fence-shared-only.patch` 넷이다. 고칠 때는 사본에 바로 고치고 패치를 다시 만든다(레지스트리의 원본과 `diff -u`). 업스트림에서 가져온 고침은 업스트림 커밋의 패치 그대로 둔다.
+- 고침: `smithay-layer-ceil.patch`, `smithay-drm-damage-transform.patch`, `smithay-tablet-removed.patch`, `smithay-fence-shared-only.patch`, `smithay-one-flip-per-change.patch` 다섯이다. 고칠 때는 사본에 바로 고치고 패치를 다시 만든다(레지스트리의 원본과 `diff -u`). 업스트림에서 가져온 고침은 업스트림 커밋의 패치 그대로 둔다.
 - 까닭: layer-shell 표면을 놓는 `LayerMap`은 출력의 논리 크기를 반올림하고, 창을 놓는 `Space::output_geometry`는 올림한다. 물리 너비를 배율로 나눈 값이 정수가 아니면 layer 표면이 마지막 물리 픽셀 한 줄을 덮지 못한다. 업스트림 이슈 [Smithay/smithay#1650](https://github.com/Smithay/smithay/issues/1650)(2025-01-27, 고침 없음)과 같다.
   - 2026-11-30 TB375FC(2944×1840, 225%): 2944 ÷ 2.25 = 1308.4다. 배경화면과 메뉴 막대가 논리 1308(물리 2943)로 놓여, 오른쪽 끝 한 줄에 컴포지터의 그라데이션(위쪽이 파랑)이 보였다. 최대화한 창은 1309로 놓여 덮었다. 시험 VM(2944×1840, 225%, 그림 배경화면)에서 같게 재현했다.
 - 고친 뒤: `LayerMap`도 올림해 1309로 놓는다. 출력 밖으로 넘치는 1.25 물리 픽셀(1309 × 2.25 = 2945.25)은 잘려 보이지 않는다.
@@ -35,6 +35,16 @@
   - 2026-12-23 TB375FC: 앱을 스크롤할 때 컴포지터 CPU 시간의 39%가 `update_read`였다.
 - 고친 뒤: `EGLContext::is_shared()`일 때만 펜스를 둔다. 컴포지터는 컨텍스트를 하나만 만든다. 나누는 컨텍스트에서는 전과 같다.
 - 업그레이드: smithay를 올릴 때 업스트림의 `gles/mod.rs`가 펜스를 늘 두는지 보고, 그렇다면 다시 얹는다.
+
+### 바뀐 그림은 한 번만 내기 (`smithay-one-flip-per-change.patch`)
+
+- 까닭: 바뀐 것이 없어도 `OutputDamageTracker`는 나이가 2 이상인 버퍼에 지난 프레임의 손상을 다시 그린다. `DrmCompositor`는 그것을 새 프레임으로 보고, 화면에 있는 것과 같은 그림을 다른 버퍼로 한 번 더 낸다. 고정 주사율에서는 보이지 않지만, 가변 주사율에서는 그림 하나에 화면이 두 번 갱신된다.
+  - 2026-12-28 TB375FC: 초당 30번 바뀌는 창에서 화면이 60번 갱신되고, 간격이 8ms와 25ms로 번갈았다.
+- 고친 뒤: `DrmCompositor`는 마지막에 그린 버퍼가 화면에 떠 있으면(`Swapchain::is_latest`) `render_output_if_changed`로 그린다. 새 손상이 없으면 그리지도 내지도 않는다. 오래된 버퍼는 다음에 바뀔 때 함께 고친다. 직접 스캔아웃 뒤, 전체 갱신, 나이 0에서는 전과 같다. 다른 곳이 쓰는 `render_output`도 그대로다.
+- 플립이 실패하거나 그린 프레임을 내지 않고 버리면 버퍼 나이를 모두 0으로 돌려 다음에 전체를 그린다. 전에는 두 번째 그리기가 잃은 그림을 메울 때가 있었다.
+- 세션 잠금은 낸 프레임만 센다. 그래서 잠금이 기다리는 첫 프레임은 `comp/src/udev.rs`가 버퍼 나이를 0으로 돌려 꼭 내게 한다(`SessionLock::needs_frame`).
+- 시험: `comp/src/spare_buffer.rs`.
+- 업그레이드: 2026-12-28의 smithay master도 같다. 시험의 마지막 확인(고치기 전의 길은 두 번 낸다)이 깨지면 업스트림이 고친 것이므로 이 패치를 지운다.
 
 ## EVDI (DisplayLink 화면의 커널 모듈)
 

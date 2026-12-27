@@ -221,6 +221,13 @@ where
         }
     }
 
+    /// Whether the given buffer is the last one that was marked as [`submitted`](Self::submitted).
+    ///
+    /// Returns `false` after a reset of the buffers or of their ages.
+    pub fn is_latest(&self, slot: &Slot<A::Buffer>) -> bool {
+        slot.age() == 1 && self.slots.iter().any(|other| Arc::ptr_eq(&slot.0, other))
+    }
+
     /// Change the dimensions of newly returned buffers.
     ///
     /// Already obtained buffers are unaffected and will be cleaned up on drop.

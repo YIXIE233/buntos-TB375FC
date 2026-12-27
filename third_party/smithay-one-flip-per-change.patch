@@ -1,0 +1,173 @@
+--- a/src/backend/allocator/swapchain.rs
++++ b/src/backend/allocator/swapchain.rs
+@@ -221,6 +221,13 @@ where
+         }
+     }
+ 
++    /// Whether the given buffer is the last one that was marked as [`submitted`](Self::submitted).
++    ///
++    /// Returns `false` after a reset of the buffers or of their ages.
++    pub fn is_latest(&self, slot: &Slot<A::Buffer>) -> bool {
++        slot.age() == 1 && self.slots.iter().any(|other| Arc::ptr_eq(&slot.0, other))
++    }
++
+     /// Change the dimensions of newly returned buffers.
+     ///
+     /// Already obtained buffers are unaffected and will be cleaned up on drop.
+--- a/src/backend/drm/compositor/mod.rs
++++ b/src/backend/drm/compositor/mod.rs
+@@ -1703,7 +1703,10 @@ where
+ 
+         // Just reset any next state, this will put
+         // any already acquired slot back to the swapchain
+-        std::mem::drop(self.next_frame.take());
++        if self.next_frame.take().is_some() {
++            // The damage tracker takes that frame as shown, but nobody queued it
++            self.swapchain.reset_buffer_ages();
++        }
+ 
+         // If a commit is pending we may still be able to just use a previous
+         // state, but we want to queue a frame so we just fake the damage to
+@@ -2239,9 +2242,28 @@ where
+             let mut framebuffer = renderer
+                 .bind(&mut dmabuf)
+                 .map_err(|err| RenderFrameError::RenderFrame(OutputDamageTrackerError::Rendering(err)))?;
+-            let render_res =
++            // If the screen shows the buffer of the last render, it has everything that did not change
++            // since. A frame that only brings an older buffer up to date would show the same picture
++            // again: a second refresh for each picture, which a variable refresh rate shows as an
++            // uneven pace
++            let shows_last_render = previous_state
++                .plane_buffer(self.surface.plane())
++                .is_some_and(|config| match &config.buffer {
++                    ScanoutBuffer::Swapchain(slot) => self.swapchain.is_latest(slot),
++                    _ => false,
++                });
++            let render_res = if allow_partial_update && shows_last_render {
++                self.damage_tracker.render_output_if_changed(
++                    renderer,
++                    &mut framebuffer,
++                    age,
++                    &elements,
++                    clear_color,
++                )
++            } else {
+                 self.damage_tracker
+-                    .render_output(renderer, &mut framebuffer, age, &elements, clear_color);
++                    .render_output(renderer, &mut framebuffer, age, &elements, clear_color)
++            };
+ 
+             // restore the renderer debug flags
+             renderer.set_debug_flags(renderer_debug_flags);
+@@ -2559,6 +2581,12 @@ where
+         user_data: Option<U>,
+         flip: Result<(), crate::backend::drm::error::Error>,
+     ) -> FrameResult<(), A, F> {
++        // The damage tracker takes the frame as shown, but the screen keeps the old one. Without this,
++        // the next call would find nothing new, and the lost picture would not come before the next change
++        if flip.is_err() {
++            self.swapchain.reset_buffer_ages();
++        }
++
+         match flip {
+             Ok(_) => {
+                 if prepared_frame.kind == PreparedFrameKind::Full {
+--- a/src/backend/renderer/damage/mod.rs
++++ b/src/backend/renderer/damage/mod.rs
+@@ -326,7 +326,50 @@ impl OutputDamageTracker {
+         R: Renderer,
+         R::TextureId: Texture,
+     {
+-        let clear_color = clear_color.into();
++        self.render_output_inner(renderer, framebuffer, age, elements, clear_color.into(), false)
++    }
++
++    /// Render this output like [`render_output`](OutputDamageTracker::render_output), but only if
++    /// something changed since the last time
++    ///
++    /// A buffer that is older than one frame lacks what changed since then, and
++    /// [`render_output`](OutputDamageTracker::render_output) repairs it also if nothing else changed. A caller that
++    /// shows the buffer of the last call would then show the same picture again from another buffer. This does not
++    /// touch `framebuffer` in that case and reports no damage. The next change repairs the older buffer too.
++    ///
++    /// Only for a caller that keeps showing the buffer of the last call. An `age` of `0` always renders.
++    #[instrument(level = "trace", parent = &self.span, skip(renderer, framebuffer, elements, clear_color))]
++    #[profiling::function]
++    pub fn render_output_if_changed<E, R>(
++        &mut self,
++        renderer: &mut R,
++        framebuffer: &mut R::Framebuffer<'_>,
++        age: usize,
++        elements: &[E],
++        clear_color: impl Into<Color32F>,
++    ) -> Result<RenderOutputResult<'_>, Error<R::Error>>
++    where
++        E: RenderElement<R>,
++        R: Renderer,
++        R::TextureId: Texture,
++    {
++        self.render_output_inner(renderer, framebuffer, age, elements, clear_color.into(), true)
++    }
++
++    fn render_output_inner<E, R>(
++        &mut self,
++        renderer: &mut R,
++        framebuffer: &mut R::Framebuffer<'_>,
++        age: usize,
++        elements: &[E],
++        clear_color: Color32F,
++        only_if_changed: bool,
++    ) -> Result<RenderOutputResult<'_>, Error<R::Error>>
++    where
++        E: RenderElement<R>,
++        R: Renderer,
++        R::TextureId: Texture,
++    {
+         let (output_size, output_scale, output_transform) =
+             std::convert::TryInto::<(Size<i32, Physical>, Scale<f64>, Transform)>::try_into(&self.mode)?;
+ 
+@@ -349,6 +392,7 @@ impl OutputDamageTracker {
+             output_geo,
+             Some(clear_color),
+             &mut render_elements,
++            only_if_changed,
+         );
+ 
+         if self.damage.is_empty() {
+@@ -489,6 +533,7 @@ impl OutputDamageTracker {
+             output_geo,
+             self.last_state.clear_color,
+             &mut render_elements,
++            false,
+         );
+ 
+         if self.damage.is_empty() {
+@@ -509,6 +554,7 @@ impl OutputDamageTracker {
+         output_geo: Rectangle<i32, Physical>,
+         clear_color: Option<Color32F>,
+         render_elements: &mut Vec<&'a E>,
++        only_if_changed: bool,
+     ) -> RenderElementStates
+     where
+         E: Element,
+@@ -685,6 +731,20 @@ impl OutputDamageTracker {
+             self.damage.push(output_geo);
+         }
+ 
++        // Without new damage the buffer of the last call has this picture already. The state stays as it is, so the
++        // ages of the buffers still fit to the old damage: a buffer that is not rendered is not submitted either
++        if only_if_changed
++            && age > 0
++            && !self
++                .damage
++                .iter()
++                .any(|rect| rect.intersection(output_geo).is_some())
++        {
++            trace!("nothing changed, leaving the older buffer as it is");
++            self.damage.clear();
++            return element_render_states;
++        }
++
+         // That is all completely new damage, which we need to store for subsequent renders
+         let mut new_damage = self.damage.clone();
+         new_damage.shrink_to_fit();

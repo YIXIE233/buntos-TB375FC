@@ -48,6 +48,8 @@ mod render;
 mod screenshot;
 mod shmdiff;
 mod shortcuts;
+#[cfg(test)]
+mod spare_buffer;
 mod state;
 #[cfg(test)]
 mod testing;

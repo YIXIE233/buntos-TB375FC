@@ -121,6 +121,10 @@ struct Locked {
 }
 
 impl Locked {
+    fn waits_for_frame(&self, output: &str, with_lock_screen: bool) -> bool {
+        !self.blanked.contains(output) || (with_lock_screen && !self.shown.contains(output))
+    }
+
     /// 그 화면의 살아 있는 잠금 표면
     fn surface_on(&self, output: &Output) -> Option<&LockSurface> {
         self.surfaces
@@ -232,6 +236,18 @@ impl SessionLock {
     /// 텍스처(mirror.rs)가 어떤 장면을 담는지 적어 두고, 복제본이 그것을 낸 뒤 잠금 확인이 복제본도 센다
     pub fn drawing_lock_screen(&self, output: &Output) -> Option<bool> {
         self.locked.as_ref()?.drawing.get(&output.name()).copied()
+    }
+
+    /// The lock still waits for a frame of this locked scene on that output: the first one, or the first one with the
+    /// lock screen. The scene can be the same as the picture on the screen (locked again right after an unlock), and
+    /// a frame without a change is not queued, so the caller has to force this one. `with_lock_screen` is what
+    /// `drawing_lock_screen` gives
+    pub fn needs_frame(&self, output: &Output, with_lock_screen: Option<bool>) -> bool {
+        let (Some(locked), Some(with_lock_screen)) = (self.locked.as_ref(), with_lock_screen)
+        else {
+            return false;
+        };
+        locked.waits_for_frame(&output.name(), with_lock_screen)
     }
 
     /// 그 화면의 잠금 표면에 프레임 알림을 보낸다 (udev.rs의 render_output)
@@ -866,6 +882,29 @@ mod tests {
         ] {
             assert!(!runs_while_locked(builtin), "{builtin:?}");
         }
+    }
+
+    /// A frame without a change is not queued, so the lock forces the frames that it counts, and only those
+    #[test]
+    fn a_lock_waits_for_the_first_blank_and_the_first_lock_screen_frame() {
+        let mut locked = Locked {
+            since: Instant::now(),
+            lock: None,
+            confirmed: false,
+            pending: None,
+            surfaces: Vec::new(),
+            blanked: HashSet::new(),
+            shown: HashSet::new(),
+            drawing: HashMap::new(),
+            previous_focus: None,
+        };
+        assert!(locked.waits_for_frame("DSI-1", false));
+        locked.blanked.insert("DSI-1".into());
+        assert!(!locked.waits_for_frame("DSI-1", false));
+        assert!(locked.waits_for_frame("DSI-1", true));
+        locked.shown.insert("DSI-1".into());
+        assert!(!locked.waits_for_frame("DSI-1", true));
+        assert!(locked.waits_for_frame("HDMI-A-1", false));
     }
 
     #[test]

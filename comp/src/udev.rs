@@ -3121,6 +3121,10 @@ impl BuntState {
         surface.first_frame_deadline = None;
         let output = surface.output.clone();
         let interval = surface.frame_interval(rendering.cpu_composited);
+        // As in render_output: the lock counts only frames that were queued
+        if self.session_lock.needs_frame(&output, locked) {
+            surface.compositor.reset_buffer_ages();
+        }
         let elements = [Elements::Mirror(element)];
         // 원본과 같은 셰이더로 그린다 (texture_shader.rs: Panfrost에서 큰 텍스처 좌표의 정밀도)
         let elements = texture_shader::precise(renderer, &elements);
@@ -3810,6 +3814,11 @@ impl BuntState {
         let locked = lock_scene.is_some();
         // 미러 텍스처가 어떤 장면을 담는지 (잠금 확인이 복제본까지 세게 한다, session_lock.rs)
         let mirror_lock = self.session_lock.drawing_lock_screen(&output);
+        // Buffers without an age are always drawn and queued (third_party/smithay-one-flip-per-change.patch)
+        let force_lock_frame = self.session_lock.needs_frame(&output, mirror_lock);
+        if force_lock_frame {
+            surface.compositor.reset_buffer_ages();
+        }
         elements.extend(lock_scene.into_iter().flatten());
         // 최소화 효과 (minimize.rs): 창과 막대 위. 잠긴 동안에는 그리지 않는다
         if !locked {
@@ -3948,7 +3957,7 @@ impl BuntState {
             if let Some(capture) = &mut surface.mirror {
                 let scene: Vec<&Elements> = elements.iter().collect();
                 match capture.draw(renderer, &scene, CLEAR_COLOR, mirror_lock) {
-                    Ok(changed) => mirrored = changed,
+                    Ok(changed) => mirrored = changed || force_lock_frame,
                     Err(err) => {
                         // 다음 프레임에 텍스처를 새로 만든다
                         tracing::warn!("failed to draw the mirrored scene: {err}");
