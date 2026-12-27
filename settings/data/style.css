@@ -745,13 +745,13 @@ window.touch list.settings-group > row {
   min-height: 28px;
 }
 
-/* 스위치: 그림은 그대로, 위아래 11px·좌우 3px의 투명한 테두리로 누를 영역 44px 이상. 음수 여백으로 자리는 그대로라
+/* 스위치: 그림은 그대로, 사방 11px의 투명한 테두리로 누를 영역 44px 이상. 음수 여백으로 자리는 그대로라
  * 줄의 높이가 바뀌지 않고, 위아래로 넓힌 영역은 44px 줄의 남는 자리와 안쪽 여백에 들어간다 */
+/* All four borders are equal: GTK (seen in 4.22) mixes up the axes when it takes unequal borders off the radius, and
+ * draws the ends as points */
 window.touch switch {
-  margin: -11px -3px;
+  margin: -11px;
   border: 11px solid transparent;
-  border-left-width: 3px;
-  border-right-width: 3px;
   background-clip: padding-box;
 }
 
