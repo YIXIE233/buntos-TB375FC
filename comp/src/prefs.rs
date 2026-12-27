@@ -118,7 +118,12 @@ pub struct TouchpadPrefs {
     pub tap_to_click: bool,
     pub secondary_click: SecondaryClick,
     pub speed: f64,
+    /// Scrolling with two fingers, apart from the wheel of a mouse. 1.0 sends the distance of libinput
+    pub scroll_speed: f64,
 }
+
+/// The scroll speeds that a trackpad can have. The distance of libinput is the fastest one
+pub const TOUCHPAD_SCROLL_SPEEDS: std::ops::RangeInclusive<f64> = 0.1..=1.0;
 
 impl Default for TouchpadPrefs {
     /// 탭하여 클릭하기는 macOS(기본 꺼짐)와 달리 켠다. 키보드 덮개의 트랙패드를 두고 사용자가
@@ -128,6 +133,7 @@ impl Default for TouchpadPrefs {
             tap_to_click: true,
             secondary_click: SecondaryClick::TwoFingers,
             speed: 0.0,
+            scroll_speed: 0.5,
         }
     }
 }
@@ -477,6 +483,7 @@ mod tests {
                 tap_to_click: false,
                 secondary_click: SecondaryClick::BottomRight,
                 speed: 0.5,
+                scroll_speed: 0.3,
             }),
             ..Prefs::default()
         };
@@ -494,6 +501,8 @@ mod tests {
             })
         );
         assert!(TouchpadPrefs::default().tap_to_click);
+        // A file from before the scroll speed gets the default too
+        assert_eq!(partial.touchpad.unwrap().scroll_speed, 0.5);
     }
 
     #[test]

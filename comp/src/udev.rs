@@ -3334,7 +3334,9 @@ impl BuntState {
 
     /// 시스템 설정이 트랙패드 설정을 바꿨다. 다음 로그인에도 쓴다. 자연스러운 스크롤은 마우스와 같은
     /// 값이라 마우스 설정에도 쓴다(macOS와 같다)
-    pub fn set_touchpad_prefs(&mut self, prefs: TouchpadPrefs, natural_scroll: bool) {
+    /// SetTouchpad has no scroll speed, so that one stays as it is
+    pub fn set_touchpad_prefs(&mut self, mut prefs: TouchpadPrefs, natural_scroll: bool) {
+        prefs.scroll_speed = self.touchpad_prefs().scroll_speed;
         let mut pointer = self.pointer_prefs();
         pointer.natural_scroll = natural_scroll;
         self.prefs.pointer = Some(pointer);
@@ -3348,6 +3350,18 @@ impl BuntState {
             prefs.speed,
             natural_scroll
         );
+    }
+
+    /// System Settings changed the scroll speed of the trackpad. on_axis (input.rs) uses it from the next event on
+    pub fn set_touchpad_scroll_speed(&mut self, scroll_speed: f64) {
+        let prefs = TouchpadPrefs {
+            scroll_speed,
+            ..self.touchpad_prefs()
+        };
+        self.prefs.touchpad = Some(prefs);
+        self.prefs.save();
+        self.dbus.update(|snapshot| snapshot.touchpad = prefs);
+        tracing::info!("touchpad: scroll speed {scroll_speed}");
     }
 
     /// 마우스와 트랙패드 설정을 연결된 장치와 커서에 쓴다

@@ -2690,6 +2690,7 @@ impl BuntState {
                 prefs,
                 natural_scroll,
             } => self.set_touchpad_prefs(prefs, natural_scroll),
+            Request::TouchpadScrollSpeed(speed) => self.set_touchpad_scroll_speed(speed),
             Request::Gestures(prefs) => self.set_gesture_prefs(prefs),
             Request::ShowAgentTerminal => self.show_agent_terminal(),
             Request::AgentTerminal(prefs) => self.set_agent_terminal_prefs(prefs),

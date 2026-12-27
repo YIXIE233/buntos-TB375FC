@@ -32,6 +32,8 @@ const ICON: &str = "input-touchpad-symbolic";
 
 /// 이동 속도 눈금 (libinput 가속, 가운데가 기본). 마우스 페이지와 같다
 const SPEEDS: [f64; 9] = [-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0];
+/// The scroll speeds. The fastest is the distance of libinput, the default is half of it (TouchpadPrefs in the compositor)
+const SCROLL_SPEEDS: [f64; 10] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
 /// 드롭다운 항목 순서대로 보조 클릭의 컴포지터 이름과 Fluent 메시지 ID
 const SECONDARY: [(&str, &str); 2] = [
     ("two-fingers", "trackpad-secondary-two-fingers"),
@@ -61,6 +63,9 @@ struct TrackpadPage {
     secondary: gtk::DropDown,
     tap: gtk::Switch,
     natural: gtk::Switch,
+    /// GetTouchpadScrollSpeed and SetTouchpadScrollSpeed
+    scroll: gtk::Scale,
+    scroll_debounce: Debounce,
     gestures: Gestures,
     /// 연결된 트랙패드가 없을 때만 보이는 안내
     missing: gtk::ListBox,
@@ -186,6 +191,13 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         Some(&tr.get("trackpad-natural-scroll-description")),
     );
     scroll.append(&row);
+    let scroll_speed = widgets::step_scale(SCROLL_SPEEDS.len());
+    scroll.append(&widgets::slider_row(
+        &tr.get("mouse-scroll-speed"),
+        &scroll_speed,
+        &tr.get("mouse-slow"),
+        &tr.get("mouse-fast"),
+    ));
     let (row, pinch) = widgets::switch_row(
         &tr.get("trackpad-zoom"),
         Some(&tr.get("trackpad-zoom-description")),
@@ -233,6 +245,8 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         secondary: secondary.clone(),
         tap: tap.clone(),
         natural: natural.clone(),
+        scroll: scroll_speed.clone(),
+        scroll_debounce: Debounce::default(),
         gestures: Gestures {
             pinch: pinch.clone(),
             touch_screen: touch_screen.clone(),
@@ -247,6 +261,7 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
     });
     page.set_available(false);
     page.gestures.set_available(false);
+    page.scroll.set_sensitive(false);
 
     let weak = Rc::downgrade(&page);
     speed.connect_change_value(move |scale, _, value| {
@@ -254,6 +269,14 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         scale.set_value(value.round());
         if let Some(page) = weak.upgrade() {
             page.schedule_apply();
+        }
+        glib::Propagation::Stop
+    });
+    let weak = Rc::downgrade(&page);
+    scroll_speed.connect_change_value(move |scale, _, value| {
+        scale.set_value(value.round());
+        if let Some(page) = weak.upgrade() {
+            page.schedule_scroll_speed();
         }
         glib::Propagation::Stop
     });
@@ -327,6 +350,7 @@ impl TrackpadPage {
         let compositor = Remote::new(&bus, COMPOSITOR, COMPOSITOR_PATH);
         self.compositor.replace(Some(compositor.clone()));
         self.refresh_settings(&compositor).await;
+        self.refresh_scroll_speed(&compositor).await;
         self.refresh_gestures(&compositor).await;
         self.refresh_devices().await;
     }
@@ -360,6 +384,20 @@ impl TrackpadPage {
             self.natural.upcast_ref(),
         ] {
             widget.set_sensitive(available);
+        }
+    }
+
+    /// A compositor without GetTouchpadScrollSpeed (not restarted after an update) leaves the slider grey
+    async fn refresh_scroll_speed(&self, compositor: &Remote) {
+        let reply = compositor
+            .call(COMPOSITOR_INTERFACE, "GetTouchpadScrollSpeed", None)
+            .await;
+        let speed = reply
+            .ok()
+            .and_then(|reply| reply.child_value(0).get::<f64>());
+        self.scroll.set_sensitive(speed.is_some());
+        if let Some(speed) = speed {
+            self.scroll.set_value(nearest(&SCROLL_SPEEDS, speed) as f64);
         }
     }
 
@@ -427,6 +465,28 @@ impl TrackpadPage {
             glib::spawn_future_local(async move {
                 if let Err(err) = compositor
                     .call(COMPOSITOR_INTERFACE, "SetGestures", Some(args))
+                    .await
+                {
+                    page.context
+                        .notify_error("trackpad-error", dbus::message(&err));
+                }
+            });
+        });
+    }
+
+    fn schedule_scroll_speed(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.scroll_debounce.run(APPLY_DELAY, move || {
+            let Some(page) = weak.upgrade() else {
+                return;
+            };
+            let Some(compositor) = page.compositor.borrow().clone() else {
+                return;
+            };
+            let args = (step(&SCROLL_SPEEDS, &page.scroll),).to_variant();
+            glib::spawn_future_local(async move {
+                if let Err(err) = compositor
+                    .call(COMPOSITOR_INTERFACE, "SetTouchpadScrollSpeed", Some(args))
                     .await
                 {
                     page.context
@@ -519,5 +579,6 @@ mod tests {
         assert_eq!(nearest(&SPEEDS, 0.1), 4);
         assert_eq!(nearest(&SPEEDS, -1.0), 0);
         assert_eq!(nearest(&SPEEDS, 0.9), 8);
+        assert_eq!(nearest(&SCROLL_SPEEDS, 0.5), 4);
     }
 }

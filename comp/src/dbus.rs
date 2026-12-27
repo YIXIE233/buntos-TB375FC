@@ -35,7 +35,7 @@ use crate::{
     panels::{Autohide, Panels},
     prefs::{
         AgentTerminalPrefs, GesturePrefs, PointerPrefs, SecondaryClick, SidewaysAction,
-        TouchpadPrefs, VerticalAction,
+        TOUCHPAD_SCROLL_SPEEDS, TouchpadPrefs, VerticalAction,
     },
     recording,
     session::SessionRequest,
@@ -623,6 +623,8 @@ pub enum Request {
         prefs: TouchpadPrefs,
         natural_scroll: bool,
     },
+    /// The scroll speed of the trackpad
+    TouchpadScrollSpeed(f64),
     /// Pinch and the swipes with three fingers (gestures.rs)
     Gestures(GesturePrefs),
     /// The agent terminal comes down (agent_terminal.rs)
@@ -2035,9 +2037,26 @@ impl Api {
                 tap_to_click,
                 secondary_click,
                 speed,
+                // The request keeps the speed that is set (set_touchpad_prefs)
+                ..TouchpadPrefs::default()
             },
             natural_scroll,
         })
+    }
+
+    /// The scroll speed of the trackpad, a factor. The wheel of a mouse has its own (GetPointer)
+    fn get_touchpad_scroll_speed(&self) -> f64 {
+        self.snapshot.lock().unwrap().touchpad.scroll_speed
+    }
+
+    /// Change the scroll speed of the trackpad. It stays for the next login
+    fn set_touchpad_scroll_speed(&self, speed: f64) -> fdo::Result<()> {
+        if !TOUCHPAD_SCROLL_SPEEDS.contains(&speed) {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "scroll speed must be {TOUCHPAD_SCROLL_SPEEDS:?} (got {speed})"
+            )));
+        }
+        self.request(Request::TouchpadScrollSpeed(speed))
     }
 
     /// Gestures: (pinch on the trackpad goes to apps, the swipes also work on the touch screen, what a swipe with three
@@ -3193,6 +3212,16 @@ mod tests {
                 ..
             })
         ));
+
+        // The scroll speed of the trackpad: the default, a change, and nothing faster than libinput
+        let speed = proxy.call::<_, _, f64>("GetTouchpadScrollSpeed", &());
+        assert_eq!(speed.unwrap(), 0.5);
+        let set = |speed: f64| proxy.call::<_, _, ()>("SetTouchpadScrollSpeed", &(speed,));
+        set(1.0).unwrap();
+        assert!(matches!(next(), Request::TouchpadScrollSpeed(speed) if speed == 1.0));
+        for wrong in [0.0, 1.1, f64::NAN] {
+            assert!(set(wrong).is_err(), "{wrong}");
+        }
 
         // The agent terminal: the defaults, a change, and the swipe from the menu bar
         let (command, folder) = proxy

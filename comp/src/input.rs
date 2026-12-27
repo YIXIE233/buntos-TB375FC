@@ -947,8 +947,12 @@ impl BuntState {
             return;
         }
         let source = event.source();
-        // 시스템 설정의 스크롤 속도 (배수)
-        let speed = self.pointer_prefs().scroll_speed;
+        // 시스템 설정의 스크롤 속도 (배수). Only a trackpad scrolls with fingers; it has its own speed
+        let speed = if source == AxisSource::Finger {
+            self.touchpad_prefs().scroll_speed
+        } else {
+            self.pointer_prefs().scroll_speed
+        };
         let amount = |axis: Axis| {
             event
                 .amount(axis)
