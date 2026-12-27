@@ -213,27 +213,94 @@ fn main() {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum A11yAction {
+    None,
+    EnableAndMark,
+    DisableAndUnmark,
+    ClearStaleMarker,
+}
+
+fn decide_a11y_action(
+    any_client_enabled: bool,
+    currently_enabled: bool,
+    marker_exists: bool,
+) -> A11yAction {
+    match (any_client_enabled, currently_enabled, marker_exists) {
+        (true, false, _) => A11yAction::EnableAndMark,
+        (true, true, _) => A11yAction::None,
+        (false, true, true) => A11yAction::DisableAndUnmark,
+        (false, false, true) => A11yAction::ClearStaleMarker,
+        (false, _, false) => A11yAction::None,
+    }
+}
+
+fn a11y_marker_path() -> Option<PathBuf> {
+    if let Ok(state_home) = std::env::var("XDG_STATE_HOME")
+        && !state_home.is_empty()
+    {
+        return Some(PathBuf::from(state_home).join("buntos/agent-enabled-a11y"));
+    }
+    let home = std::env::var("HOME").ok()?;
+    if home.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(home).join(".local/state/buntos/agent-enabled-a11y"))
+}
+
 /// `buntd-agent --prepare-session`: 사용자가 허용한 AI가 있으면 접근성을 켜고 끝난다. 컴포지터가 세션을
 /// 열 때 실행한다(comp.toml의 session.startup). Chromium·Electron 앱은 뜰 때만 접근성이 켜졌는지 보므로,
-/// 데몬이 첫 요청 때 켜면 그 전에 뜬 앱은 다시 띄울 때까지 트리를 내놓지 않는다. 데몬 자체를 로그인 때
-/// 띄우지 않는 것은 그때는 아직 세션 환경(WAYLAND_DISPLAY, LANG)이 없어 데몬이 연 앱이 화면에 붙지
-/// 못하기 때문이다
+/// 데몬이 첫 요청 때 켜면 그 전에 뜬 앱은 다시 띄울 때까지 트리를 내놓지 않는다. 반대로 허용한 AI를 모두
+/// 끄면 에이전트가 켜 둔 접근성도 다시 꺼서, Chromium·Electron·Firefox가 빈 접근성 트리를 만들지 않게 한다.
+/// 사람이 직접 켠 접근성은 표식 파일이 없으므로 건드리지 않는다
 fn prepare_session() {
-    if !Policy::load().clients.iter().any(|client| client.enabled) {
+    let any_enabled = Policy::load().clients.iter().any(|client| client.enabled);
+    let marker = a11y_marker_path();
+    let marker_exists = marker.as_ref().is_some_and(|path| path.exists());
+    if !any_enabled && !marker_exists {
         return;
     }
-    let enable = async {
+    let sync = async {
         let session = zbus::Connection::session().await?;
-        atspi::enable_accessibility(&session).await
+        let currently_enabled = atspi::accessibility_enabled(&session).await.unwrap_or(false);
+        let action = decide_a11y_action(any_enabled, currently_enabled, marker_exists);
+        match action {
+            A11yAction::None => {}
+            A11yAction::EnableAndMark => {
+                atspi::set_accessibility(&session, true).await?;
+                if let Some(path) = &marker {
+                    if let Some(parent) = path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let _ = fs::write(path, b"1\n");
+                }
+            }
+            A11yAction::DisableAndUnmark => {
+                atspi::set_accessibility(&session, false).await?;
+                if let Some(path) = &marker {
+                    let _ = fs::remove_file(path);
+                }
+            }
+            A11yAction::ClearStaleMarker => {
+                if let Some(path) = &marker {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        Ok::<A11yAction, zbus::Error>(action)
     };
     // 버스가 끝내 답하지 않아도 남아 있지 않는다
     let timeout = async_io::Timer::after(PREPARE_WAIT);
-    match async_io::block_on(select(std::pin::pin!(enable), timeout)) {
-        Either::Left((Ok(()), _)) => {
+    match async_io::block_on(select(std::pin::pin!(sync), timeout)) {
+        Either::Left((Ok(A11yAction::EnableAndMark), _)) => {
             tracing::info!("turned on accessibility for the apps of this session")
         }
-        Either::Left((Err(err), _)) => tracing::warn!("cannot turn on accessibility: {err}"),
-        Either::Right(_) => tracing::warn!("cannot turn on accessibility: the bus did not answer"),
+        Either::Left((Ok(A11yAction::DisableAndUnmark), _)) => {
+            tracing::info!("turned off agent-enabled accessibility (no AI clients enabled)")
+        }
+        Either::Left((Ok(_), _)) => {}
+        Either::Left((Err(err), _)) => tracing::warn!("cannot update accessibility: {err}"),
+        Either::Right(_) => tracing::warn!("cannot update accessibility: the bus did not answer"),
     }
 }
 
@@ -5063,5 +5130,17 @@ mod tests {
             took >= SCROLL_LIMIT && took <= SCROLL_LIMIT + 2 * call + SCROLL_PAUSE,
             "{took:?}"
         );
+    }
+
+    #[test]
+    fn a11y_marker_disables_only_what_the_agent_turned_on() {
+        assert_eq!(decide_a11y_action(true, false, false), A11yAction::EnableAndMark);
+        assert_eq!(decide_a11y_action(true, true, false), A11yAction::None);
+        assert_eq!(decide_a11y_action(true, true, true), A11yAction::None);
+        assert_eq!(decide_a11y_action(false, true, true), A11yAction::DisableAndUnmark);
+        assert_eq!(decide_a11y_action(false, false, true), A11yAction::ClearStaleMarker);
+        // User-enabled accessibility without agent marker is never turned off.
+        assert_eq!(decide_a11y_action(false, true, false), A11yAction::None);
+        assert_eq!(decide_a11y_action(false, false, false), A11yAction::None);
     }
 }

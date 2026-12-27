@@ -271,21 +271,40 @@ fn retry_after(message: &str) -> Option<u64> {
     })
 }
 
-/// 보조 기술이 있다고 알린다 (org.a11y.Status.IsEnabled). Chromium·Electron·Firefox·Qt 앱은 이것을
+/// 현재 세션에 접근성(org.a11y.Status.IsEnabled)이 켜져 있는지 읽는다
+pub async fn accessibility_enabled(session: &Connection) -> zbus::Result<bool> {
+    let reply = session
+        .call_method(
+            Some("org.a11y.Bus"),
+            "/org/a11y/bus",
+            Some(PROPERTIES),
+            "Get",
+            &("org.a11y.Status", "IsEnabled"),
+        )
+        .await?;
+    let value: OwnedValue = reply.body().deserialize()?;
+    bool::try_from(value).map_err(zbus::Error::from)
+}
+
+/// 보조 기술이 있다고 알리거나 끈다 (org.a11y.Status.IsEnabled). Chromium·Electron·Firefox·Qt 앱은 이것을
 /// 보고서야 트리를 내놓는다(GTK4는 늘 내놓는다). Chromium·Electron은 뜰 때 한 번만 읽고 바뀌어도 듣지
 /// 않으므로, 이미 떠 있던 앱은 다시 띄워야 따른다. at-spi-bus-launcher는 이 값을 GSettings의
-/// toolkit-accessibility에 적어 다음 로그인에도 켜 둔다
-pub async fn enable_accessibility(session: &Connection) -> zbus::Result<()> {
+/// toolkit-accessibility에 적어 다음 로그인에도 유지한다
+pub async fn set_accessibility(session: &Connection, enabled: bool) -> zbus::Result<()> {
     session
         .call_method(
             Some("org.a11y.Bus"),
             "/org/a11y/bus",
             Some(PROPERTIES),
             "Set",
-            &("org.a11y.Status", "IsEnabled", Value::from(true)),
+            &("org.a11y.Status", "IsEnabled", Value::from(enabled)),
         )
         .await?;
     Ok(())
+}
+
+pub async fn enable_accessibility(session: &Connection) -> zbus::Result<()> {
+    set_accessibility(session, true).await
 }
 
 impl A11y {
