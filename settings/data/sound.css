@@ -28,7 +28,7 @@ row.segmented-row {
 }
 
 .segmented > button:checked {
-  background: var(--knob);
+  background: var(--segment-on);
   box-shadow: var(--shadow-control);
 }
 

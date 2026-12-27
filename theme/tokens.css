@@ -99,6 +99,8 @@
   --menubar-solid: #000000;
   /* 스위치·막대 손잡이 */
   --knob: #ffffff;
+  /* The chosen part of a segmented control, under --label */
+  --segment-on: #ffffff;
 
   /* 그림자 */
   --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.18);
@@ -183,6 +185,7 @@
   --hover: rgba(255, 255, 255, 0.08);
   --pressed: rgba(255, 255, 255, 0.14);
   --control-bg: rgba(255, 255, 255, 0.14);
+  --segment-on: rgb(110, 110, 116);
 
   --glass: rgba(36, 36, 40, 0.6);
   --glass-strong: rgba(40, 40, 44, 0.8);
