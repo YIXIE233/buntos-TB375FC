@@ -5,16 +5,18 @@
 # 고친 upowerd를 꾸러미로 만든다. PPS 충전기로 직충전하는 동안 USB 포트 전원의 online은 2다(Online Programmable,
 # 커널의 Documentation/ABI/testing/sysfs-class-power). UPower 1.91.5는 이 값을 불리언 속성에 그대로 넣고, GLib은
 # 값을 버리면서도 notify를 보낸다. UPower는 그때마다 충전기가 바뀐 것으로 보아 충전 속도를 10초 동안 0으로 두므로
-# 직충전 내내 남은 시간이 나오지 않는다. 패치는 0이 아니면 연결된 것으로 읽는다.
+# 직충전 내내 남은 시간이 나오지 않는다. 패치 0001은 0이 아니면 연결된 것으로 읽는다.
+# 패치 0002는 배터리 남은 시간을 낼 때 소비 전력을 평균한다(KDE PowerDevil과 같은 식). UPower는 남은 양을 마지막에
+# 읽은 소비 전력 하나로 나누므로, 잠깐 바쁠 때마다 시간이 몇 시간씩 뛴다.
 # Debian의 upower는 그대로 두고 데몬만 /opt/upower에 넣어 systemd drop-in으로 띄운다. 꾸러미를 지우면 Debian의
-# 데몬으로 돌아간다. UPower에 이 고침이 들어오면 이 폴더와 mkosi.conf의 buntos-upower를 지운다.
+# 데몬으로 돌아간다. UPower에 두 고침이 모두 들어오면 이 폴더와 mkosi.conf의 buntos-upower를 지운다.
 # 이미지와 같은 Debian 스냅숏(image/mkosi.conf의 Snapshot=)의 컨테이너에서 Debian 소스를 그대로 빌드한다.
 # 사용법: bsp/lenovo-tb375fc/upower/build.sh   (빌드 VM에서)
 # 출력: ~/buntos-build/tb375fc/upower-deb/buntos-upower_<판>_arm64.deb (mkosi.conf의 PackageDirectories)
 set -euo pipefail
 
 debian_version=1.91.5-1
-package_version=$debian_version+buntos1
+package_version=$debian_version+buntos2
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
@@ -120,9 +122,9 @@ Priority: optional
 Installed-Size: $size
 Depends: upower (>= $DEBIAN_VERSION), $depends
 Description: UPower daemon that accepts a programmable USB PD supply
- upowerd $DEBIAN_VERSION with a fix for the online value 2 of a PPS supply, in
- /opt/upower, started through a systemd drop-in instead of the daemon of the
- upower package.
+ upowerd $DEBIAN_VERSION with a fix for the online value 2 of a PPS supply and
+ an average of the rate for the time to empty, in /opt/upower, started through
+ a systemd drop-in instead of the daemon of the upower package.
 CONTROL
 rm -f /out/buntos-upower_*.deb
 dpkg-deb --root-owner-group --build "$pkg" "/out/buntos-upower_${PACKAGE_VERSION}_arm64.deb" >/dev/null

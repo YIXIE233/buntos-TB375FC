@@ -1,0 +1,106 @@
+From: buntOS contributors
+Subject: [PATCH] daemon: average the rate for the time to empty
+
+The time to empty of the display device is the energy that is left divided by
+the last reading of the rate. With a load that changes from one moment to the
+next, as on a tablet, the time jumps by hours at each update.
+
+Average the rate with the filter that KDE's PowerDevil uses for the same value:
+the weight of a reading is 0.5 % for each second since the last one, for at
+most a minute. After five minutes about 80 % of a change has come through, and
+updates in between, for example from a uevent, do not count more. The average
+is kept while the battery charges, so the first time after that is not one
+reading either.
+
+Only the time to empty of the display device changes. The energy rate, the
+time to full, and the batteries themselves stay as they are read.
+
+The new test fails without the change: the time drops from 8 to 2 hours at
+the first reading of a peak.
+---
+--- a/src/linux/integration-test.py
++++ b/src/linux/integration-test.py
+@@ -477,6 +477,47 @@
+         )
+         self.stop_daemon()
+ 
++    def test_time_to_empty_is_averaged(self):
++        """a short peak of the rate moves the time to empty only a little"""
++
++        bat0 = self.testbed.add_device(
++            "power_supply",
++            "BAT0",
++            None,
++            [
++                "type",
++                "Battery",
++                "present",
++                "1",
++                "status",
++                "Discharging",
++                "charge_full",
++                "10000000",
++                "charge_full_design",
++                "11000000",
++                "charge_now",
++                "8000000",
++                "current_now",
++                "1000000",
++                "voltage_now",
++                "12000000",
++            ],
++            [],
++        )
++
++        self.start_daemon()
++        self.assertEqual(self.get_dbus_display_property("TimeToEmpty"), 8 * 3600)
++
++        self.testbed.set_attribute(bat0, "current_now", "4000000")
++        self.testbed.uevent(bat0, "change")
++        time.sleep(2)
++
++        # The rate stays what was read. The time would be 2 hours without the average
++        self.assertAlmostEqual(self.get_dbus_display_property("EnergyRate"), 48.0)
++        self.assertGreater(self.get_dbus_display_property("TimeToEmpty"), 6 * 3600)
++        self.assertLess(self.get_dbus_display_property("TimeToEmpty"), 8 * 3600)
++        self.stop_daemon()
++
+     def test_props_online_programmable_ac(self):
+         """line power reporting Online Programmable, as a USB PD PPS supply does"""
+ 
+--- a/src/up-daemon.c
++++ b/src/up-daemon.c
+@@ -62,6 +62,8 @@
+ 	gdouble			 energy_rate;
+ 	gint64			 time_to_empty;
+ 	gint64			 time_to_full;
++	gdouble			 smooth_rate;
++	gint64			 smooth_rate_us;
+ 
+ 	/* Composite keyboard backlight properties */
+ 	UpDeviceKbdBacklight	*display_kbd_backlight_device;
+@@ -312,9 +314,21 @@
+ 	/* calculate a quick and dirty time remaining value
+ 	 * NOTE: Keep in sync with per-battery estimation code! */
+ 	if (energy_rate_total > 0) {
+-		if (state_total == UP_DEVICE_STATE_DISCHARGING)
+-			time_to_empty_total = SECONDS_PER_HOUR * (energy_total / energy_rate_total);
+-		else if (state_total == UP_DEVICE_STATE_CHARGING)
++		if (state_total == UP_DEVICE_STATE_DISCHARGING) {
++			/* One reading of the rate says little about the next hours, so
++			 * average it, with the filter of KDE's PowerDevil. The weight
++			 * follows the time since the last reading, so that extra updates
++			 * do not count more. The average is kept over a charge. */
++			gint64 now = g_get_monotonic_time ();
++			gdouble dt = MIN (60, (now - daemon->priv->smooth_rate_us) / (gdouble) G_USEC_PER_SEC);
++
++			if (daemon->priv->smooth_rate <= 0)
++				daemon->priv->smooth_rate = energy_rate_total;
++			else
++				daemon->priv->smooth_rate += 0.005 * dt * (energy_rate_total - daemon->priv->smooth_rate);
++			daemon->priv->smooth_rate_us = now;
++			time_to_empty_total = SECONDS_PER_HOUR * (energy_total / daemon->priv->smooth_rate);
++		} else if (state_total == UP_DEVICE_STATE_CHARGING)
+ 			time_to_full_total = SECONDS_PER_HOUR * ((energy_full_total - energy_total) / energy_rate_total);
+ 	}
+ 
