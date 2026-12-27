@@ -50,6 +50,8 @@ mod shmdiff;
 mod shortcuts;
 #[cfg(test)]
 mod spare_buffer;
+// How the workspaces and the overview get to their place
+mod spring;
 mod state;
 #[cfg(test)]
 mod testing;

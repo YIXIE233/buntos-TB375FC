@@ -36,6 +36,7 @@ use crate::{
     grabs::{MoveSurfaceGrab, TouchMoveSurfaceGrab},
     render::{self, SpaceElement},
     screenshot,
+    spring::Spring,
     state::BuntState,
     windows::Hidden,
 };
@@ -46,7 +47,6 @@ pub const FEWEST: u32 = 1;
 pub const MOST: u32 = 3;
 pub const DEFAULT: u32 = FEWEST;
 
-const SLIDE: Duration = Duration::from_millis(280);
 /// How far a swipe has to come until the other workspace stays, as a part of the width of the screen
 const STAYS_AT: f64 = 0.35;
 /// A swipe that is still fast goes on in the mind of the person: it counts as if it moved for this long
@@ -67,8 +67,6 @@ pub struct Workspaces {
 struct Slide {
     /// The workspace next to the current one. None beyond the first and the last
     other: Option<u32>,
-    /// Where the current workspace is at `since`. 0 is its place
-    from: f64,
     motion: Motion,
     /// Windows that belong to the current workspace and do not slide
     carried: Vec<Window>,
@@ -77,12 +75,14 @@ struct Slide {
 enum Motion {
     /// The fingers hold it
     Held {
-        /// Where the current workspace was when the fingers took it
+        /// Where the current workspace was when the fingers took it. 0 is its place
         start: f64,
+        /// Where it is now
+        at: f64,
         trail: Vec<(Instant, f64)>,
     },
     /// Goes to its place
-    Free { since: Instant },
+    Free(Spring),
 }
 
 impl Default for Workspaces {
@@ -142,18 +142,25 @@ pub fn note(trail: &mut Vec<(Instant, f64)>, now: Instant, at: f64) {
 }
 
 impl Slide {
+    /// Where the current workspace is
     fn at(&self, now: Instant) -> f64 {
         match &self.motion {
-            Motion::Held { .. } => self.from,
-            Motion::Free { since } => {
-                let t = now.saturating_duration_since(*since).as_secs_f64() / SLIDE.as_secs_f64();
-                self.from * (1.0 - t.min(1.0)).powi(3)
-            }
+            Motion::Held { at, .. } => *at,
+            Motion::Free(spring) => spring.left(now),
+        }
+    }
+
+    /// How fast it moves, in widths in a second
+    fn speed(&self, now: Instant) -> f64 {
+        match &self.motion {
+            Motion::Held { trail, .. } if self.other.is_none() => speed(trail, now) * RESISTANCE,
+            Motion::Held { trail, .. } => speed(trail, now),
+            Motion::Free(spring) => spring.speed(now),
         }
     }
 
     fn arrived(&self, now: Instant) -> bool {
-        matches!(self.motion, Motion::Free { since } if now.saturating_duration_since(since) >= SLIDE)
+        matches!(self.motion, Motion::Free(spring) if spring.arrived(now))
     }
 }
 
@@ -184,15 +191,17 @@ impl Workspaces {
             .is_some_and(|slide| matches!(slide.motion, Motion::Held { .. }))
     }
 
-    /// Goes to `to`. What is on the screen now stays in its place and starts to move from there
+    /// Goes to `to`. What is on the screen now stays in its place and moves on from there, as fast as it was
     fn go(&mut self, to: u32, carried: Vec<Window>, now: Instant) {
         let left = self.current;
-        let at = self.slide.as_ref().map_or(0.0, |slide| slide.at(now));
+        let (at, speed) = self
+            .slide
+            .as_ref()
+            .map_or((0.0, 0.0), |slide| (slide.at(now), slide.speed(now)));
         self.current = to;
         self.slide = Some(Slide {
             other: Some(left),
-            from: at + side(left, to),
-            motion: Motion::Free { since: now },
+            motion: Motion::Free(Spring::new(at + side(left, to), speed, now)),
             carried,
         });
     }
@@ -200,16 +209,15 @@ impl Workspaces {
     fn hold(&mut self, moved: f64, now: Instant) {
         let at = self.slide.as_ref().map_or(0.0, |slide| slide.at(now));
         let (start, mut trail) = match self.slide.take().map(|slide| slide.motion) {
-            Some(Motion::Held { start, trail }) => (start, trail),
+            Some(Motion::Held { start, trail, .. }) => (start, trail),
             // From here on the speed counts: a quick swipe has only one or two reports
             _ => (at, vec![(now, at)]),
         };
-        let (other, from) = pulled(self.current, self.count, start + moved);
+        let (other, at) = pulled(self.current, self.count, start + moved);
         note(&mut trail, now, start + moved);
         self.slide = Some(Slide {
             other,
-            from,
-            motion: Motion::Held { start, trail },
+            motion: Motion::Held { start, at, trail },
             carried: Vec::new(),
         });
     }
@@ -217,11 +225,12 @@ impl Workspaces {
     /// The fingers lift. The workspace to go to, if the swipe came far enough; else the current one goes back
     fn release(&mut self, now: Instant) -> Option<u32> {
         let slide = self.slide.as_mut()?;
-        let Motion::Held { trail, .. } = &slide.motion else {
+        if !matches!(slide.motion, Motion::Held { .. }) {
             return None;
-        };
-        let next = slide.other.filter(|_| stays(slide.from, speed(trail, now)));
-        slide.motion = Motion::Free { since: now };
+        }
+        let (at, speed) = (slide.at(now), slide.speed(now));
+        let next = slide.other.filter(|_| stays(at, speed));
+        slide.motion = Motion::Free(Spring::new(at, speed, now));
         next
     }
 }
@@ -231,7 +240,7 @@ pub struct Scene {
     /// Windows that the space draws in their place, and that are drawn here instead
     moving: HashSet<Id>,
     /// Each window with the place of its surface on this screen
-    windows: Vec<(Window, Point<i32, Logical>)>,
+    windows: Vec<(Window, Point<f64, Logical>)>,
 }
 
 /// Takes the windows that slide out of what the space drew, and puts them and the windows of the other workspace over the
@@ -495,7 +504,7 @@ impl BuntState {
         self.workspaces
             .slide
             .as_ref()
-            .is_some_and(|slide| matches!(slide.motion, Motion::Free { .. }))
+            .is_some_and(|slide| matches!(slide.motion, Motion::Free(_)))
     }
 
     /// What to draw on this screen in place of the windows of the space, while the workspaces slide
@@ -508,10 +517,11 @@ impl BuntState {
             let surface = location - window.geometry().loc;
             let mut area = window.bbox_with_popups();
             area.loc += surface;
-            let by = Point::from(((at * f64::from(screen.size.w)).round() as i32, 0));
+            // Not rounded: at a scale like 2.25 whole logical pixels would be steps of 2 or 3 on the last slow part
+            let by = Point::from((at * f64::from(screen.size.w), 0.0));
             screen
                 .overlaps(area)
-                .then(|| (window.clone(), surface - screen.loc + by))
+                .then(|| (window.clone(), (surface - screen.loc).to_f64() + by))
         };
         let mut moving = HashSet::new();
         let mut windows = Vec::new();
@@ -551,6 +561,9 @@ impl BuntState {
 mod tests {
     use super::*;
 
+    /// Each slide is over after this
+    const LATER: Duration = Duration::from_secs(1);
+
     #[test]
     fn two_workspaces_are_on_the_screen_during_a_slide() {
         let now = Instant::now();
@@ -562,7 +575,7 @@ mod tests {
         workspaces.go(1, Vec::new(), now);
         assert!(!workspaces.held());
         assert_eq!(workspaces.shown(now), [(1, 0.75), (0, -0.25)]);
-        assert_eq!(workspaces.shown(now + SLIDE)[0], (1, 0.0));
+        assert_eq!(workspaces.shown(now + LATER)[0], (1, 0.0));
     }
 
     #[test]
@@ -611,8 +624,37 @@ mod tests {
         assert_eq!(slide.at(lift), 0.5);
         assert_eq!(slide.at(lift) + side(1, slide.other.unwrap()), -0.5);
         assert!(!slide.arrived(lift));
-        assert_eq!(slide.at(lift + SLIDE), 0.0);
-        assert!(slide.arrived(lift + SLIDE));
+        assert_eq!(slide.at(lift + LATER), 0.0);
+        assert!(slide.arrived(lift + LATER));
+    }
+
+    #[test]
+    fn the_windows_keep_the_speed_of_the_fingers() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        for (per_ms, next) in [(-0.001, None), (-0.01, Some(1))] {
+            let mut spaces = Workspaces::new(Some(3));
+            for time in 0..=60 {
+                spaces.hold(per_ms * time as f64, start + ms(time));
+            }
+            let lift = start + ms(60);
+            let before = spaces.slide.as_ref().unwrap().at(lift);
+            assert_eq!(spaces.release(lift), next);
+            if let Some(next) = next {
+                spaces.go(next, Vec::new(), lift);
+            }
+            let slide = spaces.slide.as_ref().unwrap();
+            let moved = slide.at(lift) - f64::from(next.unwrap_or(0)) - before;
+            assert!(moved.abs() < 1e-9, "{moved}");
+            let speed = slide.speed(lift) / 1000.0;
+            assert!((speed - per_ms).abs() < 1e-9, "{speed} {per_ms}");
+        }
+        // Past the last one the windows follow only a little, and so does their speed
+        let mut spaces = Workspaces::new(Some(1));
+        spaces.hold(0.0, start);
+        spaces.hold(0.1, start + ms(50));
+        let speed = spaces.slide.as_ref().unwrap().speed(start + ms(50));
+        assert!((speed - 2.0 * RESISTANCE).abs() < 1e-9, "{speed}");
     }
 
     #[test]
@@ -624,7 +666,7 @@ mod tests {
         assert_eq!(spaces.release(lift), None);
         assert_eq!(spaces.current, 0);
         assert_eq!(spaces.slide.as_ref().unwrap().at(lift), -0.2);
-        assert_eq!(spaces.slide.as_ref().unwrap().at(lift + SLIDE), 0.0);
+        assert_eq!(spaces.slide.as_ref().unwrap().at(lift + LATER), 0.0);
         // A second lift does nothing
         assert_eq!(spaces.release(lift), None);
     }
@@ -634,7 +676,7 @@ mod tests {
         let start = Instant::now();
         let mut spaces = Workspaces::new(Some(3));
         spaces.go(1, Vec::new(), start);
-        let now = start + SLIDE / 4;
+        let now = start + Duration::from_millis(70);
         let at = spaces.slide.as_ref().unwrap().at(now);
         assert!(at > 0.1 && at < 1.0);
         spaces.hold(0.0, now);

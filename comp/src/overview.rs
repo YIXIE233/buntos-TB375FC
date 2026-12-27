@@ -30,6 +30,7 @@ use crate::{
     panels::Bar,
     screenshot,
     shortcuts::Builtin,
+    spring::Spring,
     state::BuntState,
     toplevels::title_and_app_id,
     windows::Hidden,
@@ -38,7 +39,6 @@ use crate::{
 
 type Rect = Rectangle<f64, Logical>;
 
-const OPEN: Duration = Duration::from_millis(300);
 /// A window goes to another place because the others changed
 const MOVE: Duration = Duration::from_millis(260);
 /// A swipe that is still fast goes on in the mind of the person, as with the workspaces
@@ -99,25 +99,37 @@ enum Motion {
         at: f64,
         trail: Vec<(Instant, f64)>,
     },
-    Free {
-        from: f64,
-        open: bool,
-        since: Instant,
-    },
+    /// Goes to the overview or back to the desktop
+    Free { open: bool, spring: Spring },
 }
 
 impl Motion {
     fn at(&self, now: Instant) -> f64 {
         match self {
             Self::Held { at, .. } => *at,
-            Self::Free { from, open, since } => {
-                lerp(*from, f64::from(u8::from(*open)), eased(*since, now, OPEN))
-            }
+            Self::Free { open, spring } => f64::from(u8::from(*open)) + spring.left(now),
+        }
+    }
+
+    /// Whole ways in a second
+    fn speed(&self, now: Instant) -> f64 {
+        match self {
+            Self::Held { trail, .. } => workspaces::speed(trail, now),
+            Self::Free { spring, .. } => spring.speed(now),
+        }
+    }
+
+    /// The fingers lift, or a click or a key opens or closes it. It moves on as fast as it was
+    fn go(&self, open: bool, now: Instant) -> Self {
+        let left = self.at(now) - f64::from(u8::from(open));
+        Self::Free {
+            open,
+            spring: Spring::new(left, self.speed(now), now),
         }
     }
 
     fn arrived(&self, now: Instant) -> bool {
-        matches!(self, Self::Free { since, .. } if now.saturating_duration_since(*since) >= OPEN)
+        matches!(self, Self::Free { spring, .. } if spring.arrived(now))
     }
 }
 
@@ -476,20 +488,16 @@ impl BuntState {
     /// The fingers lift. `cancel`: the swipe does not count
     pub(crate) fn release_overview(&mut self, cancel: bool) {
         let now = Instant::now();
-        let Some(Motion::Held { start, at, trail }) = &self.overview.motion else {
+        let Some(motion @ Motion::Held { start, at, .. }) = &self.overview.motion else {
             return;
         };
         let open = if cancel {
             *start > 0.5
         } else {
-            opens(*start, *at, workspaces::speed(trail, now))
+            opens(*start, *at, motion.speed(now))
         };
         if open {
-            self.overview.motion = Some(Motion::Free {
-                from: *at,
-                open,
-                since: now,
-            });
+            self.overview.motion = Some(motion.go(true, now));
             self.overview_changed();
         } else {
             self.close_overview();
@@ -513,11 +521,11 @@ impl BuntState {
             return;
         }
         let now = Instant::now();
-        self.overview.motion = Some(Motion::Free {
-            from: self.overview.open(now),
-            open: false,
-            since: now,
-        });
+        self.overview.motion = self
+            .overview
+            .motion
+            .as_ref()
+            .map(|motion| motion.go(false, now));
         // A window that was dragged goes back from where it is
         self.drop_dragged(now);
         self.overview.press = None;
@@ -1242,21 +1250,26 @@ mod tests {
     #[test]
     fn it_opens_and_closes_from_where_it_is() {
         let now = Instant::now();
-        let opening = Motion::Free {
-            from: 0.4,
-            open: true,
-            since: now,
-        };
+        let ms = Duration::from_millis;
+        let opening = Motion::Held {
+            start: 0.0,
+            at: 0.4,
+            trail: vec![(now - ms(50), 0.3), (now, 0.4)],
+        }
+        .go(true, now);
         assert_eq!(opening.at(now), 0.4);
-        assert!(opening.at(now + OPEN / 2) > 0.7);
-        assert_eq!(opening.at(now + OPEN), 1.0);
-        assert!(!opening.arrived(now + OPEN / 2) && opening.arrived(now + OPEN));
-        let closing = Motion::Free {
-            from: 1.0,
-            open: false,
-            since: now,
-        };
-        assert_eq!(closing.at(now + OPEN), 0.0);
+        // As fast as the fingers were
+        assert!((opening.speed(now) - 2.0).abs() < 1e-6);
+        assert!(opening.at(now + ms(100)) > 0.7 && !opening.arrived(now + ms(100)));
+        assert!(opening.arrived(now + ms(700)));
+        assert!((opening.at(now + ms(700)) - 1.0).abs() < 1e-3);
+        // A click while it still opens
+        let later = now + ms(50);
+        let closing = opening.go(false, later);
+        assert!((closing.at(later) - opening.at(later)).abs() < 1e-9);
+        assert!((closing.speed(later) - opening.speed(later)).abs() < 1e-9);
+        let closing = closing.go(false, later);
+        assert!(closing.at(now + ms(800)) < 1e-3 && closing.arrived(now + ms(800)));
         let mut overview = Overview::default();
         assert!(!overview.wanted());
         overview.motion = Some(closing);

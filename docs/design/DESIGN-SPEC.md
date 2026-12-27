@@ -1030,12 +1030,12 @@ macOS 26 시스템 설정을 따른다. 코드는 `settings/src/window.rs`(틀),
 **Workspaces.** A fixed number of places for windows, next to each other (`comp/src/workspaces.rs`). All screens show the same one. A login starts on the first.
 - There is one at first, and then the desktop is as without them: no dots, and the swipe and the keys below stay with the app. Three at most, because ⇧⌘4 and ⇧⌘5 take a screenshot.
 - Ways to go there: the swipe, a click in the menu bar (section 4), and ⌘1 to ⌘3. ⇧⌘1 to ⇧⌘3 move the window in front with its dialogs, and the person goes with it, as in Omarchy. A window that is dragged while the workspace changes comes along. The shortcuts are off at first, because apps get these keys as Ctrl shortcuts.
-- Only the windows slide, for 280ms. The wallpaper, the bars and the agent terminal stay. The other workspace counts at once, so a quick click goes to the right window.
+- Only the windows slide. When the fingers lift, the windows go on at the speed of the fingers and get slower until they are at their place, without a swing (`comp/src/spring.rs`). Without fingers they start softly; most of the way takes about 250ms. The wallpaper, the bars and the agent terminal stay. The other workspace counts at once, so a quick click goes to the right window.
 - The Dock and ⌘⇥ show the apps of all workspaces. An app on another workspace brings its workspace with it. A minimized window comes back on the one that is shown.
 - A new dialog goes to the workspace of its window. If there are fewer workspaces than before, the windows of those that went away move to the last one.
 
 **Overview.** All windows of a workspace next to each other, on the dark wallpaper (`comp/src/overview.rs`, `overview_scene.rs`). A swipe up or down opens it, if System Settings > Trackpad says so (section 9). The menu bar and the Dock stay and work.
-- The windows follow the fingers: on the touch screen 30% of its height is the whole way, on the trackpad about 2cm. A quick, short swipe is enough. Lifted fingers let it open or go back, from the place and the speed. Without fingers it takes 300ms.
+- The windows follow the fingers: on the touch screen 30% of its height is the whole way, on the trackpad about 2cm. A quick, short swipe is enough. Lifted fingers let it open or go back, from the place and the speed, with the same spring as the workspaces.
 - A window is never larger than 80% of its size. Under each one are the icon and the name of its app, or the title if the app has more than one window here. Minimized windows stay in the Dock.
 - From two workspaces on, a row at the top shows each as a picture of 13.9% of the screen, with its number; the one that is shown has a white ring. With one there is no row, and the windows use the space.
 - A click or a tap on a window brings it to the front and closes the overview. On a workspace it goes there and closes. On an empty place, Escape and a swipe with three fingers, up or down, close it.
