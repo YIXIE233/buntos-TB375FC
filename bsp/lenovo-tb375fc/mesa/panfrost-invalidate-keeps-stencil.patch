@@ -1,0 +1,25 @@
+panfrost: keep the stencil of a batch that waits when the buffer is invalidated
+
+glInvalidateFramebuffer() marked the stencil as constant at once. If a frame was split into two batches, the
+second one was submitted after that, and its stencil was cleared, not preloaded. All of its stencil tests failed:
+Google Maps in Chromium lost water and roads in single frames. Not in upstream Mesa on 2026-12-29.
+
+diff --git a/src/gallium/drivers/panfrost/pan_resource.c b/src/gallium/drivers/panfrost/pan_resource.c
+index 4893705..918298e 100644
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -2452,7 +2452,13 @@ panfrost_invalidate_resource(struct pipe_context *pctx,
+       return;
+    }
+ 
+-   rsrc->constant_stencil = true;
++   /* The contents are undefined from now on, but a batch that is not submitted
++    * yet can still need the stencil of an earlier batch. With constant_stencil
++    * set, panfrost_batch_submit() would clear the stencil of that batch in
++    * place of a preload, and its stencil tests would fail.
++    */
++   if (!panfrost_any_batch_reads_rsrc(ctx, rsrc))
++      rsrc->constant_stencil = true;
+ 
+    /* Handle the glInvalidateFramebuffer case */
+    if (batch->key.zsbuf.texture == prsrc)

@@ -15,7 +15,7 @@ set -euo pipefail
 
 version=26.3.0-rc3
 sha256=3600c01f11439628d0a85de5ed9cb76f297d13e9783cdeecb91aa685055c9942
-package_version=26.3.0~rc3-1
+package_version=26.3.0~rc3-2
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
@@ -94,6 +94,9 @@ if [[ ! -f $tarball ]]; then
 fi
 echo "$sha256  $tarball" | sha256sum -c -
 
+rm -f "$work"/*.patch
+cp "$here"/*.patch "$work/"
+
 # shellcheck disable=SC2016 # 컨테이너 안의 bash가 펼친다
 docker run --rm --volume "$work:/work" --volume "$out:/out" --workdir /work \
 	--env VERSION="$version" --env PACKAGE_VERSION="$package_version" --env CPU_FLAGS="$cpu_flags" \
@@ -101,6 +104,7 @@ docker run --rm --volume "$work:/work" --volume "$out:/out" --workdir /work \
 rm -rf "mesa-$VERSION" pkg
 tar --no-same-owner -xf "mesa-$VERSION.tar.xz"
 cd "mesa-$VERSION"
+for p in ../*.patch; do patch -p1 --fuzz=0 <"$p"; done
 meson setup build --prefix=/opt/mesa --libdir=lib --buildtype=release \
 	-Dgallium-drivers=panfrost,llvmpipe -Dvulkan-drivers=panfrost -Dplatforms=wayland -Dglx=disabled \
 	-Dgbm=enabled -Degl=enabled -Dgles2=enabled -Dglvnd=enabled -Dllvm=enabled -Dmesa-clc=auto -Dvideo-codecs= \
