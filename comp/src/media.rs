@@ -18,6 +18,11 @@
 //! would go off only gets dark: the backlight is off, the display hardware runs on ([`Media::needs_display`], `set_dark`
 //! in udev.rs). That costs power, so all other players let the screen go off.
 //!
+//! In a sleep the display must go off, or the memory and VCORE stay on for all of it: 61 mA instead of 12 (TB375FC,
+//! 2026-12-28). The programs are frozen then, so a player that is only paused starts no decoder
+//! ([`Media::needs_display_asleep`]). A decoder that still runs gets some time to stop before the sleep (idle.rs):
+//! Helium lets it go 10 s after a pause.
+//!
 //! The media keys of a keyboard or a headset go to the player that plays, or to the last one that did, also while the
 //! screen is locked or off ([`Media::control`]). The lock screen has buttons for the same (greeter/src/lock/media.rs).
 //! So music can be paused without the password, and the device then sleeps.
@@ -48,6 +53,7 @@ const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const BUS: &str = "org.freedesktop.DBus";
+const VIDEO_DEVICES: &str = "/sys/class/video4linux";
 
 /// Names after [`PREFIX`] that are no players of this device: playerctld repeats the last player, KDE Connect shows
 /// the players of a phone
@@ -170,9 +176,24 @@ impl Media {
     /// Whether the built-in screen must only get dark and not go off, because the hardware decoder runs or can start
     pub fn needs_display(&self) -> bool {
         needs_display(
-            decoder(Path::new("/sys/class/video4linux")),
+            decoder(Path::new(VIDEO_DEVICES)),
             self.known.decodes_later.load(Ordering::Relaxed),
         )
+    }
+
+    /// The same for a sleep. A player that was paused stays paused after the wake-up, but one that plays goes on at
+    /// once, maybe before the screen is on
+    pub fn needs_display_asleep(&self) -> bool {
+        needs_display(
+            decoder(Path::new(VIDEO_DEVICES)),
+            self.known.decodes_later.load(Ordering::Relaxed)
+                && self.known.playing.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Whether a program has the hardware decoder now, also for a video that was paused a moment ago
+    pub fn decoder_runs(&self) -> bool {
+        decoder(Path::new(VIDEO_DEVICES)) == Decoder::Running
     }
 
     /// Whether a media key has a player to go to. Without one it goes to the app as any key
@@ -225,7 +246,7 @@ enum Decoder {
     Running,
 }
 
-/// Looks in `root` (/sys/class/video4linux) for the decoder of the TB375FC (patch 0222). Its driver holds the power
+/// Looks in `root` ([`VIDEO_DEVICES`]) for the decoder of the TB375FC (patch 0222). Its driver holds the power
 /// for as long as a program decodes
 fn decoder(root: &Path) -> Decoder {
     let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();

@@ -54,6 +54,8 @@ pub const TICK: Duration = Duration::from_secs(1);
 /// How long to wait before asking for sleep again after a refusal. A program can hold a block for hours
 /// (a download, an agent at work); the device must sleep soon after the block goes away
 pub const SLEEP_RETRY: Duration = Duration::from_secs(60);
+/// A sleep waits this long at most for the hardware video decoder to stop. Helium keeps it for 10 s after a pause
+pub const DECODER_WAIT: Duration = Duration::from_secs(20);
 
 /// 깨운 뒤 전원 키를 logind에 돌려주기까지 기다리는 시간. 깨운 누름을 logind가 늦게 읽어도 잠들지 않게 한다
 pub const POWER_KEY_GRACE: Duration = Duration::from_millis(1500);
@@ -211,6 +213,17 @@ pub fn should_sleep(
     on_battery && !inhibited && !requested && now.saturating_duration_since(last_input) >= timeout
 }
 
+/// Whether the sleep waits because the hardware video decoder still runs. While it does, the display must stay on, and
+/// that costs more in a sleep than these seconds in the dark. `since` is when the wait began. A video that goes on, one
+/// without sound for example, does not hold the sleep up for good
+pub fn waits_for_decoder(since: &mut Option<Instant>, runs: bool, now: Instant) -> bool {
+    if !runs {
+        *since = None;
+        return false;
+    }
+    now.saturating_duration_since(*since.get_or_insert(now)) < DECODER_WAIT
+}
+
 /// Whether a refused request for sleep can be made again
 pub fn sleep_retry_due(refused_at: Option<Instant>, now: Instant) -> bool {
     refused_at.is_some_and(|at| now.saturating_duration_since(at) >= SLEEP_RETRY)
@@ -302,6 +315,8 @@ pub struct Idle {
     pub blanked: bool,
     /// The built-in screen is dark, but not off: only its backlight is off (media.rs)
     pub dark: bool,
+    /// It was dark before this sleep, and went off for it
+    pub dark_before_sleep: bool,
     /// 화면을 깨운 손가락. 이 손가락의 이벤트는 앱에 보내지 않는다
     pub swallowed: HashSet<TouchSlot>,
     /// idle-inhibit으로 끄지 말라는 창
@@ -310,6 +325,8 @@ pub struct Idle {
     pub sleep_requested: bool,
     /// When logind refused that request. Cleared by input
     pub sleep_refused_at: Option<Instant>,
+    /// Since when a sleep waits for the hardware video decoder
+    pub decoder_wait: Option<Instant>,
     /// The power key asked for sleep, so the time without input and the charger do not matter
     pub sleep_by_key: bool,
     /// The screen came on during music (media.rs). While it stays locked and nobody touches it, it goes off again
@@ -369,10 +386,12 @@ impl Default for Idle {
             last_input: Instant::now(),
             blanked: false,
             dark: false,
+            dark_before_sleep: false,
             swallowed: HashSet::new(),
             inhibitors: Vec::new(),
             sleep_requested: false,
             sleep_refused_at: None,
+            decoder_wait: None,
             sleep_by_key: false,
             peek: false,
             power_key_timer: None,
@@ -432,6 +451,24 @@ delegate_idle_inhibit!(BuntState);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sleep_waits_for_the_decoder_but_not_for_good() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut since = None;
+        assert!(!waits_for_decoder(&mut since, false, start));
+        assert_eq!(since, None);
+        assert!(waits_for_decoder(&mut since, true, start));
+        assert!(waits_for_decoder(&mut since, true, at(10)));
+        // The browser gave it back
+        assert!(!waits_for_decoder(&mut since, false, at(11)));
+        // The next wait has all its time again
+        assert!(waits_for_decoder(&mut since, true, at(100)));
+        assert!(waits_for_decoder(&mut since, true, at(119)));
+        assert!(!waits_for_decoder(&mut since, true, at(120)));
+        assert!(!waits_for_decoder(&mut since, true, at(121)));
+    }
 
     #[test]
     fn a_plugged_screen_stays_dark_with_the_others() {

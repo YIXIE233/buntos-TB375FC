@@ -2175,21 +2175,7 @@ impl BuntState {
         );
         self.idle.dark = dark;
         self.session.darken_screen(dark);
-        let Some((crtc, now, slow)) = self
-            .backend
-            .outputs
-            .iter()
-            .find(|(_, surface)| {
-                surface.builtin
-                    && !surface.off
-                    && !(surface.variable_rate && rate_can_vary(mode_key(&surface.mode)))
-            })
-            .and_then(|(crtc, surface)| {
-                let keys: Vec<_> = surface.modes.iter().map(mode_key).collect();
-                let slow = slowest_mode(&keys, mode_key(&surface.mode))?;
-                Some((*crtc, surface.mode, surface.modes[slow]))
-            })
-        else {
+        let Some((crtc, now, slow)) = self.dark_modes() else {
             return;
         };
         // The programs do not learn about the lower rate: it ends before anybody sees the screen again
@@ -2197,6 +2183,33 @@ impl BuntState {
         match self.backend.use_mode(crtc, mode) {
             Ok(()) => self.render_output(crtc),
             Err(err) => tracing::warn!("failed to change the refresh rate in the dark: {err:?}"),
+        }
+    }
+
+    /// The built-in screen that is on, its mode, and its slowest one for the dark. None if it needs no change
+    fn dark_modes(&self) -> Option<(CrtcId, DrmMode, DrmMode)> {
+        let (crtc, surface) = self.backend.outputs.iter().find(|(_, surface)| {
+            surface.builtin
+                && !surface.off
+                && !(surface.variable_rate && rate_can_vary(mode_key(&surface.mode)))
+        })?;
+        let keys: Vec<_> = surface.modes.iter().map(mode_key).collect();
+        let slow = slowest_mode(&keys, mode_key(&surface.mode))?;
+        Some((*crtc, surface.mode, surface.modes[slow]))
+    }
+
+    /// From dark to off, for a sleep. The backlight stays off: the end of the sleep turns it on again (session.rs). The
+    /// screen comes back with its own mode
+    fn leave_dark_for_sleep(&mut self) {
+        if !std::mem::take(&mut self.idle.dark) {
+            return;
+        }
+        self.idle.dark_before_sleep = true;
+        tracing::info!("the built-in screen goes from dark to off for the sleep");
+        if let Some((crtc, now, _)) = self.dark_modes()
+            && let Err(err) = self.backend.use_mode(crtc, now)
+        {
+            tracing::warn!("failed to restore the refresh rate before the sleep: {err:?}");
         }
     }
 
@@ -2509,6 +2522,11 @@ impl BuntState {
                         } else if self.media.keeps_awake(Instant::now()) {
                             // The device sleeps when the music has ended (idle check)
                             tracing::info!("power key: screen off, a media player plays");
+                            self.idle.sleep_by_key = true;
+                            self.idle_blank();
+                        } else if self.waits_for_decoder(Instant::now()) {
+                            // The device sleeps when the decoder has stopped (idle check)
+                            tracing::info!("power key: screen off, the video decoder still runs");
                             self.idle.sleep_by_key = true;
                             self.idle_blank();
                         } else {
@@ -2856,6 +2874,7 @@ impl BuntState {
                 .lid
                 .sleep_due(self.idle.last_input, self.idle.resumed_at, now)
             && !self.media.keeps_awake(now)
+            && !self.waits_for_decoder(now)
         {
             tracing::info!("lid: closed, asking logind to sleep");
             self.ask_for_sleep();
@@ -2878,7 +2897,7 @@ impl BuntState {
             let env = std::env::var(crate::idle::SLEEP_ENV).ok();
             let limit = crate::idle::sleep_timeout(self.prefs.idle_sleep_secs, env.as_deref());
             if self.idle.sleep_by_key {
-                if !self.media.keeps_awake(now) {
+                if !self.media.keeps_awake(now) && !self.waits_for_decoder(now) {
                     self.ask_for_sleep();
                 }
             } else if crate::idle::should_sleep(
@@ -2889,11 +2908,17 @@ impl BuntState {
                 inhibited,
                 false,
             ) && !self.media.keeps_awake(now)
+                && !self.waits_for_decoder(now)
             {
                 tracing::info!("idle: on battery and unused, asking logind to sleep");
                 self.ask_for_sleep();
             }
         }
+    }
+
+    /// Whether the sleep must wait for the hardware video decoder (idle.rs)
+    fn waits_for_decoder(&mut self, now: Instant) -> bool {
+        crate::idle::waits_for_decoder(&mut self.idle.decoder_wait, self.media.decoder_runs(), now)
     }
 
     /// Ask logind for sleep. False if it refused; the idle check then asks again later
@@ -2906,7 +2931,14 @@ impl BuntState {
 
     /// 켜진 화면을 모두 끄고, 정한 시간이 지나면 잠근다(lock_when_blanked). 덮개가 끈 화면과 같은 길(set_output_power)이다
     pub(crate) fn idle_blank(&mut self) {
-        let needs_display = self.media.needs_display();
+        let needs_display = if self.idle.sleeping {
+            self.media.needs_display_asleep()
+        } else {
+            self.media.needs_display()
+        };
+        if self.idle.sleeping && !needs_display {
+            self.leave_dark_for_sleep();
+        }
         let mut crtcs = Vec::new();
         let mut dark = false;
         for (crtc, surface) in &self.backend.outputs {
@@ -3011,17 +3043,32 @@ impl BuntState {
         self.idle.last_input = Instant::now();
         self.idle.sleep_requested = false;
         self.idle.sleep_refused_at = None;
+        self.idle.decoder_wait = None;
         self.idle.sleep_by_key = false;
         self.idle.peek = self.media.holds();
         self.media.reset();
         if let Some(token) = self.idle.lock_timer.take() {
             self.loop_handle.remove(token);
         }
+        let dark_before_sleep = std::mem::take(&mut self.idle.dark_before_sleep);
         if !self.lid.closed {
             self.set_dark(false);
         } else if self.idle.dark {
             // The end of a sleep turned the backlight on (session.rs)
             self.session.darken_screen(true);
+        } else if dark_before_sleep && self.media.needs_display() {
+            // Still closed: a player can start the decoder now, so the display runs in the dark as before the sleep
+            let builtin = self
+                .backend
+                .outputs
+                .iter()
+                .find(|(_, surface)| surface.builtin)
+                .map(|(crtc, _)| *crtc);
+            if let Some(crtc) = builtin {
+                self.set_output_power(crtc, true);
+                self.set_dark(true);
+                self.queue_redraw(crtc);
+            }
         }
         if !std::mem::take(&mut self.idle.blanked) {
             return;
