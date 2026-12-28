@@ -11,6 +11,8 @@ menu-restart = Restart…
 menu-power-off = Shut Down…
 restart-confirm = Restart now?
 power-off-confirm = Shut down now?
+# Below both questions in the logo menu
+power-confirm-message = All open apps will close.
 dialog-cancel = Cancel
 # 전원 키를 길게 눌렀을 때의 메뉴는 제목으로 power-off-confirm을 쓴다(macOS의 전원 키 창)
 dialog-restart = Restart
@@ -278,8 +280,8 @@ menu-log-out = Log Out { $name }…
 logout-title = Are you sure you want to quit all applications and log out now?
 # $seconds: seconds left before logging out by itself
 logout-countdown = { $seconds ->
-    [one] If you do nothing, the system will log out automatically in 1 second.
-   *[other] If you do nothing, the system will log out automatically in { $seconds } seconds.
+    [one] If you do nothing, you will be logged out in 1 second.
+   *[other] If you do nothing, you will be logged out in { $seconds } seconds.
 }
 logout-confirm = Log Out
 ## Force Quit Applications window (⌥⌘⎋)

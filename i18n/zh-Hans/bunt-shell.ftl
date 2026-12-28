@@ -11,6 +11,8 @@ menu-restart = 重新启动…
 menu-power-off = 关机…
 restart-confirm = 要立即重新启动吗？
 power-off-confirm = 要立即关机吗？
+# Below both questions in the logo menu
+power-confirm-message = 所有打开的应用都将关闭。
 dialog-cancel = 取消
 # 长按电源键时弹出的菜单以 power-off-confirm 作为标题（macOS 的电源键窗口）
 dialog-restart = 重新启动

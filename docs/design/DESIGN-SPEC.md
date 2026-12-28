@@ -283,6 +283,8 @@ macOS의 "더 큰 텍스트 ↔ 더 많은 공간"과 같다. 화면에 보내�
   - 잠자기는 logind에 바로 잠들기를 요청하고, 잠들기 직전에 컴포지터가 화면을 잠근다. 강제 종료…와 로그아웃…은 8장의 창을 띄운다.
   - 잠들기 시작하면 컴포지터가 백라이트부터 끄고 깨어나면 원래 밝기로 돌린다. 앱이 잠금 화면으로 바뀌는 모습이 보이지 않아 macOS처럼 화면이 바로 꺼진 것으로 보인다.
   - logind가 잠자기를 받지 않으면(CanSuspend가 yes나 challenge가 아니다) 잠자기를 흐리게 둔다. 지금 고를 수 없는 메뉴 항목은 흐리게 두는 HIG의 규칙이다. 가상 기기에서는 잠든 VM을 깨울 수 없어 이미지가 잠자기를 끈다([설계안 5.4절](ARCHITECTURE.md#54-세션-화면-잠금-로그아웃-강제-종료)).
+  - Restart… and Shut Down… ask in the panel of the log-out question (section 8).
+  - Like the other menus of the bar it has no arrow and starts at the left edge of its button. A menu with one row is as high as that row.
 - **앱 메뉴.** 앱이 D-Bus로 내보낸 동작(GAction)과 창 조작으로 만든다. 순서는 HIG를 따른다: 앱 이름, 파일, 편집, 보기, 창, 도움말.
   - An app that exports its whole menu (com.canonical.dbusmenu: Chromium browsers, Electron and Qt apps) has that menu here. The menu with the name of the app stays ours. File, Window and Help of the app replace ours, and its Window menu gets our items for windows below its own. Our Window menu comes before Help if the app has none.
 - **오른쪽.** 순서는 macOS를 따른다. 앱 항목이 왼쪽 끝이다.
@@ -749,11 +751,17 @@ macOS 26 Spotlight의 클립보드 기록을 따른다. buntOS에는 Spotlight�
 - 위에서부터:
   - 그래파이트 타일(64px)에 로고(인증 창의 자물쇠 타일과 같은 모양)
   - 굵은 제목 "모든 응용 프로그램을 종료하고 지금 로그아웃하겠습니까?"
-  - "아무것도 하지 않으면 60초 후에 자동으로 로그아웃됩니다." 1초마다 센다.
+  - "아무것도 하지 않으면 60초 후에 자동으로 로그아웃됩니다." 1초마다 센다. The digits have one width, so the text does not move.
   - 취소·로그아웃 캡슐 단추(같은 너비, 로그아웃이 기본)
 - Enter는 로그아웃, Esc는 취소다. 60초를 다 세면 스스로 로그아웃한다. ⌥⇧⌘Q는 이 창 없이 바로 로그아웃한다.
 - 로그아웃하면 앱 창에 닫기를 요청한다. 10초 안에 닫히지 않는 창(저장할지 묻는 앱)이 있으면 그만두고 "로그아웃 취소됨" 알림으로 그 창을 알린다.
 - 창이 다 닫히면 창 없는 데스크탑이 로그인 화면이 첫 화면을 낼 때까지 남는다. 패널을 끄지 않고 로그인 화면으로 바로 바뀐다. 창이 남은 채 세션을 끝내면(Ctrl+Alt+Backspace) 앱의 내용을 남기지 않고 그동안 검게 둔다.
+
+**Restart and Shut Down questions** (`ask` in `shell/src/session.rs`). They come from Restart… and Shut Down… in the logo menu.
+- The panel of the log-out question (overlay layer `bunt-question`): the power or restart symbol on the graphite tile, the question in bold, "All open apps will close." and two capsule buttons. The second one is the default and has the accent color, also for Shut Down.
+- Enter confirms, Esc cancels. There is no countdown: a touch by mistake never restarts the device.
+- Until 2026-12-28 they were the stock alert of GTK, an ordinary window with square buttons that went grey without the focus.
+- **Appearing.** These panels, the power menu and the Force Quit window fade in and grow from 96 % in `--duration`. They go at once. Without animations in the system settings they are there at once.
 
 **전원 메뉴** (`shell/src/session.rs`). 휴대폰처럼 전원 키를 0.8초 누르고 있으면 뜬다(컴포지터가 `session.power-menu`로 청한다, `comp/src/idle.rs`).
 - 창은 overlay 레이어 `bunt-power-menu`이고 패널은 로그아웃 확인 창과 같다(인증 창 재질, 최소 너비 300px). macOS의 전원 키 창을 따른다.

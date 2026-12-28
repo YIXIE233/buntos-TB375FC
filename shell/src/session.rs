@@ -6,6 +6,7 @@
 //! - 로그아웃 확인 창(⇧⌘Q, "<별칭> 로그아웃…"): "모든 응용 프로그램을 종료하고 지금 로그아웃하겠습니까?" 60초를
 //!   세다가 스스로 로그아웃한다. 로그아웃은 컴포지터가 한다(LogOut): 앱 창에 닫기를 요청하고 다 닫히면 세션을
 //!   끝낸다. ⌥⇧⌘Q는 묻지 않고 컴포지터가 바로 한다.
+//! - Restart… and Shut Down… ask in the same panel (`ask`); the logo menu (menubar.rs) does the rest.
 //! - 응용 프로그램 강제 종료 창(⌥⌘⎋, "강제 종료…"): 창을 가진 앱과 응답 여부(GetApps)를 보이고, 고른 앱을 확인한
 //!   뒤 끝낸다(ForceQuit, SIGKILL). 열려 있는 동안 목록을 다시 읽어 응답 없는 앱을 빨간 글로 알린다.
 //! - 화면 잠금은 컴포지터(Lock), 잠자기는 logind(Suspend)에 맡긴다. 잠자기 직전에는 컴포지터가 화면을 잠근다.
@@ -44,9 +45,12 @@ const FALLBACK_APP_ICON: &str = "application-x-executable";
 /// 로그아웃 확인 창의 그림 (로고 메뉴의 아이콘)
 const LOGO_ICON: &str = "org.buntos.Logo-symbolic";
 /// 전원 메뉴의 타일 그림 (로그인 화면의 시스템 종료 단추와 같은 기호)
-const POWER_ICON: &str = "system-shutdown-symbolic";
+pub const POWER_ICON: &str = "system-shutdown-symbolic";
+pub const RESTART_ICON: &str = "system-reboot-symbolic";
 /// 레이어 이름이자 창의 접근성 이름
 const LOGOUT_NAMESPACE: &str = "bunt-logout";
+/// The question before Restart and Shut Down of the logo menu
+const QUESTION_NAMESPACE: &str = "bunt-question";
 const FORCE_QUIT_NAMESPACE: &str = "bunt-force-quit";
 /// 전원 키를 길게 눌렀을 때의 전원 메뉴 (휴대폰처럼)
 const POWER_MENU_NAMESPACE: &str = "bunt-power-menu";
@@ -333,46 +337,127 @@ fn close_on_escape(window: &gtk::ApplicationWindow, close: impl Fn() + 'static) 
     window.add_controller(keys);
 }
 
-/// 로그아웃 확인 창 (macOS): 그림, 질문, 남은 시간, [취소] [로그아웃]
-fn logout_dialog(inner: &Rc<Inner>) -> gtk::ApplicationWindow {
-    let tr = &inner.tr;
-    let window = dialog_window(&inner.app, LOGOUT_NAMESPACE);
+/// The panel of a question (macOS): a picture on the graphite tile, the question in bold, a line below it, and two
+/// buttons of the same width. The second button is the default one
+struct Question {
+    window: gtk::ApplicationWindow,
+    message: gtk::Label,
+    cancel: gtk::Button,
+    confirm: gtk::Button,
+}
+
+fn question(
+    app: &gtk::Application,
+    namespace: &str,
+    icon: &str,
+    title: &str,
+    message: &str,
+    [cancel, confirm]: [&str; 2],
+) -> Question {
+    let window = dialog_window(app, namespace);
     let panel = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .css_classes(["auth-panel", "logout-panel"])
+        .css_classes(["auth-panel", "question-panel"])
         .build();
     let icon = gtk::Image::builder()
-        .icon_name(LOGO_ICON)
+        .icon_name(icon)
         .pixel_size(36)
         .width_request(64)
         .height_request(64)
         .halign(gtk::Align::Center)
-        .css_classes(["auth-icon", "auth-lock-tile", "logout-tile"])
+        .css_classes(["auth-icon", "auth-lock-tile"])
         .build();
     panel.append(&icon);
     panel.append(&wrapped_label(
-        &tr.get("logout-title"),
+        title,
         30,
         gtk::Justification::Center,
         &["auth-title"],
     ));
-    let countdown = wrapped_label("", 34, gtk::Justification::Center, &["auth-message"]);
-    panel.append(&countdown);
+    let message = wrapped_label(message, 34, gtk::Justification::Center, &["auth-message"]);
+    panel.append(&message);
     let buttons = gtk::Box::builder()
         .spacing(8)
         .homogeneous(true)
         .css_classes(["auth-buttons"])
         .build();
-    let cancel = gtk::Button::with_label(&tr.get("dialog-cancel"));
-    let log_out = gtk::Button::builder()
-        .label(tr.get("logout-confirm"))
+    let cancel = gtk::Button::with_label(cancel);
+    let confirm = gtk::Button::builder()
+        .label(confirm)
         .css_classes(["suggested-action"])
         .build();
     buttons.append(&cancel);
-    buttons.append(&log_out);
+    buttons.append(&confirm);
     panel.append(&buttons);
     window.set_child(Some(&panel));
-    window.set_default_widget(Some(&log_out));
+    window.set_default_widget(Some(&confirm));
+    // 창을 띄우기 전에 포커스를 정한다: Enter는 확인, Esc는 취소다
+    GtkWindowExt::set_focus(&window, Some(&confirm));
+    Question {
+        window,
+        message,
+        cancel,
+        confirm,
+    }
+}
+
+/// Asks before Restart and Shut Down, in the panel of the log-out question. `done` gets the answer as from
+/// [`gtk::AlertDialog::choose`]: the number of the button, 0 for Cancel and for Esc. A second question takes the place
+/// of the first
+pub fn ask(
+    app: &gtk::Application,
+    icon: &str,
+    title: &str,
+    message: &str,
+    buttons: [&str; 2],
+    done: impl FnOnce(Result<i32, glib::Error>) + 'static,
+) {
+    thread_local! {
+        static SHOWN: glib::WeakRef<gtk::ApplicationWindow> = glib::WeakRef::new();
+    }
+    let question = question(app, QUESTION_NAMESPACE, icon, title, message, buttons);
+    let window = question.window;
+    if let Some(old) = SHOWN.with(|shown| {
+        let old = shown.upgrade();
+        shown.set(Some(&window));
+        old
+    }) {
+        old.destroy();
+    }
+    let done = Cell::new(Some(done));
+    let weak = window.downgrade();
+    let answer = Rc::new(move |button: i32| {
+        if let Some(window) = weak.upgrade() {
+            window.destroy();
+        }
+        if let Some(done) = done.take() {
+            done(Ok(button));
+        }
+    });
+    let on_cancel = answer.clone();
+    question.cancel.connect_clicked(move |_| on_cancel(0));
+    let on_confirm = answer.clone();
+    question.confirm.connect_clicked(move |_| on_confirm(1));
+    close_on_escape(&window, move || answer(0));
+    window.present();
+}
+
+/// 로그아웃 확인 창 (macOS): 그림, 질문, 남은 시간, [취소] [로그아웃]
+fn logout_dialog(inner: &Rc<Inner>) -> gtk::ApplicationWindow {
+    let tr = &inner.tr;
+    let Question {
+        window,
+        message: countdown,
+        cancel,
+        confirm: log_out,
+    } = question(
+        &inner.app,
+        LOGOUT_NAMESPACE,
+        LOGO_ICON,
+        &tr.get("logout-title"),
+        "",
+        [&tr.get("dialog-cancel"), &tr.get("logout-confirm")],
+    );
 
     let remaining = Rc::new(Cell::new(LOGOUT_COUNTDOWN));
     let show_remaining = {
@@ -423,8 +508,6 @@ fn logout_dialog(inner: &Rc<Inner>) -> gtk::ApplicationWindow {
         show_remaining(left);
         glib::ControlFlow::Continue
     });
-    // 창을 띄우기 전에 포커스를 정한다: Enter는 로그아웃, Esc는 취소다
-    GtkWindowExt::set_focus(&window, Some(&log_out));
     window.present();
     window
 }

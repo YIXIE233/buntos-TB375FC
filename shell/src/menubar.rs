@@ -685,6 +685,9 @@ fn logo_menu(tr: &Rc<Translations>) -> gtk::MenuButton {
     // 항목이 접근성 트리에 이름 없이 menuitem으로만 나와 에이전트가 순서로만 골랐다(GTK 4.24의 GtkModelButton)
     if let Some(popover) = button.popover().and_downcast::<gtk::PopoverMenu>() {
         menu_names::follow(&popover);
+        // 메뉴 막대의 다른 메뉴처럼 화살표 없이 단추의 왼쪽 끝에 맞춘다
+        popover.set_has_arrow(false);
+        popover.set_halign(gtk::Align::Start);
     }
     // 메뉴를 열 때마다 "<별칭> 로그아웃…"의 별칭을 다시 읽는다 (시스템 설정의 사용자 및 그룹에서 바뀐다)
     let tr = tr.clone();
@@ -710,13 +713,13 @@ fn add_actions(app: &gtk::Application, tr: &Rc<Translations>) {
     let settings = gio::ActionEntry::builder("settings")
         .activate(|_, _, _| open_settings(None))
         .build();
-    let restart_tr = tr.clone();
+    let (restart_app, restart_tr) = (app.clone(), tr.clone());
     let restart = gio::ActionEntry::builder("restart")
-        .activate(move |_, _, _| confirm_power(&restart_tr, Power::Restart))
+        .activate(move |_, _, _| confirm_power(&restart_app, &restart_tr, Power::Restart))
         .build();
-    let power_off_tr = tr.clone();
+    let (power_off_app, power_off_tr) = (app.clone(), tr.clone());
     let power_off = gio::ActionEntry::builder("power-off")
-        .activate(move |_, _, _| confirm_power(&power_off_tr, Power::PowerOff))
+        .activate(move |_, _, _| confirm_power(&power_off_app, &power_off_tr, Power::PowerOff))
         .build();
     app.add_action_entries([about, settings, restart, power_off]);
 }
@@ -769,26 +772,23 @@ impl Power {
     }
 
     /// 확인 질문과 확인 버튼의 Fluent 메시지 ID
-    fn messages(self) -> (&'static str, &'static str) {
+    /// The last one is the picture on the tile
+    fn messages(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Restart => ("restart-confirm", "dialog-restart"),
-            Self::PowerOff => ("power-off-confirm", "dialog-power-off"),
+            Self::Restart => ("restart-confirm", "dialog-restart", session::RESTART_ICON),
+            Self::PowerOff => ("power-off-confirm", "dialog-power-off", session::POWER_ICON),
         }
     }
 }
 
-fn confirm_power(tr: &Translations, power: Power) {
-    let (question, button) = power.messages();
-    let dialog = gtk::AlertDialog::builder()
-        .modal(true)
-        .message(tr.get(question))
-        .buttons(vec![tr.get("dialog-cancel"), tr.get(button)])
-        .cancel_button(0)
-        .default_button(1)
-        .build();
-    dialog.choose(
-        None::<&gtk::Window>,
-        gio::Cancellable::NONE,
+fn confirm_power(app: &gtk::Application, tr: &Translations, power: Power) {
+    let (question, button, icon) = power.messages();
+    session::ask(
+        app,
+        icon,
+        &tr.get(question),
+        &tr.get("power-confirm-message"),
+        [&tr.get("dialog-cancel"), &tr.get(button)],
         move |choice| {
             if choice == Ok(1) {
                 session::request_power(power);

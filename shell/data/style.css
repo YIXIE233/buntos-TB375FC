@@ -888,6 +888,12 @@ popover.menu separator {
   background: var(--separator);
 }
 
+/* GTK puts each menu in a scroller. The slider of its hidden scroll bar is 40px high at least, so a menu with one row
+ * (File › Close) had an empty strip below it. It may not be higher than a row */
+popover.menu scrollbar.vertical slider {
+  min-height: 12px;
+}
+
 .extra-menu {
   min-width: 270px;
 }
@@ -1824,9 +1830,29 @@ passwordentry.auth-field:disabled {
 
 /* 어둡게: 창에 dark 클래스가 붙으면 theme/tokens.css의 변수가 바뀐다. 메뉴바 글자는 늘 흰색이다 */
 
-/* 로그아웃 확인 창(session.rs): 인증 창과 같은 패널. 그림은 그래파이트 타일 위의 로고다 */
-.logout-panel {
+/* 로그아웃·다시 시작·시스템 종료 확인 창(session.rs): 인증 창과 같은 패널. 그림은 그래파이트 타일 위의 로고나 전원
+ * 기호다. 숫자 너비를 맞춰, 초를 세는 동안 글이 움직이지 않는다 */
+.question-panel {
   min-width: 300px;
+  font-feature-settings: "tnum";
+}
+
+/* 로고 메뉴와 전원 키의 창은 제자리에서 나타난다. 메뉴(menu-drop-in)와 같은 시간이다 */
+@keyframes panel-appear {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.question-panel,
+.power-menu-panel,
+.force-quit-panel {
+  animation: panel-appear var(--duration) ease-out;
 }
 
 /* 전원 메뉴(session.rs, macOS의 전원 키 창): 로그아웃 확인 창과 같은 패널과 그래파이트 타일. 단추는 패널 너비의
