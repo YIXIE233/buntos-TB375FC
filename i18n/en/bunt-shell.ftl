@@ -412,3 +412,14 @@ updates-packages-security = { $count ->
     })
 }
 updates-separator = { ", " }
+
+## Location for apps (location.rs): the switch, the question while it is off, the sign in the menu bar
+location-title = Location
+location-request = An app or website wants to use your location.
+location-request-hint = Location is off. If you turn it on, every app can use it.
+location-once = Only This Time
+location-turn-on = Turn On Location
+location-later = Not Now
+location-active = GPS is on for an app or website.
+location-refused = An app or website asked for your location.
+location-stop = Stop Now

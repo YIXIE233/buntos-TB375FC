@@ -399,3 +399,14 @@ updates-kernel = 커널 #{ $build }
 updates-packages = 앱과 시스템 부품 { $count }개
 updates-packages-security = 앱과 시스템 부품 { $count }개(보안 고침 { $security }개)
 updates-separator = { ", " }
+
+## 앱의 위치 사용 (location.rs): 스위치, 꺼져 있을 때 묻는 창, 메뉴 막대의 표시
+location-title = 위치
+location-request = 앱이나 웹사이트가 위치를 사용하려고 합니다.
+location-request-hint = 위치가 꺼져 있습니다. 켜면 모든 앱이 위치를 사용할 수 있습니다.
+location-once = 이번만 허용
+location-turn-on = 위치 켜기
+location-later = 나중에
+location-active = 앱이나 웹사이트를 위해 GPS가 켜져 있습니다.
+location-refused = 앱이나 웹사이트가 위치를 요청했습니다.
+location-stop = 지금 중지

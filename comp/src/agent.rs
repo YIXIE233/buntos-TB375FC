@@ -58,13 +58,15 @@ const KEYCODES: std::ops::RangeInclusive<u32> = 8..=255;
 /// 에이전트가 읽거나 항목을 골라 앱에 붙이지 못하게 한다), AI 제어 창(메뉴 막대의 AI 표시를 누르면 뜨는 멈추기·다시
 /// 하기. AI가 스스로 멈춤을 풀지 못한다), 얼굴 인식의 확인 판(sudo처럼 다른 프로그램이 얼굴을 확인하는 동안 뜬다).
 /// 하나였던 이름을 목록으로 넓혔다
-const AUTH_NAMESPACES: [&str; 6] = [
+const AUTH_NAMESPACES: [&str; 7] = [
     "bunt-polkit-agent",
     "bunt-secret-agent",
     "bunt-pairing-agent",
     "bunt-clipboard",
     "bunt-agent-control",
     "bunt-face-hud",
+    // Location for apps: "Turn On", "Only This Time"
+    "bunt-location",
 ];
 /// 글 입력에 한 번에 확정하는 바이트 수. Wayland 메시지 하나는 4KB를 넘지 못한다
 const COMMIT_BYTES: usize = 2048;

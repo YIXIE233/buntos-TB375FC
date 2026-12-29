@@ -14,7 +14,7 @@ use crate::{
     backlight::{self, Backlight},
     control_center::{Services, dark_mode, do_not_disturb, set_dark_mode, set_do_not_disturb},
     control_layout::{self, Layout, Size},
-    shell_settings, sound, stay_awake,
+    location, shell_settings, sound, stay_awake,
 };
 
 /// 놓은 항목과 차례, 크기를 적는 셸 설정 키 (data/org.buntos.shell.gschema.xml)
@@ -243,7 +243,7 @@ const CALCULATOR: &str = "org.gnome.Calculator.desktop";
 const SLEEP_ICON: &str = "org.buntos.Sleep-symbolic";
 
 /// 모든 제어 항목. 분류 안에서 이 차례로 보인다
-pub static CONTROLS: [Control; 16] = [
+pub static CONTROLS: [Control; 17] = [
     Control {
         present: |services| services.network.has_wifi() || services.network.available(),
         ..switch(
@@ -263,6 +263,18 @@ pub static CONTROLS: [Control; 16] = [
         bluetooth,
         |services, on| services.bluetooth.set_powered(on),
     ),
+    Control {
+        on_icon: Some(location::ICON),
+        present: |services| services.location.current().is_some(),
+        ..switch(
+            "location",
+            "location-title",
+            location::OFF_ICON,
+            Group::Connections,
+            |services, tr| State::switch(tr, services.location.current() == Some(true)),
+            |services, on| services.location.set(on),
+        )
+    },
     switch(
         "dark-mode",
         "cc-dark-mode",
@@ -490,7 +502,9 @@ pub fn subscribe(services: &Services, changed: impl Fn() + Clone + 'static) {
     services.power.subscribe(move |_| listener());
     let listener = changed.clone();
     services.stay_awake.subscribe(move |_| listener());
-    services.auto_rotate.subscribe(move |_| changed());
+    let listener = changed.clone();
+    services.auto_rotate.subscribe(move |_| listener());
+    services.location.subscribe(move |_| changed());
 }
 
 #[cfg(test)]

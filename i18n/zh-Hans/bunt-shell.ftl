@@ -400,3 +400,14 @@ updates-kernel = 内核 #{ $build }
 updates-packages = { $count } 个应用和系统组件
 updates-packages-security = { $count } 个应用和系统组件（{ $security } 个安全修复）
 updates-separator = 、
+
+## App 使用位置（location.rs）：开关、关闭时的询问窗口、菜单栏上的标志
+location-title = 位置
+location-request = 某个 App 或网站想要使用你的位置。
+location-request-hint = 位置已关闭。打开后，所有 App 都可以使用你的位置。
+location-once = 仅此一次
+location-turn-on = 打开位置
+location-later = 以后再说
+location-active = GPS 正在为某个 App 或网站工作。
+location-refused = 某个 App 或网站请求了你的位置。
+location-stop = 立即停止

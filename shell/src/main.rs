@@ -43,6 +43,8 @@ mod extras;
 mod face;
 mod input_source;
 mod launcher;
+// Location for apps: the switch, the question while it is off, the sign in the menu bar
+mod location;
 mod menubar;
 // GTK 메뉴 항목의 접근성 이름 (GTK 4.24까지 비어 있다)
 mod menu_names;
@@ -92,8 +94,9 @@ use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 
 use crate::{
     bluetooth::Bluetooth, compositor_switch::CompositorSwitch, config::Config,
-    control_center::Services, input_source::InputSources, launcher::Launcher, network::Network,
-    notifications::Notifications, power::Power, sound::Sound, toplevels::Toplevels,
+    control_center::Services, input_source::InputSources, launcher::Launcher, location::Location,
+    network::Network, notifications::Notifications, power::Power, sound::Sound,
+    toplevels::Toplevels,
 };
 
 const APP_ID: &str = "org.buntos.Shell";
@@ -155,9 +158,12 @@ fn main() -> glib::ExitCode {
             sound: Sound::start(),
             stay_awake: CompositorSwitch::start("StayAwake"),
             auto_rotate: CompositorSwitch::start("AutoRotate"),
+            location: Location::start(),
             workspaces: workspaces::Workspaces::start(shell_settings()),
             menus: menu_registrar::MenuRegistrar::start(),
         };
+        // An app asks for the location while it is off
+        location::follow_questions(app, &tr, &services.location);
         // 배터리가 20, 10, 5 %로 내려가면 알린다
         crate::power::watch_low_battery(&services.power, &tr);
         // 새 업데이트가 있으면 알린다

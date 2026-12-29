@@ -24,7 +24,7 @@ use crate::{
     agent_control, appmenu, bar_swipe, bluetooth, control_center,
     control_center::Services,
     input_source::{self, InputSources},
-    interface_settings, layer_window, menu_names, network, notification_center,
+    interface_settings, layer_window, location, menu_names, network, notification_center,
     notifications::Notifications,
     popups, power, recording, session, shell_settings, sound, status_items, stay_awake,
     toplevels::Toplevels,
@@ -114,6 +114,7 @@ fn bar_window(
     let controls = control_center::extra(app, tr, services);
     let clock = clock(tr, notifications);
     items.extend([
+        location::extra(tr, &services.location).upcast(),
         stay_awake::extra(tr, &services.stay_awake).upcast(),
         control_center::focus_extra(tr).upcast(),
         input_source::extra(tr, input_sources).upcast(),

@@ -162,6 +162,24 @@ impl Frame {
         (cancel, confirm)
     }
 
+    /// Answers of the same weight, one below the other. None of them is the default (Enter)
+    pub fn choices(&self, labels: &[String]) -> Vec<gtk::Button> {
+        let buttons = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .css_classes(["auth-buttons"])
+            .build();
+        self.panel.append(&buttons);
+        labels
+            .iter()
+            .map(|label| {
+                let button = gtk::Button::with_label(label);
+                buttons.append(&button);
+                button
+            })
+            .collect()
+    }
+
     /// Esc를 누르면 `cancel`을 부른다
     pub fn on_escape(&self, cancel: impl Fn() + 'static) {
         let keys = gtk::EventControllerKey::new();
