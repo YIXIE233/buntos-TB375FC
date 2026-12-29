@@ -85,6 +85,26 @@ impl Menu {
         }
     }
 
+    /// Fills the menu again if it is open. It does not keep the menu alive, so a listener of the state can hold it
+    pub fn refresher(&self) -> impl Fn() + 'static {
+        let (popover, content) = (self.popover.downgrade(), self.content.downgrade());
+        let fill = self.fill.clone();
+        move || {
+            let (Some(popover), Some(content)) = (popover.upgrade(), content.upgrade()) else {
+                return;
+            };
+            if popover.is_visible() {
+                let fill = fill.clone();
+                Menu {
+                    popover,
+                    content,
+                    fill,
+                }
+                .refill();
+            }
+        }
+    }
+
     pub fn clear(&self) {
         while let Some(child) = self.content.first_child() {
             self.content.remove(&child);
@@ -219,6 +239,43 @@ impl Menu {
             content.append(&image);
         }
         self.row_button(&content, activate)
+    }
+
+    /// An app with its own icon, and a title and a subtitle that are cut when they are long. It is not in the menu yet
+    pub fn app_row(
+        &self,
+        icon: &gio::Icon,
+        title: &str,
+        subtitle: Option<&str>,
+        activate: impl Fn() + 'static,
+    ) -> gtk::Button {
+        let line = |text: &str, classes: &[&str]| {
+            gtk::Label::builder()
+                .label(text)
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(28)
+                .css_classes(classes.to_vec())
+                .build()
+        };
+        let text = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .build();
+        text.append(&line(title, &[]));
+        if let Some(subtitle) = subtitle {
+            text.append(&line(subtitle, &["extra-subtitle"]));
+        }
+        let image = gtk::Image::from_gicon(icon);
+        image.set_pixel_size(26);
+        let content = gtk::Box::builder().spacing(10).build();
+        content.append(&image);
+        content.append(&text);
+        let button = self.row_button(&content, activate);
+        // The whole title, for a long one
+        button.set_tooltip_text(Some(title));
+        button
     }
 
     /// 고를 수 있는 것 하나. 고른 것 앞에 체크 표시 (입력 소스, 전원 모드)

@@ -313,6 +313,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bunt-location"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "gio-unix",
+ "serde_json",
+]
+
+[[package]]
 name = "bunt-packagekit"
 version = "0.1.0"
 dependencies = [
@@ -338,6 +347,7 @@ dependencies = [
  "bunt-face-glyph",
  "bunt-greeter",
  "bunt-i18n",
+ "bunt-location",
  "bunt-packagekit",
  "bunt-sound",
  "gio-unix",
@@ -352,6 +362,7 @@ dependencies = [
  "bunt-face-glyph",
  "bunt-i18n",
  "bunt-keyboard",
+ "bunt-location",
  "bunt-packagekit",
  "bunt-sound",
  "gdk4-wayland",

@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "bunt-location"
+description = "buntOS location: the switch, and the apps and browser tabs that use it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The same versions as GTK uses
+gio = "0.22"
+gio-unix = "0.22"
+# The list of tabs that a browser writes
+serde_json = "1"

@@ -23,6 +23,8 @@ pub(crate) mod face;
 pub(crate) mod fingerprint;
 mod keyboard;
 mod language;
+// Location: the switch, who uses it now, and which apps have access
+mod location;
 // 모든 앱 패널: 클립보드 기록 (macOS의 Spotlight 설정에 해당)
 mod launcher;
 mod menu_bar;
@@ -74,11 +76,12 @@ pub enum Page {
     Sound,
     Notifications,
     Update,
+    Location,
 }
 
 impl Page {
     /// 왼쪽 목록에 놓는 순서. 알림과 사운드는 macOS처럼 디스플레이 다음 묶음이다. 모든 앱은 macOS의 Spotlight 자리다
-    pub const ALL: [Page; 22] = [
+    pub const ALL: [Page; 23] = [
         Page::Wifi,
         Page::Bluetooth,
         Page::Network,
@@ -97,6 +100,7 @@ impl Page {
         Page::Language,
         Page::DateTime,
         Page::DefaultApps,
+        Page::Location,
         Page::Agent,
         Page::Users,
         Page::About,
@@ -128,6 +132,7 @@ impl Page {
             Self::Sound => "sound",
             Self::Notifications => "notifications",
             Self::Update => "update",
+            Self::Location => "location",
         }
     }
 
@@ -160,6 +165,7 @@ impl Page {
             Self::Sound => "page-sound",
             Self::Notifications => "page-notifications",
             Self::Update => "page-update",
+            Self::Location => "page-location",
         }
     }
 
@@ -194,6 +200,7 @@ impl Page {
             Self::Sound => "audio-volume-high-symbolic",
             Self::Notifications => "preferences-system-notifications-symbolic",
             Self::Update => "software-update-available-symbolic",
+            Self::Location => "location-services-active-symbolic",
         }
     }
 
@@ -204,7 +211,7 @@ impl Page {
             Self::Battery => Tint::Green,
             Self::Appearance | Self::MenuBar | Self::DesktopDock | Self::Launcher => Tint::Graphite,
             Self::Wallpaper => Tint::Cyan,
-            Self::DefaultApps | Self::Users => Tint::Blue,
+            Self::DefaultApps | Self::Users | Self::Location => Tint::Blue,
             Self::Agent | Self::Sound => Tint::Pink,
             Self::Keyboard
             | Self::Mouse
@@ -235,7 +242,7 @@ impl Page {
             | Self::Language
             | Self::DateTime
             | Self::DefaultApps => 3,
-            Self::Agent | Self::Users => 4,
+            Self::Location | Self::Agent | Self::Users => 4,
             Self::About | Self::Update => 5,
         }
     }
@@ -264,6 +271,7 @@ impl Page {
             Self::Sound => sound::build(context),
             Self::Notifications => notifications::build(context),
             Self::Update => update::build(context),
+            Self::Location => location::build(context),
         }
     }
 }
@@ -447,6 +455,7 @@ mod tests {
             "datetime",
             "about",
             "sound",
+            "location",
         ] {
             assert!(Page::from_name(name).is_some(), "{name}");
         }

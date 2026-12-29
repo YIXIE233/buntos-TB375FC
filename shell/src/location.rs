@@ -1,63 +1,35 @@
 // SPDX-FileCopyrightText: 2026 buntOS contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Location for apps: the switch, the question while it is off, and the sign in the menu bar while GPS is on.
+//! Location for apps: the question while it is off, and the sign in the menu bar while GPS is on.
 //!
-//! A system service (org.buntos.Location1) holds the switch and gives GeoClue its positions. It starts when an app asks
-//! for one, and ends a minute after the last. While location is off it keeps the app waiting, and its state is "asking":
-//! then the question comes up here. It never says which app asks, because GeoClue does not know it for normal apps.
-//! Without the service or without a GPS there is no switch, no question and no sign.
+//! The switch, the state and who uses the location come from the crate bunt-location. While location is off the system
+//! service keeps the app waiting, and its state is "asking": then the question comes up here. Without the service or
+//! without a GPS there is no switch, no question and no sign.
 //!
 //! GeoClue gives no position without an agent in the session, so the shell is that too ([`Agent`]).
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use bunt_i18n::Translations;
+pub use bunt_location::{Location, State};
+use bunt_location::{Use, permissions};
 use gtk4::{self as gtk, gio, glib, prelude::*};
 use gtk4_layer_shell::KeyboardMode;
 
 use crate::{
-    extras::{self, Listeners, Menu},
+    extras::{self, Menu},
+    menubar,
     service_dialog::Frame,
+    shell_settings,
 };
 
-const NAME: &str = "org.buntos.Location1";
-const PATH: &str = "/org/buntos/Location1";
-const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// Only a person answers this window: it is in the lists of comp/src/agent.rs and agent/src/atspi.rs
 pub(crate) const NAMESPACE: &str = "bunt-location";
 pub const ICON: &str = "location-services-active-symbolic";
 pub const OFF_ICON: &str = "location-services-disabled-symbolic";
-
-/// What the service does now
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum State {
-    /// GPS is off, and nobody waits
-    #[default]
-    Idle,
-    /// Location is off and an app waits: the question
-    Asking,
-    /// An app waits, and the answer was "Not Now"
-    Refused,
-    /// GPS is on
-    Active,
-}
-
-impl State {
-    fn parse(state: &str) -> Self {
-        match state {
-            "asking" => Self::Asking,
-            "refused" => Self::Refused,
-            "searching" | "fix" => Self::Active,
-            // off, idle, unavailable
-            _ => Self::Idle,
-        }
-    }
-}
+/// The apps that got the location, with the time: {name of the desktop file: Unix time}. System Settings shows them
+const HISTORY: &str = "location-apps";
 
 /// The answers to the question, with their names on D-Bus and their messages
 const ANSWERS: [(&str, &str); 3] = [
@@ -67,159 +39,54 @@ const ANSWERS: [(&str, &str); 3] = [
 ];
 const LATER: &str = "later";
 
-/// The switch and the state. A clone shows the same one
-#[derive(Clone)]
-pub struct Location(Rc<Inner>);
-
-#[derive(Default)]
-struct Inner {
-    /// None without the service or without a GPS
-    enabled: Cell<Option<bool>>,
-    state: Cell<State>,
-    bus: RefCell<Option<gio::DBusConnection>>,
-    subscription: RefCell<Option<gio::SignalSubscription>>,
-    listeners: Listeners<Location>,
+/// Follows the services of the location, and is the agent of GeoClue
+pub fn start() -> Location {
+    let location = Location::default();
+    let this = location.clone();
+    glib::spawn_future_local(async move {
+        match gio::bus_get_future(gio::BusType::System).await {
+            Ok(bus) => {
+                Agent::start(&bus);
+                this.follow(&bus);
+            }
+            Err(err) => eprintln!("bunt-shell: no system bus, location is off: {err}"),
+        }
+    });
+    if let Some(settings) = shell_settings().filter(has_history) {
+        let on_state = settings.clone();
+        location.subscribe(move |location| remember(location, &on_state));
+        location.subscribe_uses(move |location| remember(location, &settings));
+    }
+    location
 }
 
-impl Location {
-    pub fn start() -> Self {
-        let location = Self(Rc::default());
-        let this = location.clone();
-        glib::spawn_future_local(async move {
-            match gio::bus_get_future(gio::BusType::System).await {
-                Ok(bus) => {
-                    Agent::start(&bus);
-                    this.follow(bus);
-                }
-                Err(err) => eprintln!("bunt-shell: no system bus, location is off: {err}"),
-            }
-        });
-        location
-    }
+/// A schema of an older version has no such key
+fn has_history(settings: &gio::Settings) -> bool {
+    settings
+        .settings_schema()
+        .is_some_and(|schema| schema.has_key(HISTORY))
+}
 
-    /// If the switch is on. None if there is nothing to switch
-    pub fn current(&self) -> Option<bool> {
-        self.0.enabled.get()
+/// Notes the apps that get the location now. An app that only waits for an answer did not get it
+fn remember(location: &Location, settings: &gio::Settings) {
+    if location.state() != State::Active {
+        return;
     }
+    let old: HashMap<String, i64> = settings.value(HISTORY).get().unwrap_or_default();
+    let new = with_uses(old.clone(), &location.uses());
+    if new != old
+        && let Err(err) = settings.set_value(HISTORY, &new.to_variant())
+    {
+        eprintln!("bunt-shell: {HISTORY}: {err}");
+    }
+}
 
-    pub fn state(&self) -> State {
-        self.0.state.get()
+fn with_uses(mut history: HashMap<String, i64>, uses: &[Use]) -> HashMap<String, i64> {
+    for (id, since) in uses.iter().filter_map(|u| Some((u.who.id()?, u.since))) {
+        let time = history.entry(id).or_default();
+        *time = since.max(*time);
     }
-
-    pub fn set(&self, on: bool) {
-        self.call("SetEnabled", (on,).to_variant());
-    }
-
-    fn answer(&self, answer: &str) {
-        self.call("Answer", (answer,).to_variant());
-    }
-
-    pub fn subscribe(&self, listener: impl Fn(&Location) + 'static) {
-        listener(self);
-        self.0.listeners.borrow_mut().push(Box::new(listener));
-    }
-
-    fn follow(&self, bus: gio::DBusConnection) {
-        let weak = Rc::downgrade(&self.0);
-        let subscription = bus.subscribe_to_signal(
-            Some(NAME),
-            Some(PROPERTIES),
-            Some("PropertiesChanged"),
-            Some(PATH),
-            None,
-            gio::DBusSignalFlags::NONE,
-            move |signal| {
-                if let Some(inner) = weak.upgrade() {
-                    Location(inner).update(&signal.parameters.child_value(1));
-                }
-            },
-        );
-        self.0.subscription.replace(Some(subscription));
-        self.0.bus.replace(Some(bus.clone()));
-        let (appeared, vanished) = (self.clone(), self.clone());
-        crate::dbus::watch_name_owner(
-            &bus,
-            NAME,
-            gio::BusNameWatcherFlags::NONE,
-            move |_, _| appeared.read(),
-            // It ends by itself when nobody asks. The switch stays as it was
-            move || {
-                if vanished.0.state.replace(State::Idle) != State::Idle {
-                    vanished.notify();
-                }
-            },
-        );
-        // The first question starts the service, and tells if there is one
-        self.read();
-    }
-
-    fn read(&self) {
-        let Some(bus) = self.0.bus.borrow().clone() else {
-            return;
-        };
-        let this = self.clone();
-        glib::spawn_future_local(async move {
-            let reply = bus
-                .call_future(
-                    Some(NAME),
-                    PATH,
-                    PROPERTIES,
-                    "GetAll",
-                    Some(&(NAME,).to_variant()),
-                    glib::VariantTy::new("(a{sv})").ok(),
-                    gio::DBusCallFlags::NONE,
-                    -1,
-                )
-                .await;
-            match reply {
-                Ok(reply) => this.update(&reply.child_value(0)),
-                Err(err) if err.matches(gio::DBusError::ServiceUnknown) => {}
-                Err(err) => eprintln!("bunt-shell: {NAME}: {err}"),
-            }
-        });
-    }
-
-    /// Takes the values of a{sv}
-    fn update(&self, properties: &glib::Variant) {
-        let properties = glib::VariantDict::new(Some(properties));
-        let (Ok(Some(available)), Ok(Some(enabled)), Ok(Some(state))) = (
-            properties.lookup::<bool>("Available"),
-            properties.lookup::<bool>("Enabled"),
-            properties.lookup::<String>("State"),
-        ) else {
-            return;
-        };
-        let enabled = available.then_some(enabled);
-        let state = State::parse(&state);
-        let before = (self.0.enabled.replace(enabled), self.0.state.replace(state));
-        if before != (enabled, state) {
-            self.notify();
-        }
-    }
-
-    fn call(&self, method: &'static str, args: glib::Variant) {
-        let Some(bus) = self.0.bus.borrow().clone() else {
-            return;
-        };
-        let this = self.clone();
-        glib::spawn_future_local(async move {
-            let flags = gio::DBusCallFlags::NONE;
-            let reply = bus
-                .call_future(Some(NAME), PATH, NAME, method, Some(&args), None, flags, -1)
-                .await;
-            if let Err(err) = reply {
-                eprintln!("bunt-shell: {NAME}.{method}: {err}");
-                // Buttons and the question go back to the real state
-                this.notify();
-            }
-        });
-    }
-
-    fn notify(&self) {
-        for listener in self.0.listeners.borrow().iter() {
-            listener(self);
-        }
-    }
+    history
 }
 
 /// Shows the question for as long as an app waits for the answer
@@ -301,26 +168,60 @@ pub fn extra(tr: &Rc<Translations>, location: &Location) -> gtk::MenuButton {
         }
         button.set_visible(icon.is_some());
     });
+    // The rows follow a new app or a new title while the menu is open
+    let refresh = menu.refresher();
+    location.subscribe_uses(move |_| refresh());
     let (tr, location) = (tr.clone(), location.clone());
-    menu.on_show(move |menu| {
-        let setter = location.clone();
-        menu.title_switch(
-            &tr.get("location-title"),
-            location.current() == Some(true),
-            move |on| setter.set(on),
-        );
-        menu.text(&tr.get(if location.state() == State::Active {
+    menu.on_show(move |menu| fill(menu, &tr, &location));
+    button
+}
+
+/// The menu of the sign: the switch, a row for each app or tab, and the way to System Settings
+fn fill(menu: &Menu, tr: &Translations, location: &Location) {
+    let active = location.state() == State::Active;
+    let setter = location.clone();
+    menu.title_switch(
+        &tr.get("location-title"),
+        location.current() == Some(true),
+        move |on| setter.set(on),
+    );
+    let uses = location.uses();
+    if uses.is_empty() {
+        menu.text(&tr.get(if active {
             "location-active"
         } else {
             "location-refused"
         }));
-        // "Only This Time": the switch is off already, so it cannot turn GPS off
-        if location.state() == State::Active && location.current() == Some(false) {
-            let stop = location.clone();
-            menu.action(&tr.get("location-stop"), move || stop.set(false));
+    } else {
+        menu.section(&tr.get(if active {
+            "location-used-by"
+        } else {
+            "location-asked-by"
+        }));
+        for used in &uses {
+            let (title, subtitle) = row_text(tr, used);
+            menu.append(
+                &menu.app_row(&used.who.icon(), &title, subtitle.as_deref(), || {
+                    menubar::open_settings(Some("location"))
+                }),
+            );
         }
+    }
+    menu.separator();
+    // "Only This Time": the switch is off already, so it cannot turn GPS off
+    if active && location.current() == Some(false) {
+        let stop = location.clone();
+        menu.action(&tr.get("location-stop"), move || stop.set(false));
+    }
+    menu.action(&tr.get("location-settings"), || {
+        menubar::open_settings(Some("location"))
     });
-    button
+}
+
+/// The tab with its browser and website below, or the app alone
+fn row_text(tr: &Translations, used: &Use) -> (String, Option<String>) {
+    let app = used.who.name().unwrap_or_else(|| tr.get("location-portal"));
+    used.text(&app, &tr.get("location-private-tab"))
 }
 
 const GEOCLUE: &str = "org.freedesktop.GeoClue2";
@@ -338,8 +239,6 @@ const AGENT_XML: &str = r#"
   </interface>
 </node>
 "#;
-/// GCLUE_ACCURACY_LEVEL_EXACT
-const EXACT: u32 = 8;
 
 /// The GeoClue agent of the session (its name must be in the whitelist of geoclue.conf). It never refuses all at once:
 /// with a lower MaxAccuracyLevel GeoClue would turn apps away without a word, and the question could not come.
@@ -359,11 +258,11 @@ impl Agent {
             .method_call(|_, _, _, _, _, params, invocation| {
                 let (app, wanted) = params.get::<(String, u32)>().unwrap_or_default();
                 glib::spawn_future_local(async move {
-                    let allowed = stored_permission(&app).await.min(wanted);
+                    let allowed = permissions::level(&app).await.min(wanted);
                     invocation.return_value(Some(&(allowed > 0, allowed).to_variant()));
                 });
             })
-            .property(|_, _, _, _, _| EXACT.to_variant())
+            .property(|_, _, _, _, _| permissions::EXACT.to_variant())
             .build();
         if let Err(err) = registered {
             eprintln!("bunt-shell: GeoClue agent: {err}");
@@ -398,113 +297,22 @@ impl Agent {
     }
 }
 
-/// What the user allowed this Flatpak app in the question of the desktop portal. 0 without an answer
-async fn stored_permission(app: &str) -> u32 {
-    let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
-        return 0;
-    };
-    let reply = bus
-        .call_future(
-            Some("org.freedesktop.impl.portal.PermissionStore"),
-            "/org/freedesktop/impl/portal/PermissionStore",
-            "org.freedesktop.impl.portal.PermissionStore",
-            "Lookup",
-            Some(&("location", "location").to_variant()),
-            glib::VariantTy::new("(a{sas}v)").ok(),
-            gio::DBusCallFlags::NONE,
-            -1,
-        )
-        .await;
-    reply.map_or(0, |reply| permission(&reply.child_value(0), app))
-}
-
-/// The accuracy level of `app` in the permissions of the portal: {app: [level, time of the last use]}
-fn permission(apps: &glib::Variant, app: &str) -> u32 {
-    let apps: HashMap<String, Vec<String>> = apps.get().unwrap_or_default();
-    match apps
-        .get(app)
-        .and_then(|values| values.first())
-        .map(String::as_str)
-    {
-        Some("EXACT") => EXACT,
-        Some("STREET") => 6,
-        Some("NEIGHBORHOOD") => 5,
-        Some("CITY") => 4,
-        Some("COUNTRY") => 1,
-        _ => 0,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use bunt_location::Who;
+
     use super::*;
 
-    fn properties(available: bool, enabled: bool, state: &str) -> glib::Variant {
-        let dict = glib::VariantDict::new(None);
-        dict.insert("Available", available);
-        dict.insert("Enabled", enabled);
-        dict.insert("State", state);
-        dict.end()
-    }
-
     #[test]
-    fn the_switch_and_the_state_follow_the_service() {
-        let location = Location(Rc::default());
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        let log = seen.clone();
-        location.subscribe(move |location| {
-            log.borrow_mut()
-                .push((location.current(), location.state()));
-        });
-        for (enabled, state) in [
-            (false, "off"),
-            (false, "asking"),
-            (false, "searching"),
-            (false, "fix"),
-            (false, "refused"),
-            (true, "idle"),
-        ] {
-            location.update(&properties(true, enabled, state));
-        }
-        location.update(&properties(false, true, "unavailable"));
-        assert_eq!(
-            *seen.borrow(),
-            [
-                (None, State::Idle),
-                (Some(false), State::Idle),
-                (Some(false), State::Asking),
-                // From the search to a position nothing changes on the screen
-                (Some(false), State::Active),
-                (Some(false), State::Refused),
-                (Some(true), State::Idle),
-                (None, State::Idle),
-            ]
-        );
-    }
-
-    #[test]
-    fn half_an_answer_changes_nothing() {
-        let location = Location(Rc::default());
-        let dict = glib::VariantDict::new(None);
-        dict.insert("State", "asking");
-        location.update(&dict.end());
-        assert_eq!((location.current(), location.state()), (None, State::Idle));
-    }
-
-    #[test]
-    fn flatpak_apps_need_a_stored_answer() {
-        let apps = HashMap::from([
-            ("org.example.Maps", vec!["EXACT", "123"]),
-            ("org.example.Weather", vec!["CITY", "0"]),
-            ("org.example.No", vec!["NONE", "0"]),
-            ("org.example.Empty", vec![]),
-        ])
-        .to_variant();
-        let level = |app| permission(&apps, app);
-        assert_eq!(level("org.example.Maps"), EXACT);
-        assert_eq!(level("org.example.Weather"), 4);
-        assert_eq!(level("org.example.No"), 0);
-        assert_eq!(level("org.example.Empty"), 0);
-        assert_eq!(level("org.example.Unknown"), 0);
+    fn the_history_keeps_the_last_use_of_installed_apps() {
+        let used = |who| Use {
+            who,
+            tab: None,
+            since: 50,
+        };
+        let old = HashMap::from([("org.example.Maps".to_owned(), 40)]);
+        // A program without a desktop file and the portal have no name to keep
+        let uses = [used(Who::Program("gps-tool".into())), used(Who::Portal)];
+        assert_eq!(with_uses(old.clone(), &uses), old);
     }
 }

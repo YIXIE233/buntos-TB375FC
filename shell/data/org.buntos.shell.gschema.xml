@@ -214,6 +214,11 @@ bunt-shell 설정. 시스템 설정의 "메뉴 막대", "데스크탑 및 Dock",
       <summary>마지막으로 알린 업데이트의 지문</summary>
       <description>같은 업데이트를 두 번 알리지 않게 셸이 적는다</description>
     </key>
+    <key name="location-apps" type="a{sx}">
+      <default>{}</default>
+      <summary>The apps that used the location</summary>
+      <description>The name of the desktop file without .desktop, and the start of the last use as Unix time. The shell writes it, and System Settings shows it on the Location page. It never holds a position</description>
+    </key>
   </schema>
   <!-- 앱마다의 알림 설정 가운데 GNOME 스키마(org.gnome.desktop.notifications.application)에 없는 것. 경로는
        /org/buntos/shell/app-notifications/<GNOME 셸처럼 정규화한 앱 ID>/ 이다. 시스템 설정의 알림 페이지가 바꾼다 -->

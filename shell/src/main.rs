@@ -43,7 +43,7 @@ mod extras;
 mod face;
 mod input_source;
 mod launcher;
-// Location for apps: the switch, the question while it is off, the sign in the menu bar
+// Location for apps: the question while it is off, the sign in the menu bar with the apps and tabs that use it
 mod location;
 mod menubar;
 // GTK 메뉴 항목의 접근성 이름 (GTK 4.24까지 비어 있다)
@@ -94,9 +94,8 @@ use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 
 use crate::{
     bluetooth::Bluetooth, compositor_switch::CompositorSwitch, config::Config,
-    control_center::Services, input_source::InputSources, launcher::Launcher, location::Location,
-    network::Network, notifications::Notifications, power::Power, sound::Sound,
-    toplevels::Toplevels,
+    control_center::Services, input_source::InputSources, launcher::Launcher, network::Network,
+    notifications::Notifications, power::Power, sound::Sound, toplevels::Toplevels,
 };
 
 const APP_ID: &str = "org.buntos.Shell";
@@ -158,7 +157,7 @@ fn main() -> glib::ExitCode {
             sound: Sound::start(),
             stay_awake: CompositorSwitch::start("StayAwake"),
             auto_rotate: CompositorSwitch::start("AutoRotate"),
-            location: Location::start(),
+            location: location::start(),
             workspaces: workspaces::Workspaces::start(shell_settings()),
             menus: menu_registrar::MenuRegistrar::start(),
         };
