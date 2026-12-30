@@ -62,6 +62,7 @@ static struct {
 	struct timeval fts[MAXF];
 	int nframes;
 	bool header, event, sub;
+	bool ten;		/* 10 bits: the frames go out as P010 */
 	uint32_t w, h;
 	int64_t seq;
 } s = { .fd = -1 };
@@ -223,7 +224,7 @@ static uint32_t up(uint32_t v, int which)
 
 static size_t frame_size(void)
 {
-	return (size_t)up(s.w, 0) * up(s.h, 1) * 3 / 2;
+	return ((size_t)up(s.w, 0) << s.ten) * up(s.h, 1) * 3 / 2;
 }
 
 /* Finished frames into the buffers that wait for one, first to first */
@@ -233,13 +234,28 @@ static void deliver(void)
 		int i = s.cap.todo[0], y, x;
 		struct buf *b = &s.cap.b[i];
 		AVFrame *f = s.frames[0];
-		uint32_t stride = up(s.w, 0), lines = up(s.h, 1);
+		uint32_t stride = up(s.w, 0) << s.ten, lines = up(s.h, 1);
 		uint8_t *p = REAL(mmap)(NULL, frame_size(), PROT_READ | PROT_WRITE, MAP_SHARED, b->fd, 0);
 
 		memmove(s.cap.todo, s.cap.todo + 1, --s.cap.ntodo * sizeof(int));
 		b->flags = 0;
 		if (p == MAP_FAILED) {
 			b->flags = V4L2_BUF_FLAG_ERROR;
+		} else if (s.ten) {
+			for (y = 0; y < f->height * 3 / 2; y++) {
+				bool luma = y < f->height;
+				int row = luma ? y : y - f->height;
+				uint16_t *o = (uint16_t *)(p + (size_t)(luma ? row : (int)lines + row) * stride);
+
+				if (row >= (int)(luma ? lines : lines / 2))
+					continue;
+				for (x = 0; x < f->width && x < (int)stride / 2; x++) {
+					int from = luma ? 0 : 1 + (x & 1);
+
+					o[x] = ((uint16_t *)(f->data[from] + row * f->linesize[from]))[luma ? x : x / 2] << 6;
+				}
+			}
+			munmap(p, frame_size());
 		} else {
 			for (y = 0; y < f->height && y < (int)lines; y++)
 				memcpy(p + (size_t)y * stride, f->data[0] + y * f->linesize[0],
@@ -291,8 +307,10 @@ static void frame_out(AVFrame *f, struct timeval ts)
 		s.w = s.dec->width;
 		s.h = s.dec->height;
 		s.header = s.event = true;
+		s.ten = f->format == AV_PIX_FMT_YUV420P10LE;
 	}
-	if ((f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P) || s.nframes == MAXF)
+	if ((s.ten ? f->format != AV_PIX_FMT_YUV420P10LE : f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P) ||
+	    s.nframes == MAXF)
 		abort();
 	s.fts[s.nframes] = ts;
 	s.frames[s.nframes++] = f;
@@ -368,11 +386,11 @@ static int v4l2(unsigned long req, void *arg)
 
 		if (!s.header)
 			FAIL(EINVAL);
-		f->fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12;
+		f->fmt.pix_mp.pixelformat = s.ten ? V4L2_PIX_FMT_P010 : V4L2_PIX_FMT_NV12;
 		f->fmt.pix_mp.num_planes = 1;
 		f->fmt.pix_mp.width = up(s.w, 0);
 		f->fmt.pix_mp.height = up(s.h, 1);
-		f->fmt.pix_mp.plane_fmt[0].bytesperline = up(s.w, 0);
+		f->fmt.pix_mp.plane_fmt[0].bytesperline = up(s.w, 0) << s.ten;
 		f->fmt.pix_mp.plane_fmt[0].sizeimage = frame_size();
 		return 0;
 	}

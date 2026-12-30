@@ -444,8 +444,9 @@ static bool hevc_check(const VAPictureParameterBufferHEVC *pic, const char **why
 	unsigned int min_pcm = pic->log2_min_pcm_luma_coding_block_size_minus3 + 3u, ctb, max_tb;
 
 	if (pic->pic_fields.bits.chroma_format_idc != 1 || pic->pic_fields.bits.separate_colour_plane_flag ||
-	    pic->bit_depth_luma_minus8 || pic->bit_depth_chroma_minus8)
-		REFUSE("HEVC that is not 4:2:0 with 8 bits");
+	    pic->bit_depth_luma_minus8 != pic->bit_depth_chroma_minus8 ||
+	    (pic->bit_depth_luma_minus8 && pic->bit_depth_luma_minus8 != 2))
+		REFUSE("HEVC that is not 4:2:0 with 8 or 10 bits");
 	if (min_cb > 6 || pic->log2_diff_max_min_luma_coding_block_size > 3 || min_tb > 5 ||
 	    pic->log2_diff_max_min_transform_block_size > 3)
 		REFUSE("HEVC block sizes out of range");
@@ -458,7 +459,8 @@ static bool hevc_check(const VAPictureParameterBufferHEVC *pic, const char **why
 	if (!w || !h || w > MAX_W || h > MAX_H || w % (1u << min_cb) || h % (1u << min_cb))
 		REFUSE("an HEVC picture size out of range");
 	if (pic->pic_fields.bits.pcm_enabled_flag &&
-	    (pic->pcm_sample_bit_depth_luma_minus1 > 7 || pic->pcm_sample_bit_depth_chroma_minus1 > 7 ||
+	    (pic->pcm_sample_bit_depth_luma_minus1 > pic->bit_depth_luma_minus8 + 7 ||
+	     pic->pcm_sample_bit_depth_chroma_minus1 > pic->bit_depth_chroma_minus8 + 7 ||
 	     min_pcm > 5 || pic->log2_diff_max_min_pcm_luma_coding_block_size > 5 - min_pcm))
 		REFUSE("HEVC PCM blocks out of range");
 	if (pic->sps_max_dec_pic_buffering_minus1 > 15 || pic->log2_max_pic_order_cnt_lsb_minus4 > 12 ||
@@ -469,12 +471,12 @@ static bool hevc_check(const VAPictureParameterBufferHEVC *pic, const char **why
 	return true;
 }
 
-static void put_hevc_profile(struct out *o, unsigned int level)
+static void put_hevc_profile(struct out *o, bool ten, unsigned int level)
 {
 	unsigned int i;
 
-	put(o, 1, 8);			/* profile space 0, Main tier, profile Main */
-	put(o, 3u << 29, 32);		/* compatible with Main and Main 10 */
+	put(o, ten ? 2 : 1, 8);		/* profile space 0, Main tier, profile Main 10 or Main */
+	put(o, (ten ? 1u : 3u) << 29, 32);	/* compatible with Main 10, and with Main */
 	put(o, 9, 4);			/* progressive, not interlaced, not packed: no; frames only */
 	put(o, 0, 32);
 	put(o, 0, 12);
@@ -534,7 +536,7 @@ size_t ps_hevc_vps_sps(const VAPictureParameterBufferHEVC *pic, unsigned int reo
 	put(&o, HEVC_LAYERS - 1, 3);
 	put(&o, 0, 1);			/* vps_temporal_id_nesting_flag */
 	put(&o, 0xffff, 16);
-	put_hevc_profile(&o, level);
+	put_hevc_profile(&o, pic->bit_depth_luma_minus8, level);
 	put_hevc_order(&o, pic, reorder);
 	put(&o, 0, 6);			/* vps_max_layer_id */
 	put_ue(&o, 0);			/* vps_num_layer_sets_minus1 */
@@ -546,14 +548,14 @@ size_t ps_hevc_vps_sps(const VAPictureParameterBufferHEVC *pic, unsigned int reo
 	put(&o, 0, 4);			/* sps_video_parameter_set_id */
 	put(&o, HEVC_LAYERS - 1, 3);
 	put(&o, 0, 1);			/* sps_temporal_id_nesting_flag */
-	put_hevc_profile(&o, level);
+	put_hevc_profile(&o, pic->bit_depth_luma_minus8, level);
 	put_ue(&o, 0);			/* sps_seq_parameter_set_id */
 	put_ue(&o, 1);			/* chroma_format_idc */
 	put_ue(&o, w);
 	put_ue(&o, h);
 	put(&o, 0, 1);			/* conformance_window_flag */
-	put_ue(&o, 0);			/* bit depth of luma, of chroma */
-	put_ue(&o, 0);
+	put_ue(&o, pic->bit_depth_luma_minus8);
+	put_ue(&o, pic->bit_depth_chroma_minus8);
 	put_ue(&o, pic->log2_max_pic_order_cnt_lsb_minus4);
 	put_hevc_order(&o, pic, reorder);
 	put_ue(&o, pic->log2_min_luma_coding_block_size_minus3);

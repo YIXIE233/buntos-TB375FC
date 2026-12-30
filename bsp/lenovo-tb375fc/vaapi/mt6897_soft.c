@@ -171,10 +171,39 @@ const struct AVFrame *soft_decode(struct soft *s, const uint8_t *data, size_t le
 	return r >= 0 && got ? s->frame : NULL;
 }
 
-int soft_write(const struct AVFrame *f, uint8_t *dst, uint32_t stride, uint32_t lines)
+/* The same for 10 bits, which are at the top of 16 in P010 */
+static int soft_write10(const struct AVFrame *f, uint8_t *dst, uint32_t stride, uint32_t lines)
 {
 	uint32_t w = (f->width + 1) / 2, h = (f->height + 1) / 2, x, y;
 
+	if (f->format != AV_PIX_FMT_YUV420P10LE || !f->data[2] || 4 * w > stride || 2 * h > lines)
+		return -1;
+	for (y = 0; y < (uint32_t)f->height; y++) {
+		const uint16_t *in = (const uint16_t *)(f->data[0] + (ptrdiff_t)y * f->linesize[0]);
+		uint16_t *o = (uint16_t *)(dst + (size_t)y * stride);
+
+		for (x = 0; x < (uint32_t)f->width; x++)
+			o[x] = in[x] << 6;
+	}
+	for (y = 0; y < h; y++) {
+		const uint16_t *u = (const uint16_t *)(f->data[1] + (ptrdiff_t)y * f->linesize[1]);
+		const uint16_t *v = (const uint16_t *)(f->data[2] + (ptrdiff_t)y * f->linesize[2]);
+		uint16_t *o = (uint16_t *)(dst + (size_t)(lines + y) * stride);
+
+		for (x = 0; x < w; x++) {
+			o[2 * x] = u[x] << 6;
+			o[2 * x + 1] = v[x] << 6;
+		}
+	}
+	return 0;
+}
+
+int soft_write(const struct AVFrame *f, uint8_t *dst, uint32_t stride, uint32_t lines, bool ten)
+{
+	uint32_t w = (f->width + 1) / 2, h = (f->height + 1) / 2, x, y;
+
+	if (ten)
+		return soft_write10(f, dst, stride, lines);
 	if ((f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P) || !f->data[2] ||
 	    2 * w > stride || 2 * h > lines)
 		return -1;
@@ -214,12 +243,13 @@ const struct AVFrame *soft_decode(struct soft *s, const uint8_t *data, size_t le
 	return NULL;
 }
 
-int soft_write(const struct AVFrame *f, uint8_t *dst, uint32_t stride, uint32_t lines)
+int soft_write(const struct AVFrame *f, uint8_t *dst, uint32_t stride, uint32_t lines, bool ten)
 {
 	(void)f;
 	(void)dst;
 	(void)stride;
 	(void)lines;
+	(void)ten;
 	return -1;
 }
 

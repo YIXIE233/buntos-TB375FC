@@ -46,7 +46,7 @@ static VAStatus again(VADisplay dpy, VASurfaceID *id, const VADRMPRIMESurfaceDes
 {
 	uintptr_t fd = d->objects[0].fd;
 	VASurfaceAttribExternalBuffers e = {
-		.pixel_format = VA_FOURCC_NV12, .width = d->width, .height = d->height,
+		.pixel_format = d->fourcc, .width = d->width, .height = d->height,
 		.data_size = d->objects[0].size, .num_planes = 2, .num_buffers = 1, .buffers = &fd,
 		.pitches = { d->layers[0].pitch[0], d->layers[1].pitch[0] },
 		.offsets = { d->layers[0].offset[0], d->layers[1].offset[0] },
@@ -61,7 +61,7 @@ static VAStatus again(VADisplay dpy, VASurfaceID *id, const VADRMPRIMESurfaceDes
 	VAStatus st;
 
 	REAL(vaDestroySurfaces)(dpy, id, 1);
-	st = REAL(vaCreateSurfaces)(dpy, VA_RT_FORMAT_YUV420, d->width, d->height, id, 1, a, 2);
+	st = REAL(vaCreateSurfaces)(dpy, d->fourcc == VA_FOURCC_P010 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420, d->width, d->height, id, 1, a, 2);
 	if (st == VA_STATUS_SUCCESS && *id != old)
 		abort();	/* the program knows it by the old number */
 	return st;

@@ -18,6 +18,7 @@
 #   dark    the same, and then the built-in screen is off for some pictures: no session may begin
 #   late    only HEVC: the other context has the decoder already when the program starts
 # usage: mock/test.sh [folder for streams]	needs ffmpeg with encoders, libavcodec-dev, libdrm-dev, libva-dev
+# JOBS=4 runs at most 4 at a time, ONLY=hevc only the streams whose name begins so.
 # With REAL=1 it uses the real decoder: the streams have to be there, and "copy" is forced in the driver.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -33,7 +34,7 @@ make_stream() {	# <file> <size> <frames> <encoder options...>
 	local f=$1 size=$2 n=$3
 	shift 3
 	[ -s "$v/$f" ] && return
-	SVT_LOG=1 ffmpeg -v error -nostdin -f lavfi -i "testsrc2=s=$size:r=30,noise=alls=8:allf=t" -frames:v "$n" -pix_fmt yuv420p "$@" \
+	SVT_LOG=1 ffmpeg -v error -nostdin -f lavfi -i "testsrc2=s=$size:r=30,noise=alls=8:allf=t" -frames:v "$n" -pix_fmt "${pix:-yuv420p}" "$@" \
 		-threads 2 -y "$v/tmp-$f"
 	mv "$v/tmp-$f" "$v/$f"
 }
@@ -44,6 +45,8 @@ if [ -z "${REAL:-}" ]; then
 	make_stream hevc-1080.mp4 1920x1080 40 -c:v libx265 -preset ultrafast -bf 3 -x265-params log-level=none &
 	make_stream hevc-opengop.mp4 1280x720 40 -c:v libx265 -preset ultrafast -x265-params log-level=none:open-gop=1:keyint=12:slices=2 &
 	make_stream hevc-long.mp4 320x192 600 -c:v libx265 -preset ultrafast -bf 4 -x265-params log-level=none:keyint=100:min-keyint=100:open-gop=1 &
+	pix=yuv420p10le make_stream hevc10-1080.mp4 1920x1080 40 -c:v libx265 -preset ultrafast -bf 3 -x265-params log-level=none &
+	pix=yuv420p10le make_stream hevc10-opengop.mp4 1280x720 40 -c:v libx265 -preset fast -x265-params log-level=none:open-gop=1:keyint=12:slices=2:weightb=1 &
 	make_stream vp9-720.webm 1280x720 60 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 2M &
 	make_stream vp9-hidden.webm 640x360 60 -c:v libvpx-vp9 -deadline good -cpu-used 5 -b:v 500k -auto-alt-ref 1 -lag-in-frames 16 &
 	make_stream av1-svt-720.mp4 1280x720 60 -c:v libsvtav1 -preset 12 -svtav1-params film-grain=0 &
@@ -54,7 +57,8 @@ if [ -z "${REAL:-}" ]; then
 fi
 
 one() {	# <file> <way>
-	local f=$1 way=$2 pre=() env=() log="$t/$2-${1##*/}"
+	local f=$1 way=$2 pre=() env=() log="$t/$2-${1##*/}" hw=nv12 sw=yuv420p
+	[[ ${f##*/} != hevc10-* ]] || { hw=p010le; sw=yuv420p10le; }
 	[ -z "${REAL:-}" ] && pre=("$here/mock-vdec.so")
 	case $way in plain|turns|soft|other|idle|dark|late) ;; *) pre+=("$here/export-first.so");; esac
 	case $way in turns|owntrn) pre+=("$here/take-turns.so");; soft|ownsft) pre+=("$here/take-turns.so"); env=(TURNS_KEEP=9);; other) pre+=("$here/take-turns.so"); env=(MOCK_OTHER=,3,4,6,8,9,);; idle|dark) pre+=("$here/take-turns.so"); echo enabled >"$log.panel"; env=(TURNS_IDLE=1 MT6897_VA_REST=0 MT6897_VA_IDLE=15 MT6897_VA_PANEL="$log.panel"); [ "$way" = idle ] || env+=(TURNS_KEEP=9);; late) pre+=("$here/take-turns.so"); env=(TURNS_FIRST=1 TURNS=100000);; esac
@@ -65,7 +69,7 @@ one() {	# <file> <way>
 	esac
 	local IFS=:
 	if ! env "${env[@]}" LD_PRELOAD="${pre[*]}" timeout 50 ffmpeg -v error -nostdin -hwaccel vaapi -hwaccel_device /dev/dri/renderD128 \
-		-hwaccel_output_format vaapi -i "$f" -vf hwdownload,format=nv12,format=yuv420p -fps_mode passthrough -f framemd5 "$log.hw" 2>"$log.err"; then
+		-hwaccel_output_format vaapi -i "$f" -vf hwdownload,format=$hw,format=$sw -fps_mode passthrough -f framemd5 "$log.hw" 2>"$log.err"; then
 		echo "ffmpeg failed" >>"$log.err"
 	fi
 	if grep -q '^0' "$log.hw" 2>/dev/null && cmp -s <(grep -v '^#' "$log.hw") <(grep -v '^#' "$t/${f##*/}.sw") &&
@@ -81,7 +85,9 @@ one() {	# <file> <way>
 }
 for f in "$v"/*; do
 	case $f in *10bit*|*interlaced*|*.log|*/tmp-*) continue;; esac
-	ffmpeg -v error -nostdin -i "$f" -fps_mode passthrough -pix_fmt yuv420p -f framemd5 "$t/${f##*/}.sw" &
+	[[ ${f##*/} == "${ONLY:-}"* ]] || continue
+	sw=yuv420p; [[ ${f##*/} != hevc10-* ]] || sw=yuv420p10le
+	ffmpeg -v error -nostdin -i "$f" -fps_mode passthrough -pix_fmt "$sw" -f framemd5 "$t/${f##*/}.sw" &
 	files+=("$f")
 done
 wait
@@ -89,6 +95,7 @@ for f in "${files[@]}"; do
 	for way in plain own again copy turns owntrn soft ownsft late ${REAL:-other idle dark small}; do
 		[[ $way != late || ${f##*/} =~ ^(hevc|h265) ]] || continue
 		[ "$way" != "${REAL:-}" ] || continue
+		while [ -n "${JOBS:-}" ] && (($(jobs -rp | wc -l) >= JOBS)); do wait -n || true; done
 		if [ -z "${REAL:-}" ]; then one "$f" $way & else one "$f" $way; fi	# the real decoder takes one at a time
 	done
 done >"$t/result"

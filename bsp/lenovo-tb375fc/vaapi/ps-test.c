@@ -425,8 +425,9 @@ static void random_hevc(VAPictureParameterBufferHEVC *pic, VAIQMatrixBufferHEVC 
 	pic->max_transform_hierarchy_depth_intra = rnd(ctb - 2 - pic->log2_min_transform_block_size_minus2 + 1);
 	pic->pic_width_in_luma_samples = (1 + rnd(4096 >> min_cb)) << min_cb;
 	pic->pic_height_in_luma_samples = (1 + rnd(2176 >> min_cb)) << min_cb;
-	pic->pcm_sample_bit_depth_luma_minus1 = rnd(8);
-	pic->pcm_sample_bit_depth_chroma_minus1 = rnd(8);
+	pic->bit_depth_luma_minus8 = pic->bit_depth_chroma_minus8 = 2 * rnd(2);
+	pic->pcm_sample_bit_depth_luma_minus1 = rnd(8 + pic->bit_depth_luma_minus8);
+	pic->pcm_sample_bit_depth_chroma_minus1 = rnd(8 + pic->bit_depth_chroma_minus8);
 	pic->log2_min_pcm_luma_coding_block_size_minus3 = rnd(3);
 	pic->log2_diff_max_min_pcm_luma_coding_block_size =
 		rnd(3 - pic->log2_min_pcm_luma_coding_block_size_minus3);
@@ -459,10 +460,10 @@ static void random_hevc(VAPictureParameterBufferHEVC *pic, VAIQMatrixBufferHEVC 
 	}
 }
 
-static void read_hevc_profile(struct bits *b)
+static void read_hevc_profile(struct bits *b, bool ten)
 {
-	SAME(u(b, 8), 1);
-	SAME(u(b, 32) >> 29, 3);
+	SAME(u(b, 8), ten ? 2 : 1);
+	SAME(u(b, 32) >> 29, ten ? 1 : 3);
 	SAME(u(b, 4), 9);
 	u(b, 32);
 	SAME(u(b, 12), 0);
@@ -533,7 +534,7 @@ static void test_hevc_sets(void)
 		SAME(u(&b, 3), 6);
 		SAME(u(&b, 1), 0);
 		SAME(u(&b, 16), 0xffff);
-		read_hevc_profile(&b);
+		read_hevc_profile(&b, pic.bit_depth_luma_minus8);
 		read_hevc_order(&b, pic.sps_max_dec_pic_buffering_minus1, reorder);
 		SAME(u(&b, 6), 0);
 		SAME(ue(&b), 0);
@@ -545,14 +546,14 @@ static void test_hevc_sets(void)
 		SAME(u(&b, 4), 0);
 		SAME(u(&b, 3), 6);
 		SAME(u(&b, 1), 0);
-		read_hevc_profile(&b);
+		read_hevc_profile(&b, pic.bit_depth_luma_minus8);
 		SAME(ue(&b), 0);
 		SAME(ue(&b), 1);
 		SAME(ue(&b), pic.pic_width_in_luma_samples);
 		SAME(ue(&b), pic.pic_height_in_luma_samples);
 		SAME(u(&b, 1), 0);
-		SAME(ue(&b), 0);
-		SAME(ue(&b), 0);
+		SAME(ue(&b), pic.bit_depth_luma_minus8);
+		SAME(ue(&b), pic.bit_depth_chroma_minus8);
 		SAME(ue(&b), pic.log2_max_pic_order_cnt_lsb_minus4);
 		read_hevc_order(&b, pic.sps_max_dec_pic_buffering_minus1, reorder);
 		SAME(ue(&b), pic.log2_min_luma_coding_block_size_minus3);
@@ -651,6 +652,19 @@ static void test_hevc_sets(void)
 		SAME(u(&b, 1), pic.slice_parsing_fields.bits.slice_segment_header_extension_present_flag);
 		SAME(u(&b, 1), 0);
 		at_end(&b);
+	}
+
+	/* Only 8 or 10 bits, the same for luma and chroma */
+	for (unsigned int l = 0; l < 8; l++) {
+		for (unsigned int c = 0; c < 8; c++) {
+			uint8_t out[PS_MAX];
+
+			random_hevc(&pic, &iq);
+			pic.pic_fields.bits.pcm_enabled_flag = 0;
+			pic.bit_depth_luma_minus8 = l;
+			pic.bit_depth_chroma_minus8 = c;
+			SAME(!!ps_hevc_vps_sps(&pic, 0, out, sizeof(out), &why), l == c && (!l || l == 2));
+		}
 	}
 }
 
