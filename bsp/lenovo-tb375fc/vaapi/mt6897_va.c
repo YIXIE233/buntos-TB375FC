@@ -1698,7 +1698,11 @@ static VAStatus surface_wait(struct driver *d, struct surface *s, uint64_t timeo
 			poll(&p, 1, end - now > 10 ? 10 : (int)(end - now));
 		pthread_mutex_lock(&d->lock);
 	}
-	if (!s->used || (waited && (s->cookie != cookie || s->ctx != ctx || s->ctx_gen != gen)))
+	/*
+	 * The context may be closed meanwhile (ffmpeg does it at the end of a stream,
+	 * in another thread). That waits for the frames, and leaves them ready.
+	 */
+	if (!s->used || (waited && (s->cookie != cookie || (s->ctx != -1 && (s->ctx != ctx || s->ctx_gen != gen)))))
 		return VA_STATUS_ERROR_INVALID_SURFACE;	/* it is another one now, or has another picture */
 	return s->state == S_FAILED || (waited && s->state != S_READY) ? VA_STATUS_ERROR_DECODING_ERROR : VA_STATUS_SUCCESS;
 }
