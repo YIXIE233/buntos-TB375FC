@@ -224,6 +224,12 @@ pub fn waits_for_decoder(since: &mut Option<Instant>, runs: bool, now: Instant) 
     now.saturating_duration_since(*since.get_or_insert(now)) < DECODER_WAIT
 }
 
+/// Whether the check comes much later than planned: the loop stood still, for example in a call to the kernel. What
+/// the person did meanwhile waits in the queue, so the state of the lid can be an old one
+pub fn stalled(last_tick: Option<Instant>, now: Instant) -> bool {
+    last_tick.is_some_and(|last| now.saturating_duration_since(last) >= TICK * 3)
+}
+
 /// Whether a refused request for sleep can be made again
 pub fn sleep_retry_due(refused_at: Option<Instant>, now: Instant) -> bool {
     refused_at.is_some_and(|at| now.saturating_duration_since(at) >= SLEEP_RETRY)
@@ -325,6 +331,8 @@ pub struct Idle {
     pub sleep_requested: bool,
     /// When logind refused that request. Cleared by input
     pub sleep_refused_at: Option<Instant>,
+    /// When the clock was last looked at (stalled)
+    pub last_tick: Option<Instant>,
     /// Since when a sleep waits for the hardware video decoder
     pub decoder_wait: Option<Instant>,
     /// The power key asked for sleep, so the time without input and the charger do not matter
@@ -391,6 +399,7 @@ impl Default for Idle {
             inhibitors: Vec::new(),
             sleep_requested: false,
             sleep_refused_at: None,
+            last_tick: None,
             decoder_wait: None,
             sleep_by_key: false,
             peek: false,
@@ -451,6 +460,15 @@ delegate_idle_inhibit!(BuntState);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_check_is_seen() {
+        let start = Instant::now();
+        assert!(!stalled(None, start), "the first one");
+        assert!(!stalled(Some(start), start + TICK));
+        assert!(!stalled(Some(start), start + TICK * 2));
+        assert!(stalled(Some(start), start + Duration::from_secs(32)));
+    }
 
     #[test]
     fn a_sleep_waits_for_the_decoder_but_not_for_good() {

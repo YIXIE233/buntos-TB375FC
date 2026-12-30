@@ -216,6 +216,8 @@ pub struct UdevData {
     /// 렌더러가 그릴 수 있는 형식
     render_formats: Vec<Format>,
     outputs: HashMap<CrtcId, OutputSurface>,
+    /// Monitors that wait for their EDID before they come on, and since when (edid_step)
+    edid_waits: HashMap<(libc::dev_t, connector::Handle), Instant>,
     cursor: Cursor,
     /// 연결된 포인터 장치(마우스, 터치패드). 시스템 설정의 마우스 설정을 쓴다
     pointer_devices: Vec<InputDevice>,
@@ -656,6 +658,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
         allocator,
         render_formats: render_formats.into_iter().collect(),
         outputs: HashMap::new(),
+        edid_waits: HashMap::new(),
         cursor,
         pointer_devices: Vec::new(),
         keyboard_devices: Vec::new(),
@@ -931,9 +934,45 @@ impl BuntState {
         let primary = self.backend.primary;
         let mut cards: Vec<libc::dev_t> = self.backend.cards.keys().copied().collect();
         cards.sort_by_key(|card| (*card != primary, *card));
-        for card in cards {
-            for (info, crtc) in self.connected_screens(card) {
-                self.connector_connected(info, crtc);
+        let found: Vec<_> = cards
+            .into_iter()
+            .flat_map(|card| self.connected_screens(card))
+            .collect();
+        let missing: Vec<_> = found
+            .iter()
+            .filter(|(info, crtc)| {
+                info.interface() == connector::Interface::DisplayPort
+                    && self
+                        .backend
+                        .cards
+                        .get(&crtc.card)
+                        .is_some_and(|card| edid_blob(&card.drm, info.handle()).is_none())
+            })
+            .map(|(info, crtc)| (crtc.card, info.handle()))
+            .collect();
+        let new = edid_step(&mut self.backend.edid_waits, &missing, Instant::now());
+        for (info, crtc) in found {
+            if self
+                .backend
+                .edid_waits
+                .contains_key(&(crtc.card, info.handle()))
+            {
+                continue;
+            }
+            self.connector_connected(info, crtc);
+        }
+        if new {
+            tracing::info!("a monitor has no EDID yet, waiting for it");
+            // The kernel tells when it has read the EDID (connectors_changed). This is for a monitor without one
+            let timer = Timer::from_duration(EDID_WAIT);
+            if let Err(err) = self.loop_handle.insert_source(timer, |_, _, state| {
+                if !state.backend.edid_waits.is_empty() {
+                    state.connectors_changed();
+                }
+                TimeoutAction::Drop
+            }) {
+                tracing::warn!("failed to wait for the EDID of a monitor: {err}");
+                self.backend.edid_waits.clear();
             }
         }
     }
@@ -2844,7 +2883,13 @@ impl BuntState {
     /// 시계를 한 번 본다 (idle.rs의 TICK마다)
     fn idle_tick(&mut self) {
         self.publish_idle();
+        let now = Instant::now();
+        let stalled = crate::idle::stalled(self.idle.last_tick.replace(now), now);
         if !self.backend.session.is_active() {
+            return;
+        }
+        if stalled {
+            tracing::warn!("idle: the desktop stood still, looking at the waiting input first");
             return;
         }
         // 처음 한 번 전원 키를 맞춘다: logind가 짧은 누름으로 잠드는 기기면 전원 메뉴를 쓰고, 지난 로그인에서 켠
@@ -2884,6 +2929,8 @@ impl BuntState {
             && self
                 .lid
                 .sleep_due(self.idle.last_input, self.idle.resumed_at, now)
+            // A monitor that is about to come on can make a clamshell
+            && self.backend.edid_waits.is_empty()
             && !self.media.keeps_awake(now)
             && !self.waits_for_decoder(now)
         {
@@ -4469,6 +4516,35 @@ fn edid_blob(device: &impl ControlDevice, connector: connector::Handle) -> Optio
     })
 }
 
+/// How long a DisplayPort monitor may come without an EDID before it is used with the modes that the kernel guesses.
+/// Behind a USB-C dock it took up to 2.3 s after a wake-up, and the kernel tries each second
+const EDID_WAIT: Duration = Duration::from_secs(5);
+
+/// `missing` are the monitors without an EDID that have no output yet. Afterwards `waits` has those that stay off for
+/// now. True if one of them is new. Without this a monitor came on with 640x480 while its link was not trained, and
+/// taking that output away again held the whole desktop for 32 s in the kernel
+fn edid_step<K: Copy + Eq + std::hash::Hash>(
+    waits: &mut HashMap<K, Instant>,
+    missing: &[K],
+    now: Instant,
+) -> bool {
+    waits.retain(|key, _| missing.contains(key));
+    let mut new = false;
+    for key in missing {
+        match waits.get(key) {
+            Some(since) if now.saturating_duration_since(*since) >= EDID_WAIT => {
+                waits.remove(key);
+            }
+            Some(_) => {}
+            None => {
+                waits.insert(*key, now);
+                new = true;
+            }
+        }
+    }
+    new
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum EdidChange {
     Same,
@@ -4857,6 +4933,26 @@ mod tests {
             handle: handle(81),
         };
         assert_ne!(main.key(), other.key());
+    }
+
+    #[test]
+    fn a_monitor_waits_for_its_edid_but_not_for_good() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut waits = HashMap::new();
+        assert!(edid_step(&mut waits, &[1], start), "a new one waits");
+        assert!(!edid_step(&mut waits, &[1], at(2000)), "and goes on");
+        assert!(waits.contains_key(&1));
+        assert!(!edid_step(&mut waits, &[], at(2300)), "the EDID is there");
+        assert!(waits.is_empty());
+
+        // Unplugged and plugged again: the time begins anew. A second monitor has its own
+        assert!(edid_step(&mut waits, &[1], at(3000)));
+        assert!(edid_step(&mut waits, &[1, 2], at(6000)));
+        assert!(!edid_step(&mut waits, &[1, 2], at(8000)));
+        assert_eq!(waits.keys().collect::<Vec<_>>(), [&2], "1 comes on without");
+        assert!(!edid_step(&mut waits, &[2], at(11000)));
+        assert!(waits.is_empty());
     }
 
     #[test]
