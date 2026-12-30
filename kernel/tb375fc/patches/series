@@ -497,3 +497,5 @@
 0442-media-mediatek-mt6897-vdec-refuse-a-stream-it-cannot-decode-at-once.patch
 # 0443: 10-bit video (HEVC Main 10): takes the frames of the firmware in MT2T and hands out P010. Needs 0442. Tested on the tablet
 0443-media-mediatek-mt6897-vdec-decode-10-bit-streams-to-P010.patch
+# 0444: a monitor that comes on while the panel is off stayed black and stopped the desktop for 32 s: its overlay gave no interrupt. The register write is tested on the tablet, the patch not yet
+0444-soc-mediatek-mmsys-let-the-DisplayPort-path-of-MT6897-start-alone.patch
