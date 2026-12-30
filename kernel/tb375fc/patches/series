@@ -495,3 +495,5 @@
 0421-Input-novatek-nvt-spi-decode-the-pressure-of-the-Lenovo-Tab-Pen-Plus.patch
 # 0442: a stream that the video decoder cannot do (HEVC 4:2:2) is refused at once; mpv hung on it for ever. Needs 0441. Tested on the tablet
 0442-media-mediatek-mt6897-vdec-refuse-a-stream-it-cannot-decode-at-once.patch
+# 0443: 10-bit video (HEVC Main 10): takes the frames of the firmware in MT2T and hands out P010. Needs 0442. Tested on the tablet
+0443-media-mediatek-mt6897-vdec-decode-10-bit-streams-to-P010.patch
