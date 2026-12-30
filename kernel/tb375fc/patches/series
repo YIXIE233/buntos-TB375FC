@@ -493,3 +493,5 @@
 0441-media-mediatek-mt6897-vdec-let-the-memory-slow-down-during-a-video.patch
 # 0421: decodes the pressure of the Lenovo Tab Pen Plus, which the touch firmware does not know; needs 0420. On by default, off with novatek_nvt_spi.pen_decode=0. Tested on the tablet as a module for -21
 0421-Input-novatek-nvt-spi-decode-the-pressure-of-the-Lenovo-Tab-Pen-Plus.patch
+# 0442: a stream that the video decoder cannot do (HEVC 4:2:2) is refused at once; mpv hung on it for ever. Needs 0441. Tested on the tablet
+0442-media-mediatek-mt6897-vdec-refuse-a-stream-it-cannot-decode-at-once.patch
