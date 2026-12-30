@@ -159,8 +159,8 @@ static bool taken(const VADecPictureParameterBufferAV1 *va, const char **why)
 {
 	const char *no = NULL;
 
-	if (va->profile || va->bit_depth_idx)
-		no = "AV1 that is not 8-bit Main";
+	if (va->profile || va->bit_depth_idx > 1)
+		no = "AV1 that is not Main with 8 or 10 bits";
 	else if (va->seq_info_fields.fields.mono_chrome)
 		no = "AV1 without colour";
 	else if (!va->seq_info_fields.fields.subsampling_x || !va->seq_info_fields.fields.subsampling_y)
@@ -220,7 +220,7 @@ size_t av1_sequence(const VADecPictureParameterBufferAV1 *va, uint8_t *out, size
 	put(&b, 1, 1);						/* enable_superres */
 	put(&b, va->seq_info_fields.fields.enable_cdef, 1);
 	put(&b, 1, 1);						/* enable_restoration */
-	put(&b, 0, 1);						/* high_bitdepth */
+	put(&b, va->bit_depth_idx, 1);				/* high_bitdepth */
 	put(&b, 0, 1);						/* mono_chrome */
 	put(&b, 0, 1);						/* color_description_present_flag */
 	put(&b, va->seq_info_fields.fields.color_range, 1);

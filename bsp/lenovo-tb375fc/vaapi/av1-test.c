@@ -141,7 +141,8 @@ static void read_sequence(const VADecPictureParameterBufferAV1 *va, const uint8_
 	SAME(f(&b, 1), 1);
 	SAME(f(&b, 1), SEQ(enable_cdef));
 	SAME(f(&b, 1), 1);
-	SAME(f(&b, 3), 0);
+	SAME(f(&b, 1), va->bit_depth_idx);
+	SAME(f(&b, 2), 0);
 	SAME(f(&b, 1), SEQ(color_range));
 	SAME(f(&b, 2), 0);
 	SAME(f(&b, 1), 1);
@@ -557,7 +558,7 @@ static void random_sequence(VADecPictureParameterBufferAV1 *va)
 {
 	fill(va, sizeof(*va));
 	va->profile = 0;
-	va->bit_depth_idx = 0;
+	va->bit_depth_idx = rnd(2);
 	SEQ(mono_chrome) = 0;
 	SEQ(subsampling_x) = SEQ(subsampling_y) = 1;
 	SEQ(enable_order_hint) = rnd(8) > 0;
@@ -634,7 +635,7 @@ static void random_picture(VADecPictureParameterBufferAV1 *va, const VADecPictur
 
 	fill(va, sizeof(*va));
 	va->profile = 0;
-	va->bit_depth_idx = 0;
+	va->bit_depth_idx = seq->bit_depth_idx;
 	va->seq_info_fields.value = seq->seq_info_fields.value;
 	va->order_hint_bits_minus_1 = seq->order_hint_bits_minus_1;
 	va->frame_width_minus1 = seq->frame_width_minus1;
@@ -816,7 +817,7 @@ static void test_refused(void)
 } while (0)
 	CHECK(av1_frame(&good, slots, 1, true, out, sizeof(out), &why));
 	REFUSED(a.va.profile = 1);
-	REFUSED(a.va.bit_depth_idx = 1);
+	REFUSED(a.va.bit_depth_idx = 2);
 	REFUSED(a.va.seq_info_fields.fields.mono_chrome = 1);
 	REFUSED(a.va.seq_info_fields.fields.subsampling_y = 0);
 	REFUSED(a.va.pic_info_fields.bits.large_scale_tile = 1);

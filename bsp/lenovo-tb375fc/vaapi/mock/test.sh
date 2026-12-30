@@ -47,6 +47,11 @@ if [ -z "${REAL:-}" ]; then
 	make_stream hevc-long.mp4 320x192 600 -c:v libx265 -preset ultrafast -bf 4 -x265-params log-level=none:keyint=100:min-keyint=100:open-gop=1 &
 	pix=yuv420p10le make_stream hevc10-1080.mp4 1920x1080 40 -c:v libx265 -preset ultrafast -bf 3 -x265-params log-level=none &
 	pix=yuv420p10le make_stream hevc10-opengop.mp4 1280x720 40 -c:v libx265 -preset fast -x265-params log-level=none:open-gop=1:keyint=12:slices=2:weightb=1 &
+	pix=yuv420p10le make_stream vp9_10-720.webm 1280x720 60 -c:v libvpx-vp9 -profile:v 2 -deadline realtime -cpu-used 8 -b:v 2M &
+	pix=yuv420p10le make_stream vp9_10-hidden.webm 640x360 60 -c:v libvpx-vp9 -profile:v 2 -deadline good -cpu-used 5 -b:v 500k -auto-alt-ref 1 -lag-in-frames 16 &
+	pix=yuv420p10le make_stream av1_10-svt-720.mp4 1280x720 60 -c:v libsvtav1 -preset 11 -svtav1-params film-grain=0 &
+	pix=yuv420p10le make_stream av1_10-tiles.mp4 1280x720 40 -c:v libaom-av1 -cpu-used 8 -b:v 2M -tiles 2x2 &
+	pix=yuv420p10le make_stream av1_10-grain.mp4 640x360 40 -c:v libsvtav1 -preset 11 -svtav1-params film-grain=20 &
 	make_stream vp9-720.webm 1280x720 60 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 2M &
 	make_stream vp9-hidden.webm 640x360 60 -c:v libvpx-vp9 -deadline good -cpu-used 5 -b:v 500k -auto-alt-ref 1 -lag-in-frames 16 &
 	make_stream av1-svt-720.mp4 1280x720 60 -c:v libsvtav1 -preset 12 -svtav1-params film-grain=0 &
@@ -58,7 +63,7 @@ fi
 
 one() {	# <file> <way>
 	local f=$1 way=$2 pre=() env=() log="$t/$2-${1##*/}" hw=nv12 sw=yuv420p
-	[[ ${f##*/} != hevc10-* ]] || { hw=p010le; sw=yuv420p10le; }
+	[[ ${f##*/} != *10-* ]] || { hw=p010le; sw=yuv420p10le; }
 	[ -z "${REAL:-}" ] && pre=("$here/mock-vdec.so")
 	case $way in plain|turns|soft|other|idle|dark|late) ;; *) pre+=("$here/export-first.so");; esac
 	case $way in turns|owntrn) pre+=("$here/take-turns.so");; soft|ownsft) pre+=("$here/take-turns.so"); env=(TURNS_KEEP=9);; other) pre+=("$here/take-turns.so"); env=(MOCK_OTHER=,3,4,6,8,9,);; idle|dark) pre+=("$here/take-turns.so"); echo enabled >"$log.panel"; env=(TURNS_IDLE=1 MT6897_VA_REST=0 MT6897_VA_IDLE=15 MT6897_VA_PANEL="$log.panel"); [ "$way" = idle ] || env+=(TURNS_KEEP=9);; late) pre+=("$here/take-turns.so"); env=(TURNS_FIRST=1 TURNS=100000);; esac
@@ -86,7 +91,7 @@ one() {	# <file> <way>
 for f in "$v"/*; do
 	case $f in *10bit*|*interlaced*|*.log|*/tmp-*) continue;; esac
 	[[ ${f##*/} == "${ONLY:-}"* ]] || continue
-	sw=yuv420p; [[ ${f##*/} != hevc10-* ]] || sw=yuv420p10le
+	sw=yuv420p; [[ ${f##*/} != *10-* ]] || sw=yuv420p10le
 	ffmpeg -v error -nostdin -i "$f" -fps_mode passthrough -pix_fmt "$sw" -f framemd5 "$t/${f##*/}.sw" &
 	files+=("$f")
 done

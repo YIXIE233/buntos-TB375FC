@@ -148,6 +148,7 @@ static const struct {
 	uint32_t fourcc;
 } codecs[] = {
 	{ VAProfileVP9Profile0, V4L2_PIX_FMT_VP9 },
+	{ VAProfileVP9Profile2, V4L2_PIX_FMT_VP9 },
 	{ VAProfileH264ConstrainedBaseline, V4L2_PIX_FMT_H264 },
 	{ VAProfileH264Main, V4L2_PIX_FMT_H264 },
 	{ VAProfileH264High, V4L2_PIX_FMT_H264 },
@@ -432,10 +433,18 @@ static uint32_t profile_fourcc(VAProfile profile)
 	return 0;
 }
 
-/* The profiles that can have 10 bits. They can also have 8 */
-static bool profile_ten(VAProfile profile)
+/* The formats of surfaces for a profile: 8 bits, 10 bits or both */
+static unsigned int profile_formats(VAProfile profile)
 {
-	return profile == VAProfileHEVCMain10;
+	switch ((int)profile) {
+	case VAProfileVP9Profile2:
+		return VA_RT_FORMAT_YUV420_10;
+	case VAProfileHEVCMain10:
+	case VAProfileAV1Profile0:
+		return VA_RT_FORMAT_YUV420 | VA_RT_FORMAT_YUV420_10;
+	default:
+		return VA_RT_FORMAT_YUV420;
+	}
 }
 
 /* Codecs whose frames come in the order of decoding, whatever the stream says */
@@ -1697,6 +1706,7 @@ static VAStatus surface_wait(struct driver *d, struct surface *s, uint64_t timeo
 /* The start of a VP9 frame: what the driver has to know about it */
 struct vp9_head {
 	bool show_existing, show, key;
+	bool twelve;		/* 12 bits. Only a frame with a colour header says it */
 	uint8_t refresh;
 	int profile;
 };
@@ -1730,6 +1740,11 @@ static int vp9_parse(const uint8_t *p, size_t len, struct vp9_head *h)
 	error_res = BITS(1);
 	if (h->key) {
 		h->refresh = 0xff;
+		if (h->profile == 2) {
+			if (BITS(24) != 0x498342)
+				return -1;
+			h->twelve = BITS(1);
+		}
 		return 0;
 	}
 	if (!h->show)
@@ -1739,8 +1754,14 @@ static int vp9_parse(const uint8_t *p, size_t len, struct vp9_head *h)
 	if (intra_only) {
 		if (BITS(24) != 0x498342)
 			return -1;
-		if (h->profile > 0)
+		if (h->profile == 2) {
+			h->twelve = BITS(1);
+			if (BITS(3) == 7)	/* RGB, not in this profile */
+				return -1;
+			(void)BITS(1);
+		} else if (h->profile) {
 			return -1;	/* more bits here: not a stream this driver takes */
+		}
 	}
 	h->refresh = BITS(8);
 	return 0;
@@ -1774,7 +1795,7 @@ static unsigned int config_attrib(VAProfile profile, VAConfigAttribType type)
 {
 	switch (type) {
 	case VAConfigAttribRTFormat:
-		return VA_RT_FORMAT_YUV420 | (profile_ten(profile) ? VA_RT_FORMAT_YUV420_10 : 0);
+		return profile_formats(profile);
 	case VAConfigAttribMaxPictureWidth:
 		return MAX_W;
 	case VAConfigAttribMaxPictureHeight:
@@ -1880,7 +1901,7 @@ static VAStatus va_QuerySurfaceAttributes(VADriverContextP ctx, VAConfigID confi
 		int value;
 	} list[] = {
 		{ VASurfaceAttribPixelFormat, VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE,
-		  VA_FOURCC_NV12 },
+		  VA_FOURCC_NV12 },	/* the first one: only for a profile with 8 bits */
 		{ VASurfaceAttribMinWidth, VA_SURFACE_ATTRIB_GETTABLE, MIN_W },
 		{ VASurfaceAttribMinHeight, VA_SURFACE_ATTRIB_GETTABLE, MIN_H },
 		{ VASurfaceAttribMaxWidth, VA_SURFACE_ATTRIB_GETTABLE, MAX_W },
@@ -1891,14 +1912,17 @@ static VAStatus va_QuerySurfaceAttributes(VADriverContextP ctx, VAConfigID confi
 		  VA_FOURCC_P010 },	/* the last one: only for a profile with 10 bits */
 	};
 	struct driver *d = drv(ctx);
-	unsigned int i, n = sizeof(list) / sizeof(list[0]);
+	unsigned int i, n = sizeof(list) / sizeof(list[0]), first, formats;
 	struct config *c;
 
 	pthread_mutex_lock(&d->lock);
 	c = get_config(d, config);
-	if (!c || !profile_ten(c->profile))
-		n--;
+	formats = c ? profile_formats(c->profile) : VA_RT_FORMAT_YUV420;
 	pthread_mutex_unlock(&d->lock);
+	if (!(formats & VA_RT_FORMAT_YUV420_10))
+		n--;
+	first = !(formats & VA_RT_FORMAT_YUV420);
+	n -= first;
 	if (!attribs) {
 		*num = n;
 		return VA_STATUS_SUCCESS;
@@ -1908,10 +1932,10 @@ static VAStatus va_QuerySurfaceAttributes(VADriverContextP ctx, VAConfigID confi
 		return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
 	}
 	for (i = 0; i < n; i++) {
-		attribs[i].type = list[i].type;
-		attribs[i].flags = list[i].flags;
+		attribs[i].type = list[first + i].type;
+		attribs[i].flags = list[first + i].flags;
 		attribs[i].value.type = VAGenericValueTypeInteger;
-		attribs[i].value.value.i = list[i].value;
+		attribs[i].value.value.i = list[first + i].value;
 	}
 	*num = n;
 	return VA_STATUS_SUCCESS;
@@ -2468,12 +2492,13 @@ static VAStatus va_RenderPicture(VADriverContextP ctx, VAContextID context, VABu
 	return st;
 }
 
-static bool vp9_picture(struct context *c, struct picture *p)
+static bool vp9_picture(struct context *c, const struct surface *s, struct picture *p)
 {
 	struct vp9_head h;
 
-	if (vp9_parse(c->au, c->au_len, &h) < 0 || h.show_existing || h.profile != 0) {
-		dbg("a picture of %zu bytes that is not a VP9 profile 0 frame", c->au_len);
+	/* Profile 0 has 8 bits. Profile 2 has 10 or 12 */
+	if (vp9_parse(c->au, c->au_len, &h) < 0 || h.show_existing || h.profile != (s->ten ? 2 : 0) || h.twelve) {
+		dbg("a picture of %zu bytes that is not a VP9 frame of %d bits", c->au_len, s->ten ? 10 : 8);
 		return false;
 	}
 	p->data = c->au;
@@ -2723,6 +2748,9 @@ static bool av1_picture(struct driver *d, struct context *c, struct picture *p)
 	      get_surface(d, a->va.current_display_picture) : ref;
 	if (!ref || !out)
 		goto refuse;
+	why = "a picture and a surface with different bit depths";
+	if (out->ten != !!a->va.bit_depth_idx || ref->ten != out->ten)
+		goto refuse;
 	p->s = out;
 	if (out != ref) {
 		surface_release(d, out);
@@ -2860,7 +2888,7 @@ static VAStatus va_EndPicture(VADriverContextP ctx, VAContextID context)
 	if (c->fourcc == V4L2_PIX_FMT_AV1)
 		ok = av1_picture(d, c, &p);
 	else
-		ok = vp9 ? vp9_picture(c, &p) : nal_picture(c, s, &p);
+		ok = vp9 ? vp9_picture(c, s, &p) : nal_picture(c, s, &p);
 	if (p.s)
 		s = p.s;
 	if (!ok) {
