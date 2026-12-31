@@ -81,6 +81,8 @@ pub fn show(app: &gtk::Application, tr: &Rc<Translations>) {
     page.append(&buttons);
     window.set_child(Some(&page));
     window.set_default_widget(Some(&add));
+    // Without this, Enter would press the first button: later
+    GtkWindowExt::set_focus(&window, Some(&add));
 
     let context = Rc::new(Context::new(tr.clone(), Notice::new(), window.upcast_ref()));
     // The group is not on the screen: it only reads the state and opens the sheet

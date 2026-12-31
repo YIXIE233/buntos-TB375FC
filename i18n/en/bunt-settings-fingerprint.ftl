@@ -4,7 +4,7 @@
 # Fingerprints in Users & Groups (settings/src/pages/fingerprint.rs)
 fingerprint-heading = Fingerprint
 fingerprint-heading-other = Fingerprints of { $name }
-fingerprint-footnote = Rest a finger on the power button to log in and to unlock the screen. The reader keeps the fingerprints, and no program can read them. Your password always works too.
+fingerprint-footnote = Rest a finger on the fingerprint reader to log in and to unlock the screen. The reader keeps the fingerprints, and no program can read them. Your password always works too.
 fingerprint-footnote-other = A finger logs in to the account of { $name } and unlocks its screen.
 fingerprint-none = No fingerprint is set up
 fingerprint-none-text = Log in and unlock the screen with a touch.
@@ -16,9 +16,20 @@ fingerprint-max = You have all { $max } fingers. Remove one to add another.
 fingerprint-add = Add…
 fingerprint-remove = Remove
 fingerprint-remove-named = Remove { $name }
-fingerprint-rename = Rename { $name }
-fingerprint-rename-title = Name of this finger
-fingerprint-name = Name
+fingerprint-rename = Change { $name }
+fingerprint-rename-title = Which finger is this?
+fingerprint-name = Finger
+# The list of fingers. The service keeps the part after "fingerprint-"
+fingerprint-right-thumb = Right thumb
+fingerprint-right-index = Right index finger
+fingerprint-right-middle = Right middle finger
+fingerprint-right-ring = Right ring finger
+fingerprint-right-little = Right little finger
+fingerprint-left-thumb = Left thumb
+fingerprint-left-index = Left index finger
+fingerprint-left-middle = Left middle finger
+fingerprint-left-ring = Left ring finger
+fingerprint-left-little = Left little finger
 fingerprint-save = Save
 fingerprint-keyring = Open saved passwords at login
 fingerprint-keyring-text = A finger at the login screen also opens the passwords that your apps saved.
@@ -28,12 +39,13 @@ fingerprint-keyring-renew = Works again after your next login with the password.
 fingerprint-cancel = Cancel
 fingerprint-continue = Continue
 fingerprint-done = Done
-fingerprint-skip = Skip
 fingerprint-again = Try Again
 fingerprint-later = Set Up Later
 fingerprint-password = Password
 fingerprint-password-needed = Enter your login password to continue.
 fingerprint-password-other = Enter your own login password to continue, not the password of { $name }.
+fingerprint-finger-needed = Touch the fingerprint reader with a finger that is already set up, or enter your login password.
+fingerprint-finger-other = Touch the fingerprint reader with your own finger, or enter your own login password, not the password of { $name }.
 fingerprint-password-wrong = The password is incorrect.
 fingerprint-wait = { $minutes ->
     [one] Too many wrong passwords. Try again in a minute.
@@ -49,8 +61,9 @@ fingerprint-failed = The fingerprint reader doesn’t answer. Try again in a mom
 
 fingerprint-add-title = Add a Fingerprint
 fingerprint-add-title-other = Add a Fingerprint for { $name }
-fingerprint-scan-start = Rest your finger on the power button
-fingerprint-scan-start-sub = Do not push the button in. Lift the finger when the picture changes.
+fingerprint-scan-start = Rest your finger on the fingerprint reader
+fingerprint-scan-start-sub = Lift the finger when the picture changes.
+fingerprint-scan-new = Now rest the new finger on the fingerprint reader
 fingerprint-scan-again = Lift your finger, then touch again
 fingerprint-scan-left = { $count ->
     [0] Almost done
@@ -65,8 +78,6 @@ fingerprint-hint-fast = Too fast. Keep the finger there a little longer.
 fingerprint-added = Fingerprint added
 fingerprint-added-text = This finger now logs you in and unlocks the screen.
 fingerprint-added-other = This finger works after the first login with the password.
-fingerprint-added-linked = This finger now logs you in, unlocks the screen, and opens your saved passwords at login.
-fingerprint-added-unlinked = This finger now logs you in and unlocks the screen. To open your saved passwords at login too, turn that on again in Fingerprint.
 fingerprint-failed-title = Nothing was changed
 fingerprint-remove-title = Remove this fingerprint?
 fingerprint-remove-text = “{ $name }” will no longer log in or unlock the screen.
@@ -74,7 +85,7 @@ fingerprint-removed = Fingerprint removed
 
 fingerprint-keyring-title = Open Saved Passwords at Login
 fingerprint-keyring-intro = Your login password is sealed in the secure part of this device, and only a finger opens it. Enter it to continue.
-fingerprint-keyring-touch1 = Touch the power button with your finger
+fingerprint-keyring-touch1 = Touch the fingerprint reader with your finger
 fingerprint-keyring-touch1-sub = Two touches let this open your saved passwords at login.
 fingerprint-keyring-touch2 = Now once more, as a test
 fingerprint-keyring-touch2-sub = Lift the finger first.
@@ -83,5 +94,5 @@ fingerprint-keyring-done-text = From your next login, one touch is enough.
 fingerprint-no-match = Not recognized. Lift the finger and touch again.
 
 fingerprint-first-run-title = Log in with a touch
-fingerprint-first-run-text = Set up a finger on the power button, and you log in and unlock the screen without typing your password.
+fingerprint-first-run-text = Set up a finger, and you log in and unlock the screen without typing your password.
 fingerprint-first-run-add = Set Up Fingerprint…

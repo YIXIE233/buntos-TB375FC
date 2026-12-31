@@ -27,6 +27,7 @@ use bunt_i18n::{FluentArgs, Translations};
 use gtk4::{self as gtk, gdk, gio, glib, graphene, prelude::*, subclass::prelude::*};
 
 use super::Context;
+use super::fingerprint;
 use crate::widgets::{
     BadgeSize, Sheet, Tint, badge, description_label, follow_dark, rich_row, subtitle_label,
     switch_row,
@@ -41,6 +42,25 @@ const MAX_EXTRAS: usize = 3;
 const CALL_TIMEOUT: i32 = 5000;
 /// 암호를 확인하는 호출. PAM은 틀린 암호에 몇 초 늦게 답한다
 const PASSWORD_TIMEOUT: i32 = 30_000;
+/// The desktop waits 30 s for the finger, and 2 minutes more for each password that somebody types there
+const FINGER_TIMEOUT: i32 = 600_000;
+
+fn proof_timeout(by_finger: bool) -> i32 {
+    if by_finger {
+        FINGER_TIMEOUT
+    } else {
+        PASSWORD_TIMEOUT
+    }
+}
+
+/// Whether this user can answer with a finger. An empty password asks the face service for it, and the desktop shows
+/// the question
+async fn has_finger() -> bool {
+    let user = glib::user_name();
+    fingerprint::fingers(&user.to_string_lossy())
+        .await
+        .is_some_and(|fingers| !fingers.is_empty())
+}
 
 /// EnrollStatus 신호: (세션, 단계, 채운 몫, 안내, yaw, pitch)
 type EnrollUpdate = (String, String, f64, String, f64, f64);
@@ -686,9 +706,16 @@ impl FaceSection {
         } else {
             0
         };
-        let sheet = EnrollSheet::new(self, alternate, slot);
-        self.enroll.replace(Some(sheet.clone()));
-        sheet.window.present();
+        let section = self.clone();
+        glib::spawn_future_local(async move {
+            let finger = has_finger().await;
+            let sheet = EnrollSheet::new(&section, alternate, slot);
+            section.enroll.replace(Some(sheet.clone()));
+            sheet.window.present();
+            if finger {
+                sheet.intro(String::new());
+            }
+        });
     }
 
     fn open_test(self: &Rc<Self>) {
@@ -699,8 +726,16 @@ impl FaceSection {
     }
 
     /// 지우기 시트. `id`가 없으면 모두, 있으면 그 추가 모습만 지운다. 둘 다 로그인 암호를 받는다 (macOS가
-    /// 지문을 지울 때처럼)
+    /// 지문을 지울 때처럼). A finger is as good as the password
     fn open_delete(self: &Rc<Self>, id: Option<String>) {
+        let section = self.clone();
+        glib::spawn_future_local(async move {
+            let finger = has_finger().await;
+            section.show_delete(id, finger);
+        });
+    }
+
+    fn show_delete(self: &Rc<Self>, id: Option<String>, finger: bool) {
         let tr = self.tr();
         let extras = self.enrollment.borrow().extras().len();
         let (title, what) = match &id {
@@ -725,18 +760,35 @@ impl FaceSection {
                 tr.get("face-delete-base-description"),
             ),
         };
-        let description = format!("{what} {}", tr.get("face-password-needed"));
         let sheet = Sheet::new(
             self.context.window().as_ref(),
             Some(&badge("user-trash-symbolic", Tint::Red, BadgeSize::Medium)),
             &title,
-            Some(&description),
+            Some(&what),
             Some(&tr.get("face-cancel")),
             &tr.get("face-delete-confirm"),
         );
         sheet.confirm.remove_css_class("suggested-action");
         sheet.confirm.add_css_class("destructive-action");
-        let password = sheet.add_entry(&tr.get("face-password"), true);
+        // With a finger the desktop asks for it. The password comes only if that fails
+        let question = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .visible(!finger)
+            .build();
+        question.append(&centered_label(
+            "face-sheet-text",
+            &tr.get("face-password-needed"),
+        ));
+        let password = gtk::PasswordEntry::builder()
+            .placeholder_text(tr.get("face-password"))
+            .activates_default(true)
+            .halign(gtk::Align::Center)
+            .width_request(260)
+            .build();
+        password.update_property(&[gtk::accessible::Property::Label(&tr.get("face-password"))]);
+        question.append(&password);
+        sheet.content.append(&question);
         let error = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
@@ -754,7 +806,8 @@ impl FaceSection {
                 return;
             };
             let text = password.text().to_string();
-            if text.is_empty() {
+            let by_finger = !question.is_visible();
+            if text.is_empty() && !by_finger {
                 password.grab_focus();
                 return;
             }
@@ -767,8 +820,9 @@ impl FaceSection {
                 None => ("DeleteAll", (text.as_str(),).to_variant()),
             };
             let weak = Rc::downgrade(&section);
-            let (window, password, error, confirm) = (
+            let (window, question, password, error, confirm) = (
                 window.clone(),
+                question.clone(),
                 password.clone(),
                 error.clone(),
                 confirm.clone(),
@@ -779,7 +833,7 @@ impl FaceSection {
                         method,
                         Some(&args),
                         gio::DBusCallFlags::NONE,
-                        PASSWORD_TIMEOUT,
+                        proof_timeout(by_finger),
                     )
                     .await;
                 let Some(section) = weak.upgrade() else {
@@ -793,8 +847,10 @@ impl FaceSection {
                         section.refresh();
                     }
                     Err(err) => {
+                        // No finger is no mistake: the password is next
                         error.set_text(&error_text(section.tr(), &err));
-                        error.set_visible(true);
+                        error.set_visible(!by_finger);
+                        question.set_visible(true);
                         password.set_text("");
                         password.grab_focus();
                     }
@@ -1227,6 +1283,13 @@ impl EnrollSheet {
         sheet
     }
 
+    fn intro(&self, secret: String) {
+        self.secret.replace(Some(secret));
+        self.stack.set_visible_child_name("intro");
+        self.window.set_default_widget(Some(&self.start));
+        self.start.grab_focus();
+    }
+
     fn password_entered(&self) {
         let text = self.password.text().to_string();
         if text.is_empty() {
@@ -1235,10 +1298,7 @@ impl EnrollSheet {
         }
         self.password.set_text("");
         self.password_error.set_visible(false);
-        self.secret.replace(Some(text));
-        self.stack.set_visible_child_name("intro");
-        self.window.set_default_widget(Some(&self.start));
-        self.start.grab_focus();
+        self.intro(text);
     }
 
     /// 시작: 암호와 함께 서비스에 등록을 청한다. 서비스가 암호를 확인하고 카메라를 켠다
@@ -1253,13 +1313,14 @@ impl EnrollSheet {
         self.starting.set(true);
         let weak = Rc::downgrade(self);
         let alternate = self.alternate;
+        let by_finger = secret.is_empty();
         glib::spawn_future_local(async move {
             let result = proxy
                 .call_future(
                     "StartEnroll",
                     Some(&(secret.as_str(), alternate).to_variant()),
                     gio::DBusCallFlags::NONE,
-                    PASSWORD_TIMEOUT,
+                    proof_timeout(by_finger),
                 )
                 .await;
             drop(secret);
@@ -1290,7 +1351,8 @@ impl EnrollSheet {
                     sheet
                         .password_error
                         .set_text(&error_text(section.tr(), &err));
-                    sheet.password_error.set_visible(true);
+                    // No finger is no mistake: the password is next
+                    sheet.password_error.set_visible(!by_finger);
                     sheet.stack.set_visible_child_name("password");
                     sheet.window.set_default_widget(Some(&sheet.password_next));
                     sheet.password.grab_focus();

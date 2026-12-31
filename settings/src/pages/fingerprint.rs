@@ -4,9 +4,10 @@
 //! Fingerprints in Users & Groups: list, add, name and remove, for the own account and, for an administrator, for
 //! another one. The group is not there without a reader.
 //!
-//! This program decides nothing. The service that owns the reader runs as root, asks for the password of the caller
-//! before each finger that is added or removed, and checks it itself. The password goes to the service only after the
-//! question, on the connection of this one request. Closing the connection cancels the request.
+//! This program decides nothing. The service that owns the reader runs as root. Before each finger that is added or
+//! removed it wants a finger of the caller that it knows, or the password of the caller, and checks it itself. The first
+//! finger after the first login needs no second password. The password goes to the service only after the question, on
+//! the connection of this one request. Closing the connection cancels the request.
 //!
 //! The service is the one of the login and lock screens (greeter/src/fingerprint.rs): a stream socket, one request, then
 //! one event per line.
@@ -14,7 +15,10 @@
 use std::{
     cell::{Cell, RefCell},
     f64::consts::PI,
+    future::poll_fn,
     rc::Rc,
+    task::{Poll, Waker},
+    time::{Duration, Instant},
 };
 
 use bunt_i18n::{FluentArgs, Translations};
@@ -31,7 +35,21 @@ use crate::widgets::{
 const SOCKET: &str = "/run/tb375fc-fp/socket";
 /// The service reads no longer password
 const PASSWORD_MAX_BYTES: usize = 512;
-const NAME_MAX_CHARS: i32 = 40;
+/// What the service keeps as the name of a finger, in the order of the list. fingerprint-… in the translations
+const FINGERS: [&str; 10] = [
+    "right-thumb",
+    "right-index",
+    "right-middle",
+    "right-ring",
+    "right-little",
+    "left-thumb",
+    "left-index",
+    "left-middle",
+    "left-ring",
+    "left-little",
+];
+/// The service waits for the password for 120 s. An error after this time means only that nobody was there
+const QUESTION: Duration = Duration::from_secs(110);
 
 // --- the service
 
@@ -39,6 +57,10 @@ const NAME_MAX_CHARS: i32 = 40;
 enum Event {
     /// The service asks for the password of the caller
     Password,
+    /// A finger that it knows is good too. The scan is on
+    Finger,
+    /// No longer: only the password
+    Typed,
     Scan,
     /// What the reader thinks of a touch: 0 is good
     Acquired(u32),
@@ -78,6 +100,8 @@ fn event(line: &str) -> Option<Event> {
     let number = || rest.parse().ok();
     Some(match word {
         "password" => Event::Password,
+        "finger" => Event::Finger,
+        "typed" => Event::Typed,
         "scan" => Event::Scan,
         "acquired" => Event::Acquired(number()?),
         "progress" => Event::Progress(number()?),
@@ -163,16 +187,6 @@ impl Link {
         Event::Trouble(Trouble::Failed)
     }
 
-    /// Answers the question for the password. Err: the request ended before it
-    async fn prove(&self, password: &str) -> Result<(), Trouble> {
-        match self.event().await {
-            Event::Password if password.len() > PASSWORD_MAX_BYTES => Err(Trouble::WrongPassword),
-            Event::Password if self.say(password).await => Ok(()),
-            Event::Trouble(trouble) => Err(trouble),
-            _ => Err(Trouble::Failed),
-        }
-    }
-
     fn close(&self) {
         // also wakes the reader of the last line
         let _ = self.connection.socket().shutdown(true, true);
@@ -182,6 +196,211 @@ impl Link {
 impl Drop for Link {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// The question before a change: a finger that the service knows, or the password. The caller puts the widgets in its
+/// sheet, and calls `submit` for its button
+struct Proof {
+    tr: Rc<Translations>,
+    target: Target,
+    hint: gtk::Label,
+    password: gtk::PasswordEntry,
+    error: gtk::Label,
+    confirm: gtk::Button,
+    /// The request that is on. The service has asked for the password
+    link: RefCell<Option<Rc<Link>>>,
+    asked: Cell<bool>,
+    /// The password that no request has taken yet
+    typed: RefCell<Option<String>>,
+    waker: RefCell<Option<Waker>>,
+    closed: Cell<bool>,
+    /// Shows the page with these widgets, if there is another one
+    show: RefCell<Option<Box<dyn Fn()>>>,
+    /// A finger answered, so the next touch is for another one
+    touched: Cell<bool>,
+}
+
+impl Proof {
+    fn new(tr: &Rc<Translations>, target: &Target, confirm: &gtk::Button) -> Rc<Self> {
+        let password = gtk::PasswordEntry::builder()
+            .placeholder_text(tr.get("fingerprint-password"))
+            .activates_default(true)
+            .halign(gtk::Align::Center)
+            .width_request(260)
+            .build();
+        password.update_property(&[gtk::accessible::Property::Label(
+            &tr.get("fingerprint-password"),
+        )]);
+        let proof = Rc::new(Self {
+            tr: tr.clone(),
+            target: target.clone(),
+            hint: centered_label("face-sheet-text", ""),
+            password,
+            error: error_label(),
+            confirm: confirm.clone(),
+            link: RefCell::default(),
+            asked: Cell::new(false),
+            typed: RefCell::default(),
+            waker: RefCell::default(),
+            closed: Cell::new(false),
+            show: RefCell::default(),
+            touched: Cell::new(false),
+        });
+        proof.offer_finger(false);
+        proof
+    }
+
+    fn append_to(&self, page: &gtk::Box) {
+        page.append(&self.hint);
+        page.append(&self.password);
+        page.append(&self.error);
+    }
+
+    fn offer_finger(&self, finger: bool) {
+        let (own, other) = if finger {
+            ("fingerprint-finger-needed", "fingerprint-finger-other")
+        } else {
+            ("fingerprint-password-needed", "fingerprint-password-other")
+        };
+        self.hint.set_text(&self.target.text(&self.tr, own, other));
+    }
+
+    fn show(&self) {
+        if let Some(show) = self.show.borrow().as_ref() {
+            show();
+        }
+    }
+
+    fn tell(&self, text: Option<String>) {
+        self.error.set_text(text.as_deref().unwrap_or_default());
+        self.error.set_visible(text.is_some());
+    }
+
+    fn busy(&self, busy: bool) {
+        self.password.set_sensitive(!busy);
+        self.confirm.set_sensitive(!busy);
+        if !busy {
+            self.password.grab_focus();
+        }
+    }
+
+    fn submit(&self) {
+        let text = self.password.text().to_string();
+        if text.is_empty() {
+            self.password.grab_focus();
+            return;
+        }
+        self.password.set_text("");
+        self.tell(None);
+        if text.len() > PASSWORD_MAX_BYTES {
+            return self.tell(Some(trouble_text(&self.tr, Trouble::WrongPassword)));
+        }
+        self.busy(true);
+        let link = self.link.borrow().clone();
+        match link.filter(|_| self.asked.replace(false)) {
+            Some(link) => {
+                glib::spawn_future_local(async move { link.say(&text).await });
+            }
+            None => {
+                self.typed.replace(Some(text));
+                if let Some(waker) = self.waker.take() {
+                    waker.wake();
+                }
+            }
+        }
+    }
+
+    /// The sheet closed
+    fn close(&self) {
+        self.closed.set(true);
+        self.password.set_text("");
+        self.typed.take();
+        if let Some(link) = self.link.take() {
+            link.close();
+        }
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+
+    /// Until somebody has typed a password, or the sheet closed
+    async fn wait(&self) {
+        poll_fn(|context| {
+            if self.closed.get() || self.typed.borrow().is_some() {
+                return Poll::Ready(());
+            }
+            self.waker.replace(Some(context.waker().clone()));
+            Poll::Pending
+        })
+        .await;
+    }
+
+    /// Makes the request and asks until the service allows it. Returns its first event after that
+    async fn run(&self, request: &str) -> Result<(Rc<Link>, Event), Trouble> {
+        loop {
+            if self.closed.get() {
+                return Err(Trouble::Cancelled);
+            }
+            let started = Instant::now();
+            let trouble = match self.attempt(request).await {
+                Ok(done) => return Ok(done),
+                Err(trouble) => trouble,
+            };
+            self.asked.set(false);
+            self.link.replace(None);
+            if self.closed.get() {
+                return Err(Trouble::Cancelled);
+            }
+            self.show();
+            self.offer_finger(false);
+            let nobody = trouble == Trouble::Failed && started.elapsed() > QUESTION;
+            if !nobody {
+                self.tell(Some(trouble_text(&self.tr, trouble)));
+            }
+            self.busy(false);
+            // After a wrong one the service asks again. All others would only fail again at once
+            if trouble != Trouble::WrongPassword {
+                self.wait().await;
+            }
+        }
+    }
+
+    async fn attempt(&self, request: &str) -> Result<(Rc<Link>, Event), Trouble> {
+        let link = Rc::new(Link::open(request).await.ok_or(Trouble::Failed)?);
+        if self.closed.get() {
+            return Err(Trouble::Cancelled);
+        }
+        self.link.replace(Some(link.clone()));
+        let mut finger = false;
+        loop {
+            match link.event().await {
+                Event::Password => match self.typed.take() {
+                    Some(text) => {
+                        link.say(&text).await;
+                    }
+                    None => {
+                        self.asked.set(true);
+                        self.show();
+                    }
+                },
+                Event::Finger => {
+                    finger = true;
+                    self.offer_finger(true);
+                }
+                Event::Typed => {
+                    finger = false;
+                    self.offer_finger(false);
+                }
+                Event::NoMatch => self.tell(Some(self.tr.get("fingerprint-no-match"))),
+                Event::Trouble(trouble) => return Err(trouble),
+                event => {
+                    // Still nothing typed: it was the finger
+                    self.touched.set(finger && self.asked.get());
+                    return Ok((link, event));
+                }
+            }
+        }
     }
 }
 
@@ -202,13 +421,15 @@ enum Keyring {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Finger {
     id: String,
-    /// What the user called it. Empty: a finger of the command line
+    /// One of FINGERS, or a name that the user typed in an older version. Empty: a finger of the command line
     name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fingers {
     max: usize,
+    /// The first finger of a user who has just logged in with the password for the first time: no question
+    first: bool,
     keyring: Keyring,
     list: Vec<Finger>,
 }
@@ -221,6 +442,10 @@ impl Fingers {
         }
         let mut fingers = Self::default();
         for line in lines {
+            if line == "first" {
+                fingers.first = true;
+                continue;
+            }
             let mut words = line.splitn(4, ' ');
             match (words.next()?, words.next()?) {
                 ("max", number) => fingers.max = number.parse().ok()?,
@@ -249,20 +474,59 @@ impl Fingers {
 
     fn label(&self, tr: &Translations, index: usize) -> String {
         match self.list.get(index) {
-            Some(finger) if !finger.name.is_empty() => finger.name.clone(),
+            Some(finger) if !finger.name.is_empty() => shown(tr, &finger.name),
             _ => numbered(tr, index + 1),
         }
     }
 
-    /// "Finger N", with the lowest number that no finger shows
-    fn next_name(&self, tr: &Translations) -> String {
-        let used: Vec<String> = (0..self.list.len())
-            .map(|index| self.label(tr, index))
-            .collect();
-        (1..)
-            .map(|number| numbered(tr, number))
-            .find(|name| !used.contains(name))
-            .expect("there is always a free number")
+    /// The first finger of the list that is not set up yet
+    fn next_name(&self) -> &'static str {
+        FINGERS
+            .into_iter()
+            .find(|name| !self.list.iter().any(|finger| finger.name == *name))
+            .unwrap_or(FINGERS[0])
+    }
+}
+
+fn shown(tr: &Translations, name: &str) -> String {
+    if FINGERS.contains(&name) {
+        tr.get(&format!("fingerprint-{name}"))
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The list of all fingers. A name from an older version stays as the last choice
+struct FingerMenu {
+    menu: gtk::DropDown,
+    names: Vec<String>,
+}
+
+impl FingerMenu {
+    fn new(tr: &Translations, name: &str) -> Self {
+        let mut names: Vec<String> = FINGERS.map(str::to_owned).into();
+        if !name.is_empty() && !FINGERS.contains(&name) {
+            names.push(name.to_owned());
+        }
+        let labels: Vec<String> = names.iter().map(|name| shown(tr, name)).collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let menu = gtk::DropDown::from_strings(&labels);
+        menu.update_property(&[gtk::accessible::Property::Label(
+            &tr.get("fingerprint-name"),
+        )]);
+        let menu = Self { menu, names };
+        menu.select(name);
+        menu
+    }
+
+    fn select(&self, name: &str) {
+        let place = self.names.iter().position(|it| it == name).unwrap_or(0);
+        self.menu.set_selected(place as u32);
+    }
+
+    fn selected(&self) -> &str {
+        let place = self.menu.selected() as usize;
+        self.names.get(place).map_or(FINGERS[0], String::as_str)
     }
 }
 
@@ -280,16 +544,6 @@ pub async fn fingers(user: &str) -> Option<Fingers> {
         lines.push(line);
     }
     Fingers::parse(&lines)
-}
-
-/// One line without spaces at its ends, for the protocol
-fn clean_name(name: &str) -> String {
-    let words: Vec<&str> = name.split_whitespace().collect();
-    words
-        .join(" ")
-        .chars()
-        .take(NAME_MAX_CHARS as usize)
-        .collect()
 }
 
 // --- the group
@@ -434,7 +688,7 @@ impl FingerprintSection {
             let label = tr.get_with("fingerprint-rename", &args);
             rename.update_property(&[gtk::accessible::Property::Label(&label)]);
             self.on_click(&rename, {
-                let (id, name) = (finger.id.clone(), name.clone());
+                let (id, name) = (finger.id.clone(), finger.name.clone());
                 move |section| section.open_rename(&id, &name)
             });
             let remove = gtk::Button::with_label(&tr.get("fingerprint-remove"));
@@ -561,22 +815,17 @@ impl FingerprintSection {
             Some(&tr.get("fingerprint-cancel")),
             &tr.get("fingerprint-save"),
         );
-        let entry = sheet.add_entry(&tr.get("fingerprint-name"), false);
-        entry.set_max_length(NAME_MAX_CHARS);
-        entry.set_text(name);
+        let menu = FingerMenu::new(tr, name);
+        menu.menu.set_halign(gtk::Align::Center);
+        sheet.content.append(&menu.menu);
         let request = format!("name {} {id}", self.target.user);
         let window = sheet.window.clone();
         let section = Rc::downgrade(self);
         sheet.confirm.connect_clicked(move |_| {
-            let name = clean_name(&entry.text());
             let Some(section) = section.upgrade() else {
                 return;
             };
-            if name.is_empty() {
-                entry.grab_focus();
-                return;
-            }
-            let request = format!("{request} {name}");
+            let request = format!("{request} {}", menu.selected());
             window.close();
             glib::spawn_future_local(async move {
                 section.simple(&request).await;
@@ -590,76 +839,40 @@ impl FingerprintSection {
         let tr = self.tr();
         let mut args = FluentArgs::new();
         args.set("name", name.to_owned());
-        let description = format!(
-            "{} {}",
-            tr.get_with("fingerprint-remove-text", &args),
-            self.target.text(
-                tr,
-                "fingerprint-password-needed",
-                "fingerprint-password-other"
-            ),
-        );
         let sheet = Sheet::new(
             self.context.window().as_ref(),
             Some(&badge("user-trash-symbolic", Tint::Red, BadgeSize::Medium)),
             &tr.get("fingerprint-remove-title"),
-            Some(&description),
+            Some(&tr.get_with("fingerprint-remove-text", &args)),
             Some(&tr.get("fingerprint-cancel")),
             &tr.get("fingerprint-remove"),
         );
         sheet.confirm.remove_css_class("suggested-action");
         sheet.confirm.add_css_class("destructive-action");
-        let password = sheet.add_entry(&tr.get("fingerprint-password"), true);
-        let error = error_label();
-        error.set_xalign(0.0);
-        sheet.content.append(&error);
+        let proof = Proof::new(&self.context.tr, &self.target, &sheet.confirm);
+        proof.append_to(&sheet.content);
+        let asks = proof.clone();
+        sheet.confirm.connect_clicked(move |_| asks.submit());
+        let asks = proof.clone();
+        sheet.window.connect_close_request(move |_| {
+            asks.close();
+            glib::Propagation::Proceed
+        });
         let request = format!("delete {} {id}", self.target.user);
         let window = sheet.window.clone();
-        let section = Rc::downgrade(self);
-        sheet.confirm.connect_clicked(move |confirm| {
-            let text = password.text().to_string();
-            let Some(section) = section.upgrade() else {
-                return;
-            };
-            if text.is_empty() {
-                password.grab_focus();
-                return;
-            }
-            confirm.set_sensitive(false);
-            password.set_text("");
-            let (request, window) = (request.clone(), window.clone());
-            let (password, error, confirm) = (password.clone(), error.clone(), confirm.clone());
-            glib::spawn_future_local(async move {
-                let result = remove(&request, &text).await;
-                drop(text);
-                confirm.set_sensitive(true);
-                match result {
-                    Ok(()) => {
-                        window.close();
-                        section
-                            .context
-                            .notify(&section.tr().get("fingerprint-removed"));
-                    }
-                    Err(trouble) => {
-                        error.set_text(&trouble_text(section.tr(), trouble));
-                        error.set_visible(true);
-                        password.grab_focus();
-                    }
-                }
-                section.refresh();
-            });
-        });
+        let section = self.clone();
         sheet.present();
-    }
-}
-
-async fn remove(request: &str, password: &str) -> Result<(), Trouble> {
-    let link = Link::open(request).await.ok_or(Trouble::Failed)?;
-    link.prove(password).await?;
-    match link.event().await {
-        Event::Ok => Ok(()),
-        Event::Trouble(trouble) => Err(trouble),
-        _ => Err(Trouble::Failed),
+        proof.password.grab_focus();
+        glib::spawn_future_local(async move {
+            let done = proof.run(&request).await;
+            if done.is_ok() {
+                window.close();
+                section
+                    .context
+                    .notify(&section.tr().get("fingerprint-removed"));
+            }
+            section.refresh();
+        });
     }
 }
 
@@ -752,8 +965,7 @@ struct FingerSheet {
     work: Work,
     window: gtk::Window,
     stack: gtk::Stack,
-    password: gtk::PasswordEntry,
-    password_error: gtk::Label,
+    proof: Rc<Proof>,
     next: gtk::Button,
     glyph: Glyph,
     main: gtk::Label,
@@ -763,11 +975,9 @@ struct FingerSheet {
     done_title: gtk::Label,
     done_text: gtk::Label,
     name_row: gtk::Box,
-    name: gtk::Entry,
+    name: FingerMenu,
     again: gtk::Button,
     done: gtk::Button,
-    /// The request that is on
-    link: RefCell<Option<Rc<Link>>>,
     closed: Cell<bool>,
     /// The finger that was added and the name that it has
     added: RefCell<Option<Finger>>,
@@ -796,32 +1006,17 @@ impl FingerSheet {
         let page = page_box();
         page.append(&Glyph::new(72).area);
         page.append(&centered_label("face-sheet-title", &title));
-        page.append(&centered_label(
-            "face-sheet-text",
-            &match work {
-                Work::Add { .. } => target.text(
-                    tr,
-                    "fingerprint-password-needed",
-                    "fingerprint-password-other",
-                ),
-                Work::Keyring => tr.get("fingerprint-keyring-intro"),
-            },
-        ));
-        let password = gtk::PasswordEntry::builder()
-            .placeholder_text(tr.get("fingerprint-password"))
-            .activates_default(true)
-            .halign(gtk::Align::Center)
-            .width_request(260)
-            .build();
-        password.update_property(&[gtk::accessible::Property::Label(
-            &tr.get("fingerprint-password"),
-        )]);
-        page.append(&password);
-        let password_error = error_label();
-        page.append(&password_error);
+        if work == Work::Keyring {
+            page.append(&centered_label(
+                "face-sheet-text",
+                &tr.get("fingerprint-keyring-intro"),
+            ));
+        }
+        let next = suggested(&tr.get("fingerprint-continue"));
+        let proof = Proof::new(&section.context.tr, target, &next);
+        proof.append_to(&page);
         let buttons = buttons_row();
         let cancel = gtk::Button::with_label(&cancel_label);
-        let next = suggested(&tr.get("fingerprint-continue"));
         buttons.append(&cancel);
         buttons.append(&next);
         finish_page(&page, &buttons);
@@ -856,15 +1051,8 @@ impl FingerSheet {
             .halign(gtk::Align::Center)
             .build();
         name_row.append(&gtk::Label::new(Some(&tr.get("fingerprint-name"))));
-        let name = gtk::Entry::builder()
-            .activates_default(true)
-            .max_length(NAME_MAX_CHARS)
-            .width_chars(20)
-            .build();
-        name.update_property(&[gtk::accessible::Property::Label(
-            &tr.get("fingerprint-name"),
-        )]);
-        name_row.append(&name);
+        let name = FingerMenu::new(tr, FINGERS[0]);
+        name_row.append(&name.menu);
         page.append(&name_row);
         let buttons = buttons_row();
         let again = gtk::Button::with_label(&tr.get("fingerprint-again"));
@@ -881,8 +1069,7 @@ impl FingerSheet {
             work,
             window,
             stack,
-            password,
-            password_error,
+            proof,
             next,
             glyph,
             main,
@@ -895,7 +1082,6 @@ impl FingerSheet {
             name,
             again,
             done,
-            link: RefCell::default(),
             closed: Cell::new(false),
             added: RefCell::default(),
         });
@@ -910,13 +1096,13 @@ impl FingerSheet {
         let weak = Rc::downgrade(&sheet);
         sheet.next.connect_clicked(move |_| {
             if let Some(sheet) = weak.upgrade() {
-                sheet.password_entered();
+                sheet.proof.submit();
             }
         });
         let weak = Rc::downgrade(&sheet);
         sheet.again.connect_clicked(move |_| {
             if let Some(sheet) = weak.upgrade() {
-                sheet.ask_again(None);
+                sheet.start();
             }
         });
         // the window holds the sheet until it closes
@@ -927,6 +1113,13 @@ impl FingerSheet {
             }
             glib::Propagation::Proceed
         });
+        let weak = Rc::downgrade(&sheet);
+        sheet.proof.show.replace(Some(Box::new(move || {
+            if let Some(sheet) = weak.upgrade() {
+                sheet.show_question();
+            }
+        })));
+        sheet.start();
         sheet
     }
 
@@ -938,37 +1131,30 @@ impl FingerSheet {
         &self.section.target.user
     }
 
-    fn password_entered(self: &Rc<Self>) {
-        let text = self.password.text().to_string();
-        if text.is_empty() {
-            self.password.grab_focus();
-            return;
+    /// Asks the service at once, because it can wait for a finger
+    fn start(self: &Rc<Self>) {
+        // No question comes, so do not show the page for it. If it comes after all, the page comes too
+        if self.section.fingers.borrow().first && self.work != Work::Keyring {
+            self.show_scan("fingerprint-scan-start", "fingerprint-scan-start-sub");
+        } else {
+            self.proof.tell(None);
+            self.show_question();
         }
-        self.password.set_text("");
-        self.password_error.set_visible(false);
-        self.next.set_sensitive(false);
-        self.password.set_sensitive(false);
         let sheet = self.clone();
         glib::spawn_future_local(async move {
             let result = match sheet.work {
-                Work::Add { .. } => sheet.add(text).await,
+                Work::Add { .. } => sheet.add().await,
                 Work::Keyring => sheet
-                    .keyring(&text)
+                    .keyring()
                     .await
                     .map(|()| ("fingerprint-keyring-done", "fingerprint-keyring-done-text")),
             };
-            sheet.link.replace(None);
-            sheet.next.set_sensitive(true);
-            sheet.password.set_sensitive(true);
+            sheet.proof.link.replace(None);
             if sheet.closed.get() {
                 return;
             }
             match result {
                 Ok((title, text)) => sheet.finish(true, title, &sheet.tr().get(text)),
-                // before the scan there is something to correct on the first page
-                Err(trouble) if sheet.stack.visible_child_name().as_deref() == Some("password") => {
-                    sheet.ask_again(Some(trouble));
-                }
                 Err(trouble) => sheet.finish(
                     false,
                     "fingerprint-failed-title",
@@ -978,38 +1164,32 @@ impl FingerSheet {
         });
     }
 
-    fn ask_again(&self, trouble: Option<Trouble>) {
-        if let Some(trouble) = trouble {
-            self.password_error
-                .set_text(&trouble_text(self.tr(), trouble));
-        }
-        self.password_error.set_visible(trouble.is_some());
+    fn show_question(&self) {
         self.stack.set_visible_child_name("password");
         self.window.set_default_widget(Some(&self.next));
-        self.password.grab_focus();
-    }
-
-    async fn open_link(&self, request: &str, password: &str) -> Result<Rc<Link>, Trouble> {
-        let link = Rc::new(Link::open(request).await.ok_or(Trouble::Failed)?);
-        if self.closed.get() {
-            return Err(Trouble::Cancelled);
-        }
-        self.link.replace(Some(link.clone()));
-        link.prove(password).await?;
-        Ok(link)
+        self.proof.password.grab_focus();
     }
 
     /// Returns the title and the text of the last page
-    async fn add(&self, password: String) -> Result<(&'static str, &'static str), Trouble> {
-        let before = self.section.fingers.borrow().clone();
-        let name = before.next_name(self.tr());
+    async fn add(&self) -> Result<(&'static str, &'static str), Trouble> {
+        let name = self.section.fingers.borrow().next_name();
         let request = format!("add {} {name}", self.user());
-        let link = self.open_link(&request, &password).await?;
+        let (link, first) = self.proof.run(&request).await?;
+        let mut next = Some(first);
         let mut total = 0;
         let id = loop {
-            match link.event().await {
+            let event = match next.take() {
+                Some(event) => event,
+                None => link.event().await,
+            };
+            match event {
                 Event::Scan => {
-                    self.show_scan("fingerprint-scan-start", "fingerprint-scan-start-sub")
+                    let title = if self.proof.touched.get() {
+                        "fingerprint-scan-new"
+                    } else {
+                        "fingerprint-scan-start"
+                    };
+                    self.show_scan(title, "fingerprint-scan-start-sub");
                 }
                 Event::Acquired(code) => {
                     if let Some(hint) = hint(code) {
@@ -1031,24 +1211,13 @@ impl FingerSheet {
             }
         };
         self.glyph.set(1.0, Tone::Good);
-        self.added.replace(Some(Finger { id, name }));
-
-        // A new finger ends the link to the login keyring, for all users of the tablet
-        let mine = self.section.target.other.is_none();
-        let linked = matches!(
-            before.keyring,
-            Keyring::On | Keyring::Renew | Keyring::Again
-        );
-        if mine && linked {
-            return Ok(match self.keyring(&password).await {
-                Ok(()) => ("fingerprint-added", "fingerprint-added-linked"),
-                Err(_) => ("fingerprint-added", "fingerprint-added-unlinked"),
-            });
-        }
-        drop(password);
+        self.added.replace(Some(Finger {
+            id,
+            name: name.to_owned(),
+        }));
         Ok((
             "fingerprint-added",
-            if mine {
+            if self.section.target.other.is_none() {
                 "fingerprint-added-text"
             } else {
                 "fingerprint-added-other"
@@ -1057,14 +1226,16 @@ impl FingerSheet {
     }
 
     /// Two touches that let a finger open the login keyring
-    async fn keyring(&self, password: &str) -> Result<(), Trouble> {
+    async fn keyring(&self) -> Result<(), Trouble> {
         let request = format!("keyring {} on", self.user());
-        let link = self.open_link(&request, password).await?;
-        if self.work != Work::Keyring {
-            self.skip.set_label(&self.tr().get("fingerprint-skip"));
-        }
+        let (link, first) = self.proof.run(&request).await?;
+        let mut next = Some(first);
         loop {
-            match link.event().await {
+            let event = match next.take() {
+                Some(event) => event,
+                None => link.event().await,
+            };
+            match event {
                 Event::Touch(1) => {
                     self.glyph.set(0.0, Tone::Active);
                     self.show_scan(
@@ -1103,7 +1274,7 @@ impl FingerSheet {
         let added = self.added.borrow();
         self.name_row.set_visible(good && added.is_some());
         if let Some(finger) = added.as_ref() {
-            self.name.set_text(&finger.name);
+            self.name.select(&finger.name);
         }
         self.again.set_visible(!good);
         self.stack.set_visible_child_name("done");
@@ -1113,16 +1284,12 @@ impl FingerSheet {
 
     fn close(self: &Rc<Self>) {
         self.closed.set(true);
-        self.password.set_text("");
         // This cancels a request that is on. A finger that is complete stays
-        if let Some(link) = self.link.take() {
-            link.close();
-        }
+        self.proof.close();
         let sheet = self.clone();
         let rename = self.added.take().and_then(|finger| {
-            let name = clean_name(&self.name.text());
-            (!name.is_empty() && name != finger.name)
-                .then(|| format!("name {} {} {name}", self.user(), finger.id))
+            let name = self.name.selected();
+            (name != finger.name).then(|| format!("name {} {} {name}", self.user(), finger.id))
         });
         glib::spawn_future_local(async move {
             if let Some(request) = rename {
@@ -1312,6 +1479,14 @@ mod tests {
     }
 
     #[test]
+    fn the_first_finger_needs_no_password() {
+        let first = |text| Fingers::parse(&lines(text)).unwrap().first;
+        assert!(first("max 5\nkeyring off\nfirst\nok"));
+        assert!(!first("max 5\nkeyring off\nok"));
+        assert!(!first("max 5\nkeyring off\nfinger 1 7 first\nok"));
+    }
+
+    #[test]
     fn an_answer_that_is_not_complete_is_no_reader() {
         // no service, an old service, a service that ended in the middle
         for text in ["", "denied", "error", "max 5\nkeyring off", "max x\nok"] {
@@ -1323,6 +1498,8 @@ mod tests {
     fn only_the_exact_words_are_events() {
         assert_eq!(event("enrolled 12"), Some(Event::Enrolled("12".into())));
         assert_eq!(event("progress 7"), Some(Event::Progress(7)));
+        assert_eq!(event("finger"), Some(Event::Finger));
+        assert_eq!(event("typed"), Some(Event::Typed));
         assert_eq!(event("touch 2"), Some(Event::Touch(2)));
         assert_eq!(event("error 3"), Some(Event::Trouble(Trouble::Timeout)));
         assert_eq!(event("error 4"), Some(Event::Trouble(Trouble::NoSpace)));
@@ -1342,25 +1519,41 @@ mod tests {
     }
 
     #[test]
-    fn a_new_finger_gets_the_lowest_free_number() {
-        let tr = Translations::for_language(crate::TRANSLATIONS, "en");
-        let finger = |name: &str| Finger {
-            id: "1".into(),
-            name: name.into(),
+    fn a_new_finger_is_the_first_one_that_is_free() {
+        let named = |names: &[&str]| Fingers {
+            list: names
+                .iter()
+                .map(|name| Finger {
+                    id: "1".into(),
+                    name: (*name).into(),
+                })
+                .collect(),
+            ..Default::default()
         };
-        let mut fingers = Fingers::default();
-        assert_eq!(fingers.next_name(&tr), "Finger 1");
-        // a finger of the command line has no name and shows its place
-        fingers.list = vec![finger("")];
-        assert_eq!(fingers.next_name(&tr), "Finger 2");
-        fingers.list = vec![finger("Thumb"), finger("Finger 1")];
-        assert_eq!(fingers.next_name(&tr), "Finger 2");
+        assert_eq!(named(&[]).next_name(), "right-thumb");
+        assert_eq!(named(&["", "Thumb"]).next_name(), "right-thumb");
+        assert_eq!(
+            named(&["right-index", "right-thumb"]).next_name(),
+            "right-middle"
+        );
+        assert_eq!(named(&FINGERS).next_name(), "right-thumb");
     }
 
     #[test]
-    fn a_name_is_one_line_with_a_limit() {
-        assert_eq!(clean_name("  Left \t thumb\n"), "Left thumb");
-        assert_eq!(clean_name(" \n"), "");
-        assert_eq!(clean_name(&"é".repeat(99)).chars().count(), 40);
+    fn each_finger_has_a_name_in_each_language() {
+        for language in ["en", "ko", "zh-Hans"] {
+            let tr = Translations::for_language(crate::TRANSLATIONS, language);
+            let mut names: Vec<String> = FINGERS.iter().map(|name| shown(&tr, name)).collect();
+            assert!(names.iter().all(|name| !name.contains('-')), "{names:?}");
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), FINGERS.len());
+        }
+        let tr = Translations::for_language(crate::TRANSLATIONS, "en");
+        assert_eq!(shown(&tr, "right-thumb"), "Right thumb");
+        assert_eq!(
+            shown(&tr, "Left \u{2013} my own name"),
+            "Left \u{2013} my own name"
+        );
     }
 }
