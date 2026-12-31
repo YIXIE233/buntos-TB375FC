@@ -12,6 +12,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::Duration,
 };
 
 use bunt_i18n::{FluentArgs, Translations};
@@ -25,6 +26,9 @@ const INTERFACE: &str = "org.buntos.Compositor1";
 const KEY: &str = "menu-bar-workspaces";
 /// The most that the compositor offers (MOST in comp/src/workspaces.rs)
 pub const MOST: u32 = 3;
+
+/// The automatic dots stay this long after the person is back on the first workspace. They see the bright dot move there
+const COOLDOWN: Duration = Duration::from_secs(3);
 
 /// How the menu bar shows them
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,6 +65,8 @@ struct Inner {
     state: Cell<Option<(u32, u32)>>,
     /// More than the first one is in use. Also true with a compositor that does not know
     in_use: Cell<bool>,
+    /// The dots go away when it ends
+    cooldown: RefCell<Option<glib::SourceId>>,
     look: Cell<Look>,
     proxy: RefCell<Option<gio::DBusProxy>>,
     subscriptions: RefCell<Vec<gio::SignalSubscription>>,
@@ -72,6 +78,7 @@ impl Workspaces {
         let this = Self(Rc::new(Inner {
             state: Cell::new(None),
             in_use: Cell::new(true),
+            cooldown: RefCell::default(),
             look: Cell::default(),
             proxy: RefCell::default(),
             subscriptions: RefCell::default(),
@@ -180,7 +187,7 @@ impl Workspaces {
             gio::DBusSignalFlags::NONE,
             move |signal| {
                 if let (Some(inner), Some((in_use,))) = (weak.upgrade(), signal.parameters.get()) {
-                    Workspaces(inner).set_in_use(in_use);
+                    Workspaces(inner).in_use_changed(in_use);
                 }
             },
         );
@@ -230,7 +237,29 @@ impl Workspaces {
         }
     }
 
+    /// The signal of the compositor. Dots come at once and go after the cooldown. A visit to another workspace ends it
+    fn in_use_changed(&self, in_use: bool) {
+        if in_use {
+            return self.set_in_use(true);
+        }
+        if !self.0.in_use.get() || self.0.cooldown.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(&self.0);
+        let cooldown = glib::timeout_add_local_once(COOLDOWN, move || {
+            if let Some(inner) = weak.upgrade() {
+                // It has ended by itself: nothing to remove
+                inner.cooldown.take();
+                Workspaces(inner).set_in_use(false);
+            }
+        });
+        self.0.cooldown.replace(Some(cooldown));
+    }
+
     fn set_in_use(&self, in_use: bool) {
+        if let Some(cooldown) = self.0.cooldown.take() {
+            cooldown.remove();
+        }
         if self.0.in_use.replace(in_use) != in_use {
             self.notify();
         }
