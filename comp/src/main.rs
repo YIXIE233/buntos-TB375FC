@@ -59,6 +59,7 @@ mod testing;
 mod texture_shader;
 mod toplevels;
 mod udev;
+mod window_edges;
 mod windows;
 mod workspaces;
 // 세션: 화면 잠금, 로그아웃, 강제 종료, logind

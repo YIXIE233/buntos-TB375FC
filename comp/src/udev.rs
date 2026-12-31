@@ -3754,6 +3754,10 @@ impl BuntState {
         let blur_targets: Vec<BlurTarget> = match blur_output {
             Some(output) => {
                 let glass = self.blur_surfaces(&output);
+                let gliding = self
+                    .window_edges
+                    .gliding()
+                    .map(crate::minimize::window_surfaces);
                 let apps = self.backend.background_effects.targets();
                 glass
                     .iter()
@@ -3763,6 +3767,12 @@ impl BuntState {
                         apps.into_iter()
                             // Its place in the window is for the full size (overview.rs)
                             .filter(|_| !self.overview_visible())
+                            // The same for a window on its way from an edge (window_edges.rs)
+                            .filter(|target| {
+                                !gliding.as_ref().is_some_and(|surfaces| {
+                                    surfaces.contains(&Id::from_wayland_resource(&target.surface))
+                                })
+                            })
                             .filter(|target| !glass.contains(&target.surface)),
                     )
                     .collect()
@@ -3774,6 +3784,7 @@ impl BuntState {
         // 숨기고 꺼낼 때의 미끄러짐은 이 렌더 루프가 프레임마다 그린다. 최소화 효과는 칸의 자리를 새로 본다
         self.update_bars(None);
         self.update_minimize_effects();
+        self.update_window_edges();
         self.update_agent_terminal();
         self.update_workspaces();
         self.update_overview();
@@ -3801,6 +3812,7 @@ impl BuntState {
             .get(&crtc)
             .filter(|_| !self.session_lock.is_locked())
             .and_then(|surface| self.overview_scene(&surface.output));
+        let glide = self.glide_rect().filter(|_| workspace_scene.is_none());
         // AI 대상 강조 (agent_target.rs): 창의 지금 자리를 따르고, 그 창의 쌓인 자리에 그린다. 잠긴 동안에는 그리지 않는다
         let agent_target = if self.session_lock.is_locked() || overview_scene.is_some() {
             None
@@ -3999,6 +4011,19 @@ impl BuntState {
             }
             Err(err) => tracing::warn!("failed to collect windows: {err:?}"),
         }
+        // The pane at an edge of the screen, and a window on its way from there (window_edges.rs)
+        let glides = glide.is_some();
+        if !locked && overview_scene.is_none() {
+            self.window_edges.place(
+                renderer,
+                &mut elements,
+                space_start,
+                glide,
+                &output,
+                output_geo,
+                scale,
+            );
+        }
         if let Some(window) = agent_terminal.filter(|_| !locked) {
             self.agent_terminal.draw(
                 renderer,
@@ -4043,7 +4068,7 @@ impl BuntState {
         // 복사에서 빠지므로, 흐릴 때는 오버레이 평면에 내보내지 않는다
         let blurred = blur.insert(renderer, &mut elements, &blur_targets, &output, scale);
         // The small windows of the overview stay on the main plane too: not each driver makes a plane smaller
-        let flags = if blurred || overview_scene.is_some() {
+        let flags = if blurred || overview_scene.is_some() || glides {
             FrameFlags::DEFAULT.difference(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT)
         } else {
             FrameFlags::DEFAULT
@@ -4726,6 +4751,7 @@ impl BuntState {
     pub fn is_animating(&self) -> bool {
         self.bars_sliding()
             || self.minimize_effects.is_running()
+            || self.window_edges.moves()
             || self.agent_terminal_slides()
             || self.workspaces_slide()
             || self.overview_moves()

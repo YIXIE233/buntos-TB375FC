@@ -197,6 +197,8 @@ pub struct Snapshot {
     pub repeat_rate: u32,
     /// The Back key works as Escape (keyboard_kind.rs)
     pub back_is_escape: bool,
+    /// Windows go to the edges of the screen (window_edges.rs)
+    pub drag_to_edges: bool,
     pub pointer: PointerPrefs,
     pub touchpad: TouchpadPrefs,
     /// Pinch and the swipes with three fingers (gestures.rs)
@@ -623,6 +625,7 @@ pub enum Request {
     },
     /// The switch for the Back key in System Settings (keyboard_kind.rs)
     BackIsEscape(bool),
+    DragToEdges(bool),
     Panels(Panels),
     Pointer(PointerPrefs),
     /// 트랙패드 설정. 자연스러운 스크롤은 마우스와 같은 값이다
@@ -2003,6 +2006,16 @@ impl Api {
         self.request(Request::BackIsEscape(enabled))
     }
 
+    /// A window that is dragged to an edge of the screen goes on a half, is maximized or is minimized
+    fn get_drag_to_edges(&self) -> bool {
+        self.snapshot.lock().unwrap().drag_to_edges
+    }
+
+    /// Turn that on or off. It stays for the next login
+    fn set_drag_to_edges(&self, enabled: bool) -> fdo::Result<()> {
+        self.request(Request::DragToEdges(enabled))
+    }
+
     /// 마우스 설정: (이동 속도 -1~1, 자연스러운 스크롤, 보조 클릭을 왼쪽 단추로, 스크롤 속도 배수,
     /// 커서 크기 논리 픽셀)
     fn get_pointer(&self) -> (f64, bool, bool, f64, u32) {
@@ -3307,6 +3320,13 @@ mod tests {
         assert!(back_is_escape().unwrap());
         proxy.call::<_, _, ()>("SetBackIsEscape", &(true,)).unwrap();
         assert!(matches!(next(), Request::BackIsEscape(true)));
+
+        // Windows dragged to the edges: the copy and the switch
+        service.update(|snapshot| snapshot.drag_to_edges = true);
+        let on: bool = proxy.call("GetDragToEdges", &()).unwrap();
+        assert!(on);
+        proxy.call::<_, _, ()>("SetDragToEdges", &(false,)).unwrap();
+        assert!(matches!(next(), Request::DragToEdges(false)));
 
         // The gestures: the defaults, a change, and a name that does not exist
         type Gestures = (bool, bool, String, String, String);

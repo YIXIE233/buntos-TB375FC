@@ -225,6 +225,8 @@ pub struct BuntState {
     pub screenshot_last_area: Option<Rectangle<i32, Logical>>,
     /// 창 최소화 효과 (minimize.rs)
     pub minimize_effects: minimize::Effects,
+    /// A window that is dragged to an edge of the screen (window_edges.rs)
+    pub window_edges: crate::window_edges::WindowEdges,
     /// 화면 기록 (recording.rs)
     pub recording: Option<Recording>,
 
@@ -368,6 +370,7 @@ impl BuntState {
             snapshot.repeat_delay = repeat.delay;
             snapshot.repeat_rate = repeat.rate;
             snapshot.back_is_escape = back_is_escape;
+            snapshot.drag_to_edges = prefs.drag_to_edges.unwrap_or(true);
             snapshot.gestures = prefs.gestures.unwrap_or_default();
             snapshot.agent_terminal = prefs.agent_terminal.clone().unwrap_or_default();
             snapshot.workspaces = (workspaces.count, workspaces.current + 1);
@@ -465,6 +468,7 @@ impl BuntState {
             screenshot_options: screenshots::Options::default(),
             screenshot_last_area: None,
             minimize_effects: minimize::Effects::default(),
+            window_edges: crate::window_edges::WindowEdges::default(),
             recording: None,
             prefs,
             panels: Panels::default(),
@@ -1355,7 +1359,9 @@ impl BuntState {
                     inside: pointer_active && geo.to_f64().contains(pointer),
                     // 최소화 효과가 도는 동안과 가장자리에서 밀어 꺼낸 동안(touch.rs)에는 숨은 막대를 꺼내 둔다 (minimize.rs)
                     menu_open: menu_open
-                        || (bar == Bar::Dock && self.minimize_effects.reveals_dock())
+                        || (bar == Bar::Dock
+                            && (self.minimize_effects.reveals_dock()
+                                || self.window_edges.reveals_dock()))
                         || self.touch.keeps_bar(bar, covered)
                         || self.overview_takes_input(),
                 };
@@ -1617,6 +1623,16 @@ impl BuntState {
         surface: &ToplevelSurface,
         change: impl FnOnce(&mut ToplevelStateSet),
     ) {
+        self.change_placement_on(surface, None, change);
+    }
+
+    /// The same on `output`, and not on the screen with the largest part of the window
+    pub(crate) fn change_placement_on(
+        &mut self,
+        surface: &ToplevelSurface,
+        output: Option<&Output>,
+        change: impl FnOnce(&mut ToplevelStateSet),
+    ) {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
@@ -1642,8 +1658,9 @@ impl BuntState {
 
         // 사람의 창 뒤에 뜬 새 창(R3)이 처음부터 최대화를 청해도 활성화하거나 사람의 창 위로 올리지 않는다
         let behind = Self::opened_behind(&window);
-        let filled = self
-            .window_screen(&window)
+        let filled = output
+            .cloned()
+            .or_else(|| self.window_screen(&window))
             .and_then(|output| self.filled_area(&output, surface));
         match filled {
             Some(area) => {
@@ -1684,13 +1701,16 @@ impl BuntState {
             return None;
         }
         let mut initial_window_location = self.space.element_location(window)?;
+        // Where the window goes back to if this drag ends at an edge of the screen (window_edges.rs)
+        let mut before = self.window_geometry(window);
         if Self::has_state(surface, xdg_toplevel::State::Maximized) || Side::of(surface).is_some() {
             let maximized_width = window.geometry().size.w.max(1);
-            let restored_width = window
+            let restored = window
                 .user_data()
                 .get::<RestoreGeometry>()
-                .and_then(|restore| *restore.0.borrow())
-                .map_or(maximized_width, |geo| geo.size.w);
+                .and_then(|restore| *restore.0.borrow());
+            let restored_width = restored.map_or(maximized_width, |geo| geo.size.w);
+            before = restored;
             self.change_placement(surface, |states| {
                 states.unset(xdg_toplevel::State::Maximized);
                 Side::unset(states);
@@ -1701,6 +1721,7 @@ impl BuntState {
             self.space
                 .map_element(window.clone(), initial_window_location, true);
         }
+        self.begin_edge_drag(window, before);
         Some(initial_window_location)
     }
 }
@@ -2807,6 +2828,7 @@ impl BuntState {
             Request::LockAfter(secs) => self.set_lock_after(secs),
             Request::KeyboardRepeat { delay, rate } => self.set_keyboard_repeat(delay, rate),
             Request::BackIsEscape(on) => self.set_back_is_escape(on),
+            Request::DragToEdges(on) => self.set_drag_to_edges(on),
             Request::ToggleCapsLock => self.toggle_caps_lock(),
             Request::Panels(panels) => self.set_panels(panels),
             Request::Pointer(pointer) => self.set_pointer_prefs(pointer),

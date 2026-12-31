@@ -588,7 +588,7 @@ impl BuntState {
 
     /// 최소화 칸 (화면 좌표). 셸이 알린 칸이 먼저고, 아직이면 Dock 오른쪽 끝, Dock이 없으면 창이 있는
     /// 화면의 아래 가운데로 어림한다
-    fn slot_area(
+    pub(crate) fn slot_area(
         &self,
         minimized: u32,
         window: Rectangle<i32, Logical>,
@@ -801,7 +801,7 @@ impl RenderElement<GlesRenderer> for EffectElement {
 }
 
 /// 창의 표면과 하위 표면, 팝업의 렌더 요소 ID
-fn window_surfaces(window: &Window) -> Vec<Id> {
+pub(crate) fn window_surfaces(window: &Window) -> Vec<Id> {
     window
         .toplevel()
         .map(|toplevel| screenshot::surface_ids(toplevel.wl_surface()))

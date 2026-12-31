@@ -9,6 +9,9 @@
 //!
 //! "Workspaces": how many there are (the compositor, GetWorkspaces and SetWorkspaceCount), and how the menu bar shows them
 //! (org.buntos.shell)
+//!
+//! "Windows": whether a window goes to an edge of the screen that it is dragged to (the compositor, GetDragToEdges and
+//! SetDragToEdges)
 
 use std::{
     cell::{Cell, RefCell},
@@ -131,6 +134,8 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
             &tr.get("menu-bar-unavailable-description"),
         )),
     }
+
+    drag_to_edges(context, &scroller, &column);
 
     // macOS처럼 기본 웹 브라우저를 여기에 두고, 나머지 종류는 기본 앱 페이지로 보낸다
     if let Some(row) =
@@ -255,6 +260,95 @@ impl WorkspaceCount {
             {
                 this.context
                     .notify_error("workspaces-error", dbus::message(&err));
+            }
+        });
+    }
+}
+
+/// The switch for windows that are dragged to an edge of the screen
+struct DragToEdges {
+    context: Rc<Context>,
+    compositor: RefCell<Option<Remote>>,
+    switch: gtk::Switch,
+    /// While the state of the compositor goes into the switch, it is not sent back
+    loading: Cell<bool>,
+}
+
+/// The group "Windows"
+fn drag_to_edges(context: &Rc<Context>, page: &gtk::ScrolledWindow, column: &gtk::Box) {
+    let tr = &context.tr;
+    let group = widgets::group(column, Some(&tr.get("desktop-dock-windows")), None);
+    let (row, switch) = widgets::switch_row(
+        &tr.get("desktop-dock-drag-to-edges"),
+        Some(&tr.get("desktop-dock-drag-to-edges-description")),
+    );
+    // The compositor may be older than this program
+    switch.set_sensitive(false);
+    group.append(&row);
+
+    let edges = Rc::new(DragToEdges {
+        context: context.clone(),
+        compositor: RefCell::new(None),
+        switch: switch.clone(),
+        loading: Cell::new(false),
+    });
+    let weak = Rc::downgrade(&edges);
+    switch.connect_active_notify(move |_| {
+        if let Some(edges) = weak.upgrade() {
+            edges.apply();
+        }
+    });
+    let weak = Rc::downgrade(&edges);
+    widgets::while_mapped(
+        page,
+        move || {
+            if let Some(edges) = weak.upgrade() {
+                glib::spawn_future_local(async move { edges.refresh().await });
+            }
+        },
+        || {},
+    );
+    widgets::keep_alive(page, edges);
+}
+
+impl DragToEdges {
+    async fn refresh(&self) {
+        let Ok(bus) = dbus::session().await else {
+            return;
+        };
+        let compositor = Remote::new(&bus, COMPOSITOR, COMPOSITOR_PATH);
+        let on = compositor
+            .call(COMPOSITOR_INTERFACE, "GetDragToEdges", None)
+            .await
+            .ok()
+            .and_then(|reply| reply.get::<(bool,)>());
+        self.switch.set_sensitive(on.is_some());
+        let Some((on,)) = on else {
+            return;
+        };
+        self.compositor.replace(Some(compositor));
+        self.loading.set(true);
+        self.switch.set_active(on);
+        self.loading.set(false);
+    }
+
+    fn apply(self: &Rc<Self>) {
+        if self.loading.get() {
+            return;
+        }
+        let Some(compositor) = self.compositor.borrow().clone() else {
+            return;
+        };
+        let (args, this) = ((self.switch.is_active(),).to_variant(), self.clone());
+        glib::spawn_future_local(async move {
+            if let Err(err) = compositor
+                .call(COMPOSITOR_INTERFACE, "SetDragToEdges", Some(args))
+                .await
+            {
+                this.context
+                    .notify_error("desktop-dock-drag-to-edges-error", dbus::message(&err));
+                // The switch shows the state of the compositor again
+                this.refresh().await;
             }
         });
     }

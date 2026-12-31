@@ -169,6 +169,8 @@ macro_rules! forward_other_touch_events {
         ) {
             handle.up(data, event, seq);
             if event.slot == self.start_data.slot {
+                // Nothing for a resize: only a window that is moved is near an edge (window_edges.rs)
+                data.release_at_edge();
                 handle.unset_grab(self, data);
             }
         }
@@ -242,6 +244,13 @@ impl PointerGrab<BuntState> for MoveSurfaceGrab {
             event.location - self.start_data.location,
             event.location,
         );
+        data.drag_near_edge(
+            &self.window,
+            self.start_data.location,
+            event.location,
+            // A pen gets no nearer to the last pixel than a finger
+            data.pen.is_near(),
+        );
     }
 
     fn button(
@@ -252,13 +261,16 @@ impl PointerGrab<BuntState> for MoveSurfaceGrab {
     ) {
         handle.button(data, event);
         if !handle.current_pressed().contains(&BTN_LEFT) {
+            data.release_at_edge();
             handle.unset_grab(self, data, event.serial, event.time, true);
         }
     }
 
     forward_other_events!();
 
-    fn unset(&mut self, _data: &mut BuntState) {}
+    fn unset(&mut self, data: &mut BuntState) {
+        data.end_edge_drag();
+    }
 }
 
 /// 손가락으로 창을 옮기는 그랩 (앱이 터치 serial로 xdg_toplevel.move를 청했다, touch.rs). 그랩을 연 손가락만 창을 옮긴다
@@ -288,11 +300,14 @@ impl TouchGrab<BuntState> for TouchMoveSurfaceGrab {
             event.location - self.start_data.location,
             event.location,
         );
+        data.drag_near_edge(&self.window, self.start_data.location, event.location, true);
     }
 
     forward_other_touch_events!();
 
-    fn unset(&mut self, _data: &mut BuntState) {}
+    fn unset(&mut self, data: &mut BuntState) {
+        data.end_edge_drag();
+    }
 }
 
 /// 창을 처음 자리(`initial`)에서 끈 만큼(`delta`) 옮긴다. 포인터와 손가락의 옮기기가 함께 쓴다. 전에는

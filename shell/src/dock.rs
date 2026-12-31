@@ -847,6 +847,13 @@ fn minimized_button(window: &Minimized, icon_size: i32) -> (gtk::Button, gtk::Im
             overlay.add_overlay(&badge);
             picture
         }
+        // The compositor draws a pane around it (comp/src/window_edges.rs)
+        None if window.is_empty_slot() => {
+            let empty = gtk::Image::from_paintable(Some(&gdk::Paintable::new_empty(1, 1)));
+            empty.set_pixel_size(icon_size);
+            overlay.set_child(Some(&empty));
+            empty
+        }
         None => {
             let icon = app_image(info.as_ref(), icon_size);
             overlay.set_child(Some(&icon));
@@ -867,6 +874,10 @@ fn minimized_button(window: &Minimized, icon_size: i32) -> (gtk::Button, gtk::Im
         .tooltip_text(&name)
         .css_classes(["dock-item", "dock-minimized"])
         .build();
+    if window.is_empty_slot() {
+        button.set_tooltip_text(None);
+        button.set_can_target(false);
+    }
     button.update_property(&[gtk::accessible::Property::Label(&name)]);
     let id = window.id;
     button.connect_clicked(move |_| minimized::restore(id));

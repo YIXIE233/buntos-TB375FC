@@ -326,6 +326,12 @@ impl BuntState {
                     state.suppressed_keys.push(code.raw());
                     return FilterResult::Intercept(Some((Hit::Run(Builtin::CloseOverview), code)));
                 }
+                // While the pane at an edge of the screen is shown, Escape ends the drag (window_edges.rs)
+                if state.window_edges.is_armed() && handle.modified_sym() == Keysym::Escape {
+                    state.suppressed_keys.push(code.raw());
+                    state.cancel_edge_drag();
+                    return FilterResult::Intercept(Some((Hit::Swallow, code)));
+                }
                 // 잠긴 동안에는 몇 가지 단축키만 하고, 나머지 키는 옮기지 않고 잠금 화면에 그대로 보낸다
                 // (session_lock.rs)
                 match state

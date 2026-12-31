@@ -46,6 +46,10 @@ const TRANSPARENT: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
 /// 최소화한 창의 번호. 셸이 이 번호로 되돌려 달라고 한다
 static NEXT_MINIMIZED_ID: AtomicU32 = AtomicU32::new(1);
 
+pub fn next_minimized_id() -> u32 {
+    NEXT_MINIMIZED_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// 창을 공간에서 내린 까닭
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hidden {
@@ -133,15 +137,19 @@ impl Side {
         }
     }
 
+    pub fn set(self, states: &mut ToplevelStateSet) {
+        for state in self.tiled() {
+            states.set(state);
+        }
+    }
+
     /// The shortcut of this half: puts the window there, or takes it off when it is there already
     fn toggle(self, states: &mut ToplevelStateSet) {
         let on = Self::in_states(states) != Some(self);
         Self::unset(states);
         if on {
             states.unset(xdg_toplevel::State::Maximized);
-            for state in self.tiled() {
-                states.set(state);
-            }
+            self.set(states);
         }
     }
 }
@@ -331,6 +339,13 @@ impl BuntState {
 
     /// 최소화한 창 목록을 D-Bus 사본에 적고 셸에 알린다 (먼저 내린 창이 앞)
     pub fn publish_minimized(&self) {
+        // The empty slot for a window at the lower edge of the screen: no app, no picture (window_edges.rs)
+        let empty = self.window_edges.empty_slot().map(|id| MinimizedInfo {
+            id,
+            app_id: String::new(),
+            title: String::new(),
+            thumbnail: None,
+        });
         let minimized: Vec<MinimizedInfo> = self
             .hidden
             .iter()
@@ -344,6 +359,7 @@ impl BuntState {
                     thumbnail,
                 })
             })
+            .chain(empty)
             .collect();
         self.dbus.update(|snapshot| snapshot.minimized = minimized);
         self.dbus.send(Command::MinimizedWindowsChanged);
@@ -367,10 +383,9 @@ impl BuntState {
         };
         // 팝업을 닫고 비활성으로 바꾸기 전, 화면에 보이던 그대로 뜬다
         let minimized = (kind == Hidden::Minimized).then(|| {
-            (
-                NEXT_MINIMIZED_ID.fetch_add(1, Ordering::Relaxed),
-                self.thumbnail(window),
-            )
+            // A window from the lower edge goes into the slot that is open for it (window_edges.rs)
+            let id = self.window_edges.take_slot(window);
+            (id.unwrap_or_else(next_minimized_id), self.thumbnail(window))
         });
         // 최소화 효과도 같은 모습에서 칸으로 빨려 든다 (minimize.rs)
         if let Some((id, _)) = &minimized {
@@ -440,6 +455,23 @@ impl BuntState {
         }
         self.hide_window(window, Hidden::Minimized);
         self.focus_next_shown(client_of(window));
+    }
+
+    /// A window that is not on the screen comes back at `location`
+    pub(crate) fn return_hidden_to(&mut self, window: &Window, location: Point<i32, Logical>) {
+        if let Some(hidden) = self
+            .hidden
+            .iter_mut()
+            .find(|hidden| hidden.window == *window)
+        {
+            hidden.location = location;
+        }
+    }
+
+    /// Where a window that is maximized or on a half goes back to
+    pub(crate) fn remember_place(window: &Window, place: Rectangle<i32, Logical>) {
+        let restore = window.user_data().get_or_insert(RestoreGeometry::default);
+        *restore.0.borrow_mut() = Some(place);
     }
 
     pub fn minimize_active(&mut self) {

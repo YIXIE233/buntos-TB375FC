@@ -31,6 +31,13 @@ pub struct Minimized {
     pub thumbnail: Option<gdk::Texture>,
 }
 
+impl Minimized {
+    /// Not a window yet: the place for one that the person holds at the lower edge of the screen
+    pub fn is_empty_slot(&self) -> bool {
+        self.app_id.is_empty() && self.title.is_empty() && self.thumbnail.is_none()
+    }
+}
+
 /// 최소화한 창 목록(먼저 내린 창이 앞)을 처음 한 번, 그 뒤로는 바뀔 때마다 `changed`에 준다
 pub fn follow(changed: impl Fn(Vec<Minimized>) + 'static) {
     let changed: Rc<dyn Fn(Vec<Minimized>)> = Rc::new(changed);

@@ -42,6 +42,10 @@ pub struct Prefs {
     /// 와야 한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock_after_blank_secs: Option<u32>,
+    /// A window that is dragged to an edge of the screen goes on a half, is maximized or is minimized (window_edges.rs). On
+    /// if missing. Must stand before the tables
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_to_edges: Option<bool>,
     /// How many workspaces there are (workspaces.rs). Must stand before the tables
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspaces: Option<u32>,
@@ -460,6 +464,14 @@ mod tests {
         let text = toml::to_string(&prefs).unwrap();
         assert!(
             text.find("back_is_escape").unwrap() < text.find("[[output]]").unwrap(),
+            "{text}"
+        );
+        // And for windows dragged to the edges of the screen
+        assert_eq!(prefs.drag_to_edges, None);
+        prefs.drag_to_edges = Some(false);
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(
+            text.find("drag_to_edges").unwrap() < text.find("[[output]]").unwrap(),
             "{text}"
         );
         // 미러 칸이 없어도 다른 칸(배율, 자리)은 그대로 남는다
