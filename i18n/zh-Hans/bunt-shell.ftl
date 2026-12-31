@@ -393,6 +393,17 @@ face-hud-dark = 太暗
 auth-face-scanning = 正在检查你的面孔…
 auth-face-match = 已验证
 auth-face-no-match = 未能识别你的面孔。请输入你的密码。
+auth-hint-finger = 触摸指纹读取器或输入你的密码以允许此操作。
+finger-sudo = { $app }想要以管理员身份运行此命令。
+finger-sudo-more = 还会允许同一程序在接下来 15 分钟内运行的其他管理员命令。
+finger-su = { $app }想要以 { $user } 的身份登录。
+finger-face = 是否允许更改面部识别？
+finger-touch = 触摸指纹读取器以允许此操作。
+finger-no-match = 未能识别指纹。请重试。
+finger-use-password = 使用密码…
+finger-blocked = 指纹多次不匹配。请输入密码。
+finger-password-failed = 现在无法检查密码。请重试。
+finger-password-wait = 密码多次不正确。请在 { $count } 秒后重试。
 
 ## 每天检查更新的通知（shell/src/updates.rs）。点按后打开“系统设置”中的“软件更新”
 updates-title = 有可用更新

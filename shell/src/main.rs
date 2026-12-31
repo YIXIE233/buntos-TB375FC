@@ -41,6 +41,8 @@ mod dock_pins;
 mod extras;
 /// 얼굴 인식: 메뉴 막대의 카메라 표시와 확인 판 (ADR-016)
 mod face;
+/// A finger for sudo, su and the polkit window
+mod fingerprint;
 mod input_source;
 mod launcher;
 // Location for apps: the question while it is off, the sign in the menu bar with the apps and tabs that use it
@@ -144,6 +146,8 @@ fn main() -> glib::ExitCode {
         let notifications = Notifications::start();
         // 세션의 관리자 인증(pkexec, 시간대, 기기 이름, AI 에이전트 권한)을 묻는 창
         polkit_agent::start(app, &tr);
+        // sudo and su can take a finger. The person sees first what it allows
+        fingerprint::start(app, &tr);
         // 허용하지 않은 AI가 이 컴퓨터를 제어하려 하면 묻고 시스템 설정으로 바로 보내는 창
         agent_access::start(app, &tr);
         // 저장된 Wi-Fi의 암호가 바뀌었거나 새 네트워크에 암호가 필요할 때 NetworkManager가 묻는 창

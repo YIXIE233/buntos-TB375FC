@@ -392,6 +392,17 @@ face-hud-dark = 너무 어둡습니다
 auth-face-scanning = 얼굴을 확인하는 중…
 auth-face-match = 확인했습니다
 auth-face-no-match = 얼굴을 인식하지 못했습니다. 암호를 입력하십시오.
+auth-hint-finger = 허용하려면 지문 판독기에 손가락을 대거나 암호를 입력하십시오.
+finger-sudo = 이 명령을 관리자 권한으로 실행하려고 합니다.
+finger-sudo-more = 같은 프로그램이 앞으로 15분 동안 실행하는 다른 관리자 명령도 허용합니다.
+finger-su = { $user } 사용자로 로그인하려고 합니다.
+finger-face = 얼굴 인식을 바꾸도록 허용하시겠습니까?
+finger-touch = 허용하려면 지문 판독기에 손가락을 대십시오.
+finger-no-match = 지문을 인식하지 못했습니다. 다시 시도하십시오.
+finger-use-password = 암호 사용…
+finger-blocked = 지문이 여러 번 맞지 않았습니다. 암호를 입력하십시오.
+finger-password-failed = 지금은 암호를 확인할 수 없습니다. 다시 시도하십시오.
+finger-password-wait = 암호가 여러 번 맞지 않았습니다. { $count }초 후에 다시 시도하십시오.
 
 ## 하루 한 번 업데이트 확인의 알림 (shell/src/updates.rs). 누르면 시스템 설정의 소프트웨어 업데이트를 연다
 updates-title = 업데이트가 있습니다

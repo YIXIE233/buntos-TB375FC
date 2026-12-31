@@ -396,6 +396,20 @@ face-hud-dark = Too Dark
 auth-face-scanning = Checking your face…
 auth-face-match = Verified
 auth-face-no-match = Your face wasn’t recognized. Enter your password.
+auth-hint-finger = Touch the fingerprint reader or enter your password to allow this.
+finger-sudo = { $app } wants to run this command as an administrator.
+finger-sudo-more = Also allows more administrator commands of the same program for the next 15 minutes.
+finger-su = { $app } wants to log in as { $user }.
+finger-face = Allow a change to Face Recognition?
+finger-touch = Touch the fingerprint reader to allow this.
+finger-no-match = Fingerprint not recognized. Try again.
+finger-use-password = Use Password…
+finger-blocked = Too many wrong fingerprints. Enter your password.
+finger-password-failed = The password can’t be checked now. Try again.
+finger-password-wait = { $count ->
+    [one] Too many wrong passwords. Try again in 1 second.
+   *[other] Too many wrong passwords. Try again in { $count } seconds.
+}
 
 ## Notification of the daily update check (shell/src/updates.rs). Clicking it opens Software Update in System Settings
 updates-title = Updates are available

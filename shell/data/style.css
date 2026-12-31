@@ -1777,6 +1777,34 @@ passwordentry.auth-field:disabled {
   color: var(--red);
 }
 
+.auth-info.good {
+  color: var(--green);
+}
+
+/* A finger for sudo and su (fingerprint.rs): the command as it is */
+.finger-command {
+  margin-top: var(--space-3);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--glass-fill);
+  box-shadow: inset 0 0 0 1px var(--separator);
+  font-family: monospace;
+  font-size: var(--text-footnote);
+}
+
+.finger-icon {
+  margin-top: var(--space-4);
+  color: var(--accent);
+}
+
+.finger-icon.error {
+  color: var(--red);
+}
+
+.finger-icon.good {
+  color: var(--green);
+}
+
 .auth-buttons {
   margin-top: var(--space-4);
 }

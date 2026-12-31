@@ -14,6 +14,9 @@
 //!   `SUCCESS`, `FAILURE`를 한 줄씩 낸다(g_strescape로 이스케이프). 물음에는 답을 한 줄로 쓴다.
 //! - SUCCESS는 도우미가 polkitd에 인증을 알렸다는 뜻이다. 그때 BeginAuthentication에 답한다.
 //!   취소하면 Cancelled 오류로 답한다(pkexec는 126으로 끝난다).
+//!
+//! If the user has a finger, the helper starts with the window and not with OK: PAM then waits for the finger and for
+//! the password together (fingerprint.rs). The password goes to the helper as soon as somebody types it.
 
 use std::{
     cell::{Cell, RefCell},
@@ -29,6 +32,8 @@ use bunt_face_glyph::{FaceGlyph, GlyphState};
 use bunt_i18n::{FluentArgs, Translations};
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
+
+use crate::fingerprint;
 
 /// 인증 창의 레이어 이름이자 접근성 이름. 컴포지터(comp/src/agent.rs)와 에이전트 데몬
 /// (agent/src/atspi.rs)이 이 이름의 창을 에이전트가 건드리지 못하게 막는다. 사용자만 답해야 하는 AI
@@ -83,8 +88,22 @@ pub fn face_status(purpose: &str, state: &str) -> bool {
     let Some(dialog) = agent.dialog.borrow().clone() else {
         return false;
     };
+    // Nobody has pressed OK: a face alone must not allow it
+    if dialog.stop_if_not_asked() {
+        return true;
+    }
     dialog.show_face(state);
     true
+}
+
+/// What happens to the finger that the window waits for
+pub fn finger(number: u64, step: fingerprint::Step) {
+    let dialog = AGENT
+        .with(|agent| agent.borrow().upgrade())
+        .and_then(|agent| agent.dialog.borrow().clone());
+    if let Some(dialog) = dialog {
+        dialog.show_finger(number, step);
+    }
 }
 
 /// 세션의 polkit 인증 에이전트가 된다. polkitd가 (다시) 뜰 때마다 등록한다
@@ -499,7 +518,13 @@ fn unescape(line: &str) -> String {
 }
 
 /// 암호 사본. 버릴 때 0으로 덮는다
-struct Secret(Vec<u8>);
+pub(crate) struct Secret(pub(crate) Vec<u8>);
+
+impl AsRef<[u8]> for Secret {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 impl Drop for Secret {
     fn drop(&mut self) {
@@ -517,6 +542,14 @@ enum Helper {
 /// 도우미와 나누는 대화 하나 (암호 한 번 확인)
 struct Session {
     task: glib::JoinHandle<()>,
+    /// The user that it checks
+    login: String,
+    /// The person has pressed OK. Until then only a finger can answer
+    submitted: Cell<bool>,
+    /// The helper waits for this request of the fingerprint service, or for a line with the password
+    finger: Cell<Option<u64>>,
+    /// The password went to the helper before its question
+    sent: Cell<bool>,
     /// 도우미 쪽으로 쓰는 스트림. 연결되기 전에는 None
     output: RefCell<Option<gio::OutputStream>>,
     helper: RefCell<Option<Helper>>,
@@ -527,6 +560,18 @@ struct Session {
 }
 
 impl Session {
+    /// The person has typed this password
+    fn answer(&self, password: Secret) {
+        self.submitted.set(true);
+        if self.finger.take().is_some() {
+            // An empty line only ends the wait for the finger: the face can answer then, or PAM asks
+            self.sent.set(!password.0.is_empty());
+            self.write(password.0.clone());
+        } else {
+            self.answer.replace(Some(password));
+        }
+    }
+
     fn write(&self, mut line: Vec<u8>) {
         line.push(b'\n');
         let Some(output) = self.output.borrow().clone() else {
@@ -593,17 +638,27 @@ async fn open_helper(
 
 /// 인증을 요청한 앱: (이름, 아이콘). 프로세스의 실행 파일을 Exec로 실행하는 앱을 찾는다
 fn requesting_app(pid: u32) -> Option<(String, Option<gio::Icon>)> {
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-    gio::AppInfo::all().into_iter().find_map(|app| {
-        let executable = app.executable();
-        let path = if executable.is_absolute() {
-            Some(executable)
-        } else {
-            glib::find_program_in_path(&executable)
-        }?;
-        let path: PathBuf = std::fs::canonicalize(path).ok()?;
-        (path == exe).then(|| (app.display_name().to_string(), app.icon()))
-    })
+    app_of(&[std::fs::read_link(format!("/proc/{pid}/exe")).ok()?])
+}
+
+/// The app of the first of these programs that belongs to one. An app without a place in the menus, for example Python,
+/// only if there is no other: a script in a terminal is a request of the terminal
+pub(crate) fn app_of(programs: &[PathBuf]) -> Option<(String, Option<gio::Icon>)> {
+    gio::AppInfo::all()
+        .into_iter()
+        .filter_map(|app| {
+            let executable = app.executable();
+            let path = if executable.is_absolute() {
+                Some(executable)
+            } else {
+                glib::find_program_in_path(&executable)
+            }?;
+            let path: PathBuf = std::fs::canonicalize(path).ok()?;
+            let place = programs.iter().position(|program| *program == path)?;
+            Some(((!app.should_show(), place), app))
+        })
+        .min_by_key(|(place, _)| *place)
+        .map(|(_, app)| (app.display_name().to_string(), app.icon()))
 }
 
 /// 동작의 설명. polkitd는 systemd 동작(시간대, 기기 이름)의 번역(gettext-domain)을 쓰지 않아 영어로
@@ -684,6 +739,10 @@ struct Dialog {
     icon: gtk::Widget,
     glyph: FaceGlyph,
     face_timer: RefCell<Option<glib::SourceId>>,
+    /// What the request wants, and below it how to allow it
+    message: gtk::Label,
+    request: String,
+    hint: String,
     user: gtk::Entry,
     password: gtk::PasswordEntry,
     /// PAM이 보이는 글(일회용 코드 등)을 물을 때 쓰는 칸
@@ -748,25 +807,22 @@ impl Dialog {
         } else {
             "auth-hint-admin"
         });
-        panel.append(
-            &gtk::Label::builder()
-                .label(format!(
-                    "{}\n{hint}",
-                    action_message(
-                        &tr,
-                        &request.action_id,
-                        &request.message,
-                        &request.details,
-                        app.as_ref().map(|(name, _)| name.as_str())
-                    )
-                ))
-                .justify(gtk::Justification::Center)
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .max_width_chars(34)
-                .css_classes(["auth-message"])
-                .build(),
+        let wants = action_message(
+            &tr,
+            &request.action_id,
+            &request.message,
+            &request.details,
+            app.as_ref().map(|(name, _)| name.as_str()),
         );
+        let message = gtk::Label::builder()
+            .label(format!("{wants}\n{hint}"))
+            .justify(gtk::Justification::Center)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .max_width_chars(34)
+            .css_classes(["auth-message"])
+            .build();
+        panel.append(&message);
 
         let fields = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -832,6 +888,9 @@ impl Dialog {
             icon,
             glyph,
             face_timer: RefCell::default(),
+            message,
+            request: wants,
+            hint,
             user,
             password,
             answer,
@@ -870,7 +929,7 @@ impl Dialog {
         dialog
     }
 
-    fn present(&self) {
+    fn present(self: &Rc<Self>) {
         // 창을 띄우기 전에 포커스를 정해야 이름 칸의 글이 선택된 채로 남지 않는다
         let focus: &gtk::Widget = if self.user.text().is_empty() {
             self.user.upcast_ref()
@@ -880,10 +939,98 @@ impl Dialog {
         GtkWindowExt::set_focus(&self.window, Some(focus));
         self.window.present();
         self.user.select_region(0, 0);
+        self.wait_for_finger();
+    }
+
+    /// The user whose name is in the window
+    fn identity(&self) -> Option<Identity> {
+        let entered = self.user.text();
+        self.identities
+            .iter()
+            .find(|identity| identity.is_named(&entered))
+            .cloned()
+    }
+
+    /// Starts the check before somebody presses OK, if this user has a finger
+    fn wait_for_finger(self: &Rc<Self>) {
+        let Some(identity) = self.identity() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if !fingerprint::has_finger(&identity.login).await {
+                return;
+            }
+            if let Some(dialog) = weak.upgrade()
+                && dialog.invocation.borrow().is_some()
+                && dialog.session.borrow().is_none()
+            {
+                dialog.begin(identity, None);
+            }
+        });
+    }
+
+    /// Ends a check that nobody has asked for with OK
+    fn stop_if_not_asked(&self) -> bool {
+        let waits = self
+            .session
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| !session.submitted.get());
+        if waits && let Some(session) = self.session.take() {
+            session.close();
+            self.show_hint(false);
+        }
+        waits
+    }
+
+    fn show_hint(&self, finger: bool) {
+        let hint = if finger {
+            self.tr.get("auth-hint-finger")
+        } else {
+            self.hint.clone()
+        };
+        self.message.set_text(&format!("{}\n{hint}", self.request));
+    }
+
+    fn show_finger(&self, number: u64, step: fingerprint::Step) {
+        let waits = self
+            .session
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.finger.get() == Some(number));
+        if !waits {
+            return;
+        }
+        match step {
+            fingerprint::Step::Scan => self.show_hint(true),
+            // The window has its field already
+            fingerprint::Step::Typed => {}
+            fingerprint::Step::NoMatch => self.show_info(&self.tr.get("finger-no-match"), true),
+            fingerprint::Step::Match => self.show_info(&self.tr.get("auth-face-match"), false),
+            fingerprint::Step::End => {
+                if let Some(session) = self.session.borrow().as_ref() {
+                    session.finger.set(None);
+                }
+                self.show_hint(false);
+                self.info.set_visible(false);
+            }
+        }
     }
 
     /// 확인: 도우미가 물음을 기다리면 답하고, 아니면 새로 확인을 시작한다
     fn submit(self: &Rc<Self>) {
+        let identity = self.identity();
+        let other = |session: &Session| {
+            !session.submitted.get()
+                && identity
+                    .as_ref()
+                    .is_none_or(|identity| identity.login != session.login)
+        };
+        // The check that began with the window is for another user than the name says now
+        if self.session.borrow().as_ref().is_some_and(other) {
+            self.stop_if_not_asked();
+        }
         if let Some(session) = self.session.borrow().as_ref() {
             if session.asking.replace(false) {
                 let field: &gtk::Editable = if self.echo.get() {
@@ -893,26 +1040,35 @@ impl Dialog {
                 };
                 let text = field.text();
                 field.set_text("");
+                session.submitted.set(true);
+                self.info.set_visible(false);
                 self.set_busy(true);
                 session.write(text.as_bytes().to_vec());
+            } else if !session.submitted.get() {
+                session.answer(self.take_password());
             }
             return;
         }
-        let entered = self.user.text();
-        let Some(identity) = self
-            .identities
-            .iter()
-            .find(|identity| identity.is_named(&entered))
-            .cloned()
-        else {
+        let Some(identity) = identity else {
             self.failed();
             return;
         };
+        let password = self.take_password();
+        self.begin(identity, Some(password));
+    }
+
+    /// The typed password. The window waits for the answer
+    fn take_password(&self) -> Secret {
         let password = Secret(self.password.text().as_bytes().to_vec());
         self.password.set_text("");
         self.info.set_visible(false);
         self.set_busy(true);
+        password
+    }
 
+    /// Starts the helper. Without a password only a finger can answer, until somebody types it
+    fn begin(self: &Rc<Self>, identity: Identity, password: Option<Secret>) {
+        let login = identity.login.clone();
         let weak = Rc::downgrade(self);
         let cookie = self.cookie.clone();
         let task = glib::spawn_future_local(async move {
@@ -954,9 +1110,13 @@ impl Dialog {
         });
         self.session.replace(Some(Session {
             task,
+            login,
             output: RefCell::default(),
             helper: RefCell::default(),
-            answer: RefCell::new(Some(password)),
+            submitted: Cell::new(password.is_some()),
+            finger: Cell::new(None),
+            sent: Cell::new(false),
+            answer: RefCell::new(password),
             asking: Cell::new(false),
         }));
     }
@@ -968,8 +1128,19 @@ impl Dialog {
                 let Some(session) = session.as_ref() else {
                     return;
                 };
+                if session.sent.take() {
+                    // The answer is on its way
+                    return;
+                }
                 if let Some(answer) = session.answer.take() {
                     session.write(answer.0.clone());
+                    return;
+                }
+                if !session.submitted.get() && !echo {
+                    // No finger any more. The window already shows the field, and the name can still change
+                    session.finger.set(None);
+                    session.asking.set(true);
+                    self.show_hint(false);
                     return;
                 }
                 // PAM이 더 묻는다 (일회용 코드, 새 암호 등): 그 물음을 칸에 보이고 답을 기다린다
@@ -991,7 +1162,19 @@ impl Dialog {
                 }
             }
             Event::Error(text) => self.show_info(&text, true),
-            Event::Info(text) => self.show_info(&text, false),
+            Event::Info(text) => match fingerprint::number_in(&text) {
+                Some(number) => {
+                    if let Some(session) = self.session.borrow().as_ref() {
+                        session.finger.set(Some(number));
+                        if let Some(password) = session.answer.take() {
+                            session.answer(password);
+                            return;
+                        }
+                    }
+                    fingerprint::claim(number, &self.window);
+                }
+                None => self.show_info(&text, false),
+            },
             Event::Done(true) => self.finish(true),
             Event::Done(false) => self.failed(),
         }
@@ -1047,9 +1230,15 @@ impl Dialog {
     }
 
     /// 틀렸다: 창을 흔들고 암호를 다시 묻는다
-    fn failed(&self) {
+    fn failed(self: &Rc<Self>) {
+        self.show_hint(false);
+        // The check that began with the window ended by itself: nobody typed a wrong password
+        if self.stop_if_not_asked() {
+            return;
+        }
         if let Some(session) = self.session.take() {
             session.close();
+            self.wait_for_finger();
         }
         self.echo.set(false);
         self.answer.set_visible(false);
@@ -1059,15 +1248,7 @@ impl Dialog {
         self.password.set_text("");
         self.set_busy(false);
         self.user.set_sensitive(true);
-        let shake = self.shakes.get();
-        self.shakes.set(shake.wrapping_add(1));
-        let (old, new) = if shake.is_multiple_of(2) {
-            ("shake-b", "shake-a")
-        } else {
-            ("shake-a", "shake-b")
-        };
-        self.panel.remove_css_class(old);
-        self.panel.add_css_class(new);
+        crate::service_dialog::shake(&self.panel, &self.shakes);
         self.password.grab_focus();
     }
 
@@ -1108,7 +1289,19 @@ pub(crate) fn requester_icon(
         .halign(gtk::Align::Center)
         .css_classes(["auth-icon"])
         .build();
-    if let Some(icon) = app.and_then(|(_, icon)| icon.as_ref()) {
+    let theme = gdk::Display::default().map(|display| gtk::IconTheme::for_display(&display));
+    // An icon that GTK cannot draw would leave only the badge, beside the middle
+    let drawn = |icon: &&gio::Icon| match icon.downcast_ref::<gio::FileIcon>() {
+        // GTK reads XPM as a texture, but it draws nothing for such an icon
+        Some(icon) => {
+            let file = icon.file();
+            file.path()
+                .is_none_or(|path| path.extension().is_none_or(|kind| kind != "xpm"))
+                && gdk::Texture::from_file(&file).is_ok()
+        }
+        None => theme.as_ref().is_none_or(|theme| theme.has_gicon(*icon)),
+    };
+    if let Some(icon) = app.and_then(|(_, icon)| icon.as_ref()).filter(drawn) {
         let image = gtk::Image::from_gicon(icon);
         image.set_pixel_size(64);
         overlay.set_child(Some(&image));
@@ -1126,7 +1319,6 @@ pub(crate) fn requester_icon(
         overlay.add_overlay(&badge);
         return overlay.upcast();
     }
-    let theme = gdk::Display::default().map(|display| gtk::IconTheme::for_display(&display));
     let name = if !icon_name.is_empty() && theme.is_some_and(|theme| theme.has_icon(icon_name)) {
         icon_name
     } else {

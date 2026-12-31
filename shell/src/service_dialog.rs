@@ -206,15 +206,7 @@ impl Frame {
 
     /// 틀렸을 때처럼 판을 옆으로 흔든다 (style.css의 shake-a, shake-b)
     pub fn shake(&self) {
-        let shake = self.shakes.get();
-        self.shakes.set(shake.wrapping_add(1));
-        let (old, new) = if shake.is_multiple_of(2) {
-            ("shake-b", "shake-a")
-        } else {
-            ("shake-a", "shake-b")
-        };
-        self.panel.remove_css_class(old);
-        self.panel.add_css_class(new);
+        shake(&self.panel, &self.shakes);
     }
 
     /// 창을 띄운다. 포커스는 띄우기 전에 정해야 칸의 글이 선택된 채로 남지 않는다
@@ -262,6 +254,19 @@ fn text_label(text: &str, class: &str) -> gtk::Label {
         .max_width_chars(34)
         .css_classes([class])
         .build()
+}
+
+/// 판을 옆으로 흔든다. 애니메이션을 다시 시작하려고 두 클래스를 번갈아 쓴다
+pub(crate) fn shake(panel: &gtk::Box, shakes: &Cell<u32>) {
+    let shake = shakes.get();
+    shakes.set(shake.wrapping_add(1));
+    let (old, new) = if shake.is_multiple_of(2) {
+        ("shake-b", "shake-a")
+    } else {
+        ("shake-a", "shake-b")
+    };
+    panel.remove_css_class(old);
+    panel.add_css_class(new);
 }
 
 /// 암호 칸과 그 아래 "암호 보기" 체크 상자 (macOS의 Wi-Fi 암호 창). 칸은 GTK의 암호 칸이라 글을 바꿀 수
