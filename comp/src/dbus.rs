@@ -216,6 +216,8 @@ pub struct Snapshot {
     pub minimized: Vec<MinimizedInfo>,
     /// 화면이 잠겼다 (session_lock.rs)
     pub locked: bool,
+    /// The idle clock or the power key turned the screens off (idle.rs)
+    pub blanked: bool,
     /// 컴포지터가 띄운 셸의 pid. 셸 전용 메서드(로그아웃, 앱 목록, 강제 종료)를 부를 수 있다. 셸이 없으면 0
     pub shell_pid: u32,
     /// 화면을 기록하는 중이다 (recording.rs)
@@ -747,6 +749,8 @@ pub enum Command {
     ScreenshotSaved(String),
     /// LockedChanged 신호를 보낸다: 화면을 잠갔거나 풀었다
     LockedChanged(bool),
+    /// The screens went off or on (idle.rs): the shell takes a question for a finger away that nobody can see
+    BlankedChanged(bool),
     /// RecordingChanged 신호를 보낸다: 화면 기록을 시작했거나 멈췄다 (셸이 메뉴 막대의 기록 중단을 보인다)
     RecordingChanged(bool),
     /// RecordingSaved 신호를 보낸다: 저장한 화면 기록 파일과 그 미리 보기 그림 (플로팅 썸네일)
@@ -916,6 +920,7 @@ fn run(api: Api, commands: mpsc::Receiver<Command>) {
             }
             Command::ScreenshotSaved(path) => emit(&connection, "ScreenshotSaved", &(path,)),
             Command::LockedChanged(locked) => emit(&connection, "LockedChanged", &(locked,)),
+            Command::BlankedChanged(blanked) => emit(&connection, "BlankedChanged", &(blanked,)),
             Command::RecordingChanged(recording) => {
                 emit(&connection, "RecordingChanged", &(recording,))
             }
@@ -2536,6 +2541,11 @@ impl Api {
         self.snapshot.lock().unwrap().locked
     }
 
+    /// Whether the screens are off because nobody used the computer, or because of the power key
+    fn get_blanked(&self) -> bool {
+        self.snapshot.lock().unwrap().blanked
+    }
+
     /// 셸 전용: 모든 앱 창에 닫기를 요청하고, 다 닫히면 세션을 끝낸다(로그인 화면으로 돌아간다). 10초 안에
     /// 닫히지 않는 창이 있으면 그만두고 알림으로 알린다. 잠긴 동안에는 하지 않는다
     async fn log_out(
@@ -2614,6 +2624,10 @@ impl Api {
     /// 화면을 잠갔거나(true) 풀었다(false)
     #[zbus(signal)]
     async fn locked_changed(emitter: &SignalEmitter<'_>, locked: bool) -> zbus::Result<()>;
+
+    /// The screens went off (true) or on (false)
+    #[zbus(signal)]
+    async fn blanked_changed(emitter: &SignalEmitter<'_>, blanked: bool) -> zbus::Result<()>;
 
     /// 화면 기록을 시작했거나(true) 멈췄다(false)
     #[zbus(signal)]

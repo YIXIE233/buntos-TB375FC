@@ -1243,6 +1243,7 @@ impl BuntState {
             self.set_output_power(crtc, false);
             // The wake-up turns it on (idle_wake), also if it is the only screen
             self.idle.blanked = true;
+            self.publish_blank();
         } else if self.idle.blanked {
             // A new monitor at a closed lid is a wake-up. Without it the idle clock would never turn it off again
             self.idle_wake();
@@ -3041,6 +3042,7 @@ impl BuntState {
         if crtcs.is_empty() && !dark {
             // Nothing is on (lid closed, monitor off). A screen that comes during the sleep stays off until its end
             self.idle.blanked |= self.idle.sleeping;
+            self.publish_blank();
             return;
         }
         tracing::info!("idle: turning {} screen(s) off", crtcs.len());
@@ -3058,6 +3060,7 @@ impl BuntState {
             self.set_output_power(crtc, false);
         }
         self.idle.blanked = true;
+        self.publish_blank();
         // 화면에 닿아 있던 손가락은 앱에서 거둔다
         self.cancel_touches();
         self.end_pen();
@@ -3125,6 +3128,15 @@ impl BuntState {
         }
     }
 
+    /// Tells it on D-Bus, if it changed
+    fn publish_blank(&self) {
+        let blanked = self.idle.blanked;
+        if self.dbus.snapshot(|snapshot| snapshot.blanked) != blanked {
+            self.dbus.update(|snapshot| snapshot.blanked = blanked);
+            self.dbus.send(Command::BlankedChanged(blanked));
+        }
+    }
+
     /// 쓰지 않을 때 끈 화면을 켠다. 덮개가 닫혀 있으면 내장 화면은 켜지 않는다 (lid.rs가 정한다)
     pub(crate) fn idle_wake(&mut self) {
         self.idle.last_input = Instant::now();
@@ -3160,6 +3172,7 @@ impl BuntState {
         if !std::mem::take(&mut self.idle.blanked) {
             return;
         }
+        self.publish_blank();
         let lid_closed = self.lid.closed;
         let crtcs: Vec<CrtcId> = self
             .backend
