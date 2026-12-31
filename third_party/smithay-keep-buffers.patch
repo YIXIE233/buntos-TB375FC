@@ -1,0 +1,45 @@
+--- a/src/backend/allocator/swapchain.rs
++++ b/src/backend/allocator/swapchain.rs
+@@ -156,15 +156,18 @@
+     /// Acquire a new slot from the swapchain, if one is still free.
+     ///
+     /// The swapchain has an internal maximum of four re-usable buffers.
+-    /// This function returns the first free one.
++    /// This function returns the first free one that already has a buffer. Only without one it allocates: a large
++    /// contiguous buffer can fail for minutes, and a free buffer next to an empty slot must stay usable then.
+     #[instrument(level = "trace", skip_all, err)]
+     #[profiling::function]
+     pub fn acquire(&mut self) -> Result<Option<Slot<A::Buffer>>, A::Error> {
+-        if let Some(free_slot) = self
+-            .slots
+-            .iter_mut()
+-            .find(|s| !s.acquired.swap(true, Ordering::SeqCst))
+-        {
++        let free = |with_buffer: bool| {
++            self.slots
++                .iter()
++                .position(|s| s.buffer.is_some() == with_buffer && !s.acquired.swap(true, Ordering::SeqCst))
++        };
++        if let Some(index) = free(true).or_else(|| free(false)) {
++            let free_slot = &mut self.slots[index];
+             if free_slot.buffer.is_none() {
+                 let free_slot = Arc::get_mut(free_slot).expect("Acquired was false, but Arc is not unique?");
+                 match self
+@@ -251,13 +254,11 @@
+     /// Reset the age for each buffer.
+     ///
+     /// Resetting the buffer age will discard all damage information and force a
+-    /// full redraw for the next frame.
++    /// full redraw for the next frame. A buffer that is in use (on the screen) stays in the swapchain, so this never
++    /// needs a new allocation.
+     pub fn reset_buffer_ages(&mut self) {
+-        for slot in &mut self.slots {
+-            match Arc::get_mut(slot) {
+-                Some(slot) => slot.age = AtomicU8::new(0),
+-                None => *slot = Default::default(),
+-            }
++        for slot in &self.slots {
++            slot.age.store(0, Ordering::SeqCst);
+         }
+     }
+ 

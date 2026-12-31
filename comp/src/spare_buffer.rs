@@ -330,11 +330,12 @@ impl Buffer for FakeBuffer {
     }
 }
 
-struct FakeAllocator;
+/// Gives this many buffers, then the memory is full
+struct FakeAllocator(usize);
 
 impl Allocator for FakeAllocator {
     type Buffer = FakeBuffer;
-    type Error = std::convert::Infallible;
+    type Error = std::io::Error;
 
     fn create_buffer(
         &mut self,
@@ -343,6 +344,10 @@ impl Allocator for FakeAllocator {
         _fourcc: Fourcc,
         _modifiers: &[Modifier],
     ) -> Result<FakeBuffer, Self::Error> {
+        self.0 = self
+            .0
+            .checked_sub(1)
+            .ok_or(std::io::ErrorKind::OutOfMemory)?;
         Ok(FakeBuffer)
     }
 }
@@ -350,7 +355,7 @@ impl Allocator for FakeAllocator {
 /// `DrmCompositor` skips a frame only if the screen shows the last render
 #[test]
 fn only_the_last_submitted_buffer_is_the_latest() {
-    let mut chain = Swapchain::new(FakeAllocator, 96, 64, Fourcc::Xrgb8888, vec![]);
+    let mut chain = Swapchain::new(FakeAllocator(4), 96, 64, Fourcc::Xrgb8888, vec![]);
     let acquire = |chain: &mut Swapchain<FakeAllocator>| {
         chain.acquire().expect("allocate").expect("a free slot")
     };
@@ -365,4 +370,25 @@ fn only_the_last_submitted_buffer_is_the_latest() {
     chain.reset_buffer_ages();
     assert!(!chain.is_latest(&second));
     assert_eq!(acquire(&mut chain).age(), 0);
+}
+
+/// The lock resets the ages while one buffer is on the screen. With no memory left for a new one, the two that exist
+/// must go on in turn (TB375FC, 2027-01-01: black for minutes)
+#[test]
+fn the_screen_goes_on_with_its_buffers_when_the_memory_is_full() {
+    let mut chain = Swapchain::new(FakeAllocator(2), 96, 64, Fourcc::Xrgb8888, vec![]);
+    let mut shown = None;
+    for frame in 0..600 {
+        if frame % 7 == 3 {
+            chain.reset_buffer_ages();
+        }
+        let next = chain
+            .acquire()
+            .unwrap_or_else(|err| panic!("frame {frame} needs a new buffer: {err}"))
+            .expect("a free slot");
+        chain.submitted(&next);
+        // The old one leaves the screen after the flip
+        shown = Some(next);
+    }
+    assert!(shown.is_some());
 }

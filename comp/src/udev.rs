@@ -29,7 +29,9 @@ use smithay::{
         drm::{
             DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
             NodeType, Planes, VrrSupport,
-            compositor::{DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement},
+            compositor::{
+                DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement, RenderFrameError,
+            },
             exporter::{ExportFramebuffer, gbm::GbmFramebufferExporter},
         },
         egl::{EGLContext, EGLDisplay, context::ContextPriority},
@@ -197,6 +199,9 @@ fn frame_output<'a>(
     }
 }
 
+/// When the kernel has no memory for a screen buffer, the frame is tried again after this time. Otherwise the screen
+/// stays black until something on it changes
+const NO_MEMORY_RETRY: Duration = Duration::from_millis(250);
 /// 화면에 보이지 않은 표면(다른 창에 다 가려진 창, 숨은 막대)에 프레임 알림을 보내는 간격
 const HIDDEN_FRAME_INTERVAL: Option<Duration> = Some(Duration::from_secs(1));
 /// 세션이 시작될 때 셸이 첫 화면을 낼 때까지 기다리는 시간. 그때까지 화면을 그리지 않는다. 셸이 더 늦으면
@@ -4125,6 +4130,7 @@ impl BuntState {
             background_effects.set_blur(false);
         }
         surface.commit_at = Some(Instant::now());
+        let mut no_memory = false;
         let (queued, states) = match rendered {
             Ok(frame) => {
                 let queued = !frame.is_empty
@@ -4143,6 +4149,10 @@ impl BuntState {
             }
             Err(err) => {
                 tracing::warn!("failed to render frame: {err:?}");
+                no_memory = matches!(
+                    err,
+                    RenderFrameError::PrepareFrame(FrameError::Allocator(_))
+                );
                 (false, None)
             }
         };
@@ -4186,6 +4196,9 @@ impl BuntState {
                 self.schedule_redraw_after(crtc, interval);
             } else if let Some(wait) = self.frame_callback_wait(&output) {
                 self.schedule_redraw_after(crtc, wait);
+            }
+            if no_memory {
+                self.schedule_redraw_after(crtc, NO_MEMORY_RETRY);
             }
         }
     }
