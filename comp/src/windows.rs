@@ -226,6 +226,7 @@ impl BuntState {
             .iter()
             .any(|hidden| hidden.window == *window && hidden.minimized.is_some());
         self.hidden.retain(|hidden| hidden.window != *window);
+        self.publish_workspaces_in_use();
         if minimized {
             self.publish_minimized();
         }

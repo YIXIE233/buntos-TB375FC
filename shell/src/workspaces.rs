@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The workspaces in the menu bar: one dot or one number for each, and the one that is shown is brighter. A click goes
-//! there. System Settings > Desktop & Dock picks dots (the default) or numbers. The Window menu of the app in front
-//! (appmenu.rs) moves a window to a workspace too. With one workspace, as at first, there is nothing of this.
+//! there. System Settings > Desktop & Dock picks dots or numbers, or automatic (the default): dots, but only when more than
+//! the first workspace is in use, so a person who never leaves it is not asked to understand them. The Window menu of the
+//! app in front (appmenu.rs) moves a window to a workspace too. With one workspace there is nothing of this.
 //!
 //! The compositor has the workspaces (comp/src/workspaces.rs): GetWorkspaces, SwitchWorkspace, MoveWindowToWorkspace and
-//! the signal WorkspacesChanged. They count from 1.
+//! the signal WorkspacesChanged. They count from 1. GetWorkspacesInUse and WorkspacesInUseChanged are for the automatic look.
 
 use std::{
     cell::{Cell, RefCell},
@@ -28,18 +29,26 @@ pub const MOST: u32 = 3;
 /// How the menu bar shows them
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Look {
+    /// Dots while more than the first workspace is in use
     #[default]
+    Automatic,
     Dots,
     Numbers,
 }
 
 impl Look {
-    /// The look with this name in the settings. A name of a later version shows dots
+    /// The look with this name in the settings. A name of a later version is automatic
     fn named(name: &str) -> Self {
         match name {
+            "dots" => Self::Dots,
             "numbers" => Self::Numbers,
-            _ => Self::Dots,
+            _ => Self::Automatic,
         }
+    }
+
+    /// Whether the menu bar shows `count` workspaces
+    fn shows(self, count: u32, in_use: bool) -> bool {
+        count > 1 && (self != Self::Automatic || in_use)
     }
 }
 
@@ -50,9 +59,11 @@ pub struct Workspaces(Rc<Inner>);
 struct Inner {
     /// How many there are, and the one that is shown. None while the compositor does not answer
     state: Cell<Option<(u32, u32)>>,
+    /// More than the first one is in use. Also true with a compositor that does not know
+    in_use: Cell<bool>,
     look: Cell<Look>,
     proxy: RefCell<Option<gio::DBusProxy>>,
-    subscription: RefCell<Option<gio::SignalSubscription>>,
+    subscriptions: RefCell<Vec<gio::SignalSubscription>>,
     listeners: Listeners<Workspaces>,
 }
 
@@ -60,9 +71,10 @@ impl Workspaces {
     pub fn start(settings: Option<gio::Settings>) -> Self {
         let this = Self(Rc::new(Inner {
             state: Cell::new(None),
+            in_use: Cell::new(true),
             look: Cell::default(),
             proxy: RefCell::default(),
-            subscription: RefCell::default(),
+            subscriptions: RefCell::default(),
             listeners: Listeners::default(),
         }));
         // The program may be newer than the installed schema
@@ -101,6 +113,13 @@ impl Workspaces {
     /// How many there are, and the one that is shown. None if there is only one
     pub fn visible(&self) -> Option<(u32, u32)> {
         self.0.state.get().filter(|(count, _)| *count > 1)
+    }
+
+    /// The same for the menu bar. None also while the automatic look has nothing to say
+    fn in_menu_bar(&self) -> Option<(u32, u32)> {
+        let (look, in_use) = (self.0.look.get(), self.0.in_use.get());
+        self.visible()
+            .filter(|(count, _)| look.shows(*count, in_use))
     }
 
     pub fn show(&self, number: u32) {
@@ -151,7 +170,21 @@ impl Workspaces {
                 }
             },
         );
-        self.0.subscription.replace(Some(subscription));
+        let weak = Rc::downgrade(&self.0);
+        let in_use = proxy.connection().subscribe_to_signal(
+            Some(NAME),
+            Some(INTERFACE),
+            Some("WorkspacesInUseChanged"),
+            Some(PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                if let (Some(inner), Some((in_use,))) = (weak.upgrade(), signal.parameters.get()) {
+                    Workspaces(inner).set_in_use(in_use);
+                }
+            },
+        );
+        self.0.subscriptions.replace(vec![subscription, in_use]);
         let weak = Rc::downgrade(&self.0);
         proxy.connect_notify_local(Some("g-name-owner"), move |_, _| {
             if let Some(inner) = weak.upgrade() {
@@ -168,6 +201,17 @@ impl Workspaces {
         };
         let this = self.clone();
         glib::spawn_future_local(async move {
+            // First, so that the dots do not show for a moment
+            let in_use = proxy
+                .call_future(
+                    "GetWorkspacesInUse",
+                    None,
+                    gio::DBusCallFlags::NO_AUTO_START,
+                    2000,
+                )
+                .await;
+            let in_use = in_use.ok().and_then(|reply| reply.get());
+            this.set_in_use(in_use.is_none_or(|(in_use,)| in_use));
             let reply = proxy
                 .call_future(
                     "GetWorkspaces",
@@ -182,6 +226,12 @@ impl Workspaces {
 
     fn update(&self, state: Option<(u32, u32)>) {
         if self.0.state.replace(state) != state {
+            self.notify();
+        }
+    }
+
+    fn set_in_use(&self, in_use: bool) {
+        if self.0.in_use.replace(in_use) != in_use {
             self.notify();
         }
     }
@@ -207,7 +257,7 @@ pub fn indicator(tr: &Rc<Translations>, workspaces: &Workspaces) -> gtk::Box {
         let Some(row) = weak.upgrade() else {
             return;
         };
-        let Some((count, current)) = workspaces.visible() else {
+        let Some((count, current)) = workspaces.in_menu_bar() else {
             return row.set_visible(false);
         };
         let look = workspaces.0.look.get();
@@ -276,10 +326,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_that_is_not_known_shows_dots() {
+    fn a_name_that_is_not_known_is_automatic() {
         assert_eq!(Look::named("dots"), Look::Dots);
         assert_eq!(Look::named("numbers"), Look::Numbers);
-        assert_eq!(Look::named("names"), Look::Dots);
+        assert_eq!(Look::named("names"), Look::Automatic);
+    }
+
+    #[test]
+    fn the_automatic_look_waits_until_workspaces_are_in_use() {
+        assert!(!Look::Automatic.shows(2, false));
+        assert!(Look::Automatic.shows(2, true));
+        assert!(Look::Dots.shows(2, false));
+        assert!(Look::Numbers.shows(3, false));
+        assert!(!Look::Dots.shows(1, true));
     }
 
     #[test]
@@ -290,13 +349,13 @@ mod tests {
             .and_then(|(_, rest)| rest.split_once("</key>"))
             .map(|(key, _)| key)
             .expect("the key is in the schema");
-        for name in ["dots", "numbers"] {
+        for name in ["automatic", "dots", "numbers"] {
             assert!(
                 key.contains(&format!("<choice value=\"{name}\"/>")),
                 "{name}"
             );
         }
-        assert!(key.contains("<default>'dots'</default>"));
+        assert!(key.contains("<default>'automatic'</default>"));
     }
 
     #[test]

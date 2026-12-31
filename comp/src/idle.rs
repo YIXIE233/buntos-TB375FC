@@ -25,9 +25,9 @@
 //!   띄우고, 그보다 짧게 떼면 logind처럼 잠든다(깨어 있기면 화면만 끈다). 잠긴 화면에서는 메뉴 없이 0186처럼
 //!   [`POWER_CLICK_MAX`] 안에 떼면 잠든다. 다른 동작을 고른 기기(PC의 기본은 poweroff)에서는 짧은 누름을
 //!   logind에 그대로 둔다. 길게 잡아 끄는 것은 커널(패치 0186)이 그대로 한다
-//! - 설정이 없거나 0초이면 끄지 않는다. 환경 변수 `BUNT_IDLE_BLANK_SECS`가 설정보다 앞선다 (시험용)
+//! - Without a choice of the person it is [`BLANK_DEFAULT`], on the login screen never. 0초이면 끄지 않는다. 환경 변수 `BUNT_IDLE_BLANK_SECS`가 설정보다 앞선다 (시험용)
 //! - 배터리로 쓰는 중이면 입력이 [`Prefs::idle_sleep_secs`](crate::prefs::Prefs)초 없을 때 logind에 잠자기를
-//!   청한다. 이것도 기본은 하지 않음이다. 잠자기(s2idle)는 끄는 것이 아니다: 앱은 그대로 있고 전원 키로 바로 깬다.
+//!   청한다. Without a choice it is [`SLEEP_DEFAULT`]. 잠자기(s2idle)는 끄는 것이 아니다: 앱은 그대로 있고 전원 키로 바로 깬다.
 //!   충전기나 컴퓨터에 꽂혀 있으면 잠들지 않는다(노트북처럼 쓴다). 앱이 막고 있어도 잠들지 않는다.
 //!   환경 변수 `BUNT_IDLE_SLEEP_SECS`가 설정보다 앞선다 (시험용)
 //!
@@ -178,13 +178,23 @@ pub fn lock_delay(setting: Option<u32>) -> LockDelay {
     }
 }
 
+/// The screen goes off after this time until the person chooses another one. 0 in the settings is "never", and stays so
+pub const BLANK_DEFAULT: u32 = 120;
+/// On battery the device sleeps after this time until the person chooses another one
+pub const SLEEP_DEFAULT: u32 = 300;
+
+/// The time that counts: the choice of the person, else the default. The login screen has no person and no default
+pub fn chosen_or(setting: Option<u32>, default: u32, login_screen: bool) -> Option<u32> {
+    setting.or((!login_screen).then_some(default))
+}
+
 /// 시험용 환경 변수
 pub const ENV: &str = "BUNT_IDLE_BLANK_SECS";
 
 /// 잠자기 시간의 시험용 환경 변수
 pub const SLEEP_ENV: &str = "BUNT_IDLE_SLEEP_SECS";
 
-/// 잠들기까지 기다리는 시간. 잠들지 않으면 None. 환경 변수, 설정 순으로 보고 둘 다 없으면 잠들지 않는다
+/// 잠들기까지 기다리는 시간. 잠들지 않으면 None. 환경 변수, 설정(`chosen_or`) 순으로 보고 둘 다 없으면 잠들지 않는다
 pub fn sleep_timeout(setting: Option<u32>, env: Option<&str>) -> Option<Duration> {
     seconds(setting, env)
 }
@@ -595,6 +605,15 @@ mod tests {
         let limit = Some(Duration::from_secs(60));
         assert_eq!(step(start, at(start, 600), limit, false, true), Step::Wait);
         assert_eq!(step(start, at(start, 600), limit, true, true), Step::Wait);
+    }
+
+    #[test]
+    fn a_new_account_has_the_defaults_and_never_stays_never() {
+        assert_eq!(chosen_or(None, BLANK_DEFAULT, false), Some(120));
+        assert_eq!(chosen_or(None, SLEEP_DEFAULT, false), Some(300));
+        assert_eq!(chosen_or(Some(0), BLANK_DEFAULT, false), Some(0));
+        assert_eq!(chosen_or(Some(900), SLEEP_DEFAULT, false), Some(900));
+        assert_eq!(chosen_or(None, SLEEP_DEFAULT, true), None);
     }
 
     #[test]

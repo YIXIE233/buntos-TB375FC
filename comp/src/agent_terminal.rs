@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 buntOS contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The agent terminal: the terminal of the person (foot) with the coding agent of their choice, in a window that drops
-//! from the top of the screen over the other windows. Omarchy has the same as its "Quake console".
+//! The agent terminal: the terminal of the person (foot) in a window that drops from the top of the screen over the other
+//! windows. System Settings can give it a command, a coding agent for example; at first it is a plain shell. Omarchy has the same as its "Quake console".
 //!
 //! - It opens with a swipe down from the middle of the menu bar (ShowAgentTerminal, shell/src/bar_swipe.rs) or with a
 //!   swipe of three fingers (gestures.rs). The first time starts the agent. After that the window only hides, so the

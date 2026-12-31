@@ -47,8 +47,9 @@ const MINIMIZE_LABELS: [&str; 2] = ["desktop-dock-minimize-genie", "desktop-dock
 /// The numbers of workspaces in the order of the menu (FEWEST and MOST in comp/src/workspaces.rs)
 const WORKSPACE_COUNTS: [u32; 3] = [1, 2, 3];
 /// The values of menu-bar-workspaces in the order of the menu (shell/src/workspaces.rs)
-const WORKSPACES_IN_BAR: [&str; 2] = ["dots", "numbers"];
-const WORKSPACES_IN_BAR_LABELS: [&str; 2] = [
+const WORKSPACES_IN_BAR: [&str; 3] = ["automatic", "dots", "numbers"];
+const WORKSPACES_IN_BAR_LABELS: [&str; 3] = [
+    "workspaces-in-menu-bar-automatic",
     "workspaces-in-menu-bar-dots",
     "workspaces-in-menu-bar-numbers",
 ];

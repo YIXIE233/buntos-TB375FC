@@ -60,12 +60,13 @@ bunt-shell 설정. 시스템 설정의 "메뉴 막대", "데스크탑 및 Dock",
     </key>
     <key name="menu-bar-workspaces" type="s">
       <choices>
+        <choice value="automatic"/>
         <choice value="dots"/>
         <choice value="numbers"/>
       </choices>
-      <default>'dots'</default>
+      <default>'automatic'</default>
       <summary>How the menu bar shows the workspaces</summary>
-      <description>At the left of the items on the right. A click on a dot or a number goes to that workspace. With one workspace the menu bar shows nothing</description>
+      <description>At the left of the items on the right. A click on a dot or a number goes to that workspace. With one workspace the menu bar shows nothing. automatic: dots, but only when another workspace than the first is shown or has a window, or when the person chose the number of workspaces</description>
     </key>
     <key name="menu-bar-swipe-middle" type="s">
       <choices>

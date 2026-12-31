@@ -371,6 +371,8 @@ impl BuntState {
             snapshot.gestures = prefs.gestures.unwrap_or_default();
             snapshot.agent_terminal = prefs.agent_terminal.clone().unwrap_or_default();
             snapshot.workspaces = (workspaces.count, workspaces.current + 1);
+            // As BuntState::workspaces_in_use with no window yet
+            snapshot.workspaces_in_use = prefs.workspaces.is_some();
             snapshot.shortcuts = shortcuts.info();
         });
         let (input_method_exited, exited_channel) = channel::channel();

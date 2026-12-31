@@ -2757,6 +2757,16 @@ impl BuntState {
         self.publish_idle();
     }
 
+    /// The times for the screen and for the sleep that count now, without the variables for a test (idle.rs)
+    fn idle_settings(&self) -> (Option<u32>, Option<u32>) {
+        let login_screen = self.config.session.exit_with_shell;
+        let or = |setting, default| crate::idle::chosen_or(setting, default, login_screen);
+        (
+            or(self.prefs.idle_blank_secs, crate::idle::BLANK_DEFAULT),
+            or(self.prefs.idle_sleep_secs, crate::idle::SLEEP_DEFAULT),
+        )
+    }
+
     /// 지금 쓰는 시간을 시스템 설정에 알린다
     fn publish_idle(&self) {
         let secs = |limit: Option<Duration>| {
@@ -2766,15 +2776,10 @@ impl BuntState {
         };
         let blank = std::env::var(crate::idle::ENV).ok();
         let sleep = std::env::var(crate::idle::SLEEP_ENV).ok();
+        let settings = self.idle_settings();
         let state = (
-            secs(crate::idle::timeout(
-                self.prefs.idle_blank_secs,
-                blank.as_deref(),
-            )),
-            secs(crate::idle::sleep_timeout(
-                self.prefs.idle_sleep_secs,
-                sleep.as_deref(),
-            )),
+            secs(crate::idle::timeout(settings.0, blank.as_deref())),
+            secs(crate::idle::sleep_timeout(settings.1, sleep.as_deref())),
         );
         if self.dbus.snapshot(|snapshot| snapshot.idle) != state {
             self.dbus.update(|snapshot| snapshot.idle = state);
@@ -2926,7 +2931,7 @@ impl BuntState {
         self.sync_press_report();
         let now = Instant::now();
         let env = std::env::var(crate::idle::ENV).ok();
-        let timeout = crate::idle::timeout(self.prefs.idle_blank_secs, env.as_deref());
+        let timeout = crate::idle::timeout(self.idle_settings().0, env.as_deref());
         // 깨어 있기는 앱이 막는 것과 같다: 시계를 다시 시작하고 잠들지 않는다
         let inhibited = self.idle.inhibited() || self.idle.stay_awake;
         match crate::idle::step(
@@ -2977,7 +2982,7 @@ impl BuntState {
         }
         if self.idle.blanked && !self.idle.sleep_requested {
             let env = std::env::var(crate::idle::SLEEP_ENV).ok();
-            let limit = crate::idle::sleep_timeout(self.prefs.idle_sleep_secs, env.as_deref());
+            let limit = crate::idle::sleep_timeout(self.idle_settings().1, env.as_deref());
             if self.idle.sleep_by_key {
                 if !self.media.keeps_awake(now) && !self.waits_for_decoder(now) {
                     self.ask_for_sleep();

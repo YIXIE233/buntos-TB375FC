@@ -186,9 +186,9 @@ impl Default for GesturePrefs {
         Self {
             pinch: true,
             touch_screen: true,
-            sideways: SidewaysAction::SwitchApps,
-            up: VerticalAction::AllApps,
-            down: VerticalAction::Minimize,
+            sideways: SidewaysAction::Workspaces,
+            up: VerticalAction::Overview,
+            down: VerticalAction::AgentTerminal,
         }
     }
 }
@@ -203,11 +203,12 @@ pub struct AgentTerminalPrefs {
     pub folder: String,
 }
 
+/// A plain terminal in the home folder: a new person has no agent yet
 impl Default for AgentTerminalPrefs {
     fn default() -> Self {
         Self {
-            command: "claude".into(),
-            folder: "~/Projects".into(),
+            command: String::new(),
+            folder: "~".into(),
         }
     }
 }

@@ -205,6 +205,8 @@ pub struct Snapshot {
     pub agent_terminal: AgentTerminalPrefs,
     /// How many workspaces there are, and the one that is shown, from 1 (workspaces.rs)
     pub workspaces: (u32, u32),
+    /// Whether the person has to see that there is more than one
+    pub workspaces_in_use: bool,
     pub pointer_devices: Vec<PointerDevice>,
     pub focus: Option<Focus>,
     pub shortcuts: Vec<ShortcutInfo>,
@@ -732,6 +734,8 @@ pub enum Command {
     MinimizedWindowsChanged,
     /// Send the signal WorkspacesChanged: how many there are, and the one that is shown, from 1
     WorkspacesChanged(u32, u32),
+    /// Send the signal WorkspacesInUseChanged
+    WorkspacesInUseChanged(bool),
     /// Send the signal OverviewChanged: where the names go on each screen (overview.rs). Empty hides them
     OverviewChanged(Vec<OverviewScreen>),
     /// AppSwitcherChanged 신호를 보낸다: 앱 전환 창의 앱(앱 ID, 최근 차례)과 고른 앱. -1이면 숨긴다
@@ -899,6 +903,9 @@ fn run(api: Api, commands: mpsc::Receiver<Command>) {
             Command::MinimizedWindowsChanged => emit(&connection, "MinimizedWindowsChanged", &()),
             Command::WorkspacesChanged(count, current) => {
                 emit(&connection, "WorkspacesChanged", &(count, current))
+            }
+            Command::WorkspacesInUseChanged(in_use) => {
+                emit(&connection, "WorkspacesInUseChanged", &(in_use,))
             }
             Command::OverviewChanged(screens) => emit(&connection, "OverviewChanged", &(screens,)),
             Command::AppSwitcher { apps, selected } => {
@@ -2167,6 +2174,12 @@ impl Api {
         self.snapshot.lock().unwrap().workspaces
     }
 
+    /// Whether the person has to see that there is more than one: another one than the first is shown, a window is on
+    /// one that is not shown, or the person chose the number
+    fn get_workspaces_in_use(&self) -> bool {
+        self.snapshot.lock().unwrap().workspaces_in_use
+    }
+
     /// Change the number of workspaces. It stays for the next login
     fn set_workspace_count(&self, count: u32) -> fdo::Result<()> {
         let range = workspaces::FEWEST..=workspaces::MOST;
@@ -2615,6 +2628,13 @@ impl Api {
         emitter: &SignalEmitter<'_>,
         count: u32,
         current: u32,
+    ) -> zbus::Result<()>;
+
+    /// As GetWorkspacesInUse
+    #[zbus(signal)]
+    async fn workspaces_in_use_changed(
+        emitter: &SignalEmitter<'_>,
+        in_use: bool,
     ) -> zbus::Result<()>;
 
     /// The overview of all windows opened, closed or changed. For each screen: its name; each window as (app ID, title,
@@ -3295,7 +3315,7 @@ mod tests {
         assert!(pinch && touch_screen);
         assert_eq!(
             [sideways, up, down],
-            ["switch-apps", "all-apps", "minimize"]
+            ["workspaces", "overview", "agent-terminal"]
         );
         let set = |sideways: &str, up: &str| {
             proxy.call::<_, _, ()>("SetGestures", &(false, true, sideways, up, "off"))
@@ -3344,7 +3364,7 @@ mod tests {
         let (command, folder) = proxy
             .call::<_, _, (String, String)>("GetAgentTerminal", &())
             .unwrap();
-        assert_eq!([command, folder], ["claude", "~/Projects"]);
+        assert_eq!([command, folder], ["", "~"]);
         proxy
             .call::<_, _, ()>("SetAgentTerminal", &(" agy --yes ", " "))
             .unwrap();
@@ -3360,6 +3380,10 @@ mod tests {
         service.update(|snapshot| snapshot.workspaces = (3, 2));
         let workspaces = proxy.call::<_, _, (u32, u32)>("GetWorkspaces", &());
         assert_eq!(workspaces.unwrap(), (3, 2));
+        let in_use = || proxy.call::<_, _, bool>("GetWorkspacesInUse", &()).unwrap();
+        assert!(!in_use());
+        service.update(|snapshot| snapshot.workspaces_in_use = true);
+        assert!(in_use());
         let ask = |method: &str, number: u32| proxy.call::<_, _, ()>(method, &(number,));
         ask("SwitchWorkspace", 1).unwrap();
         assert!(matches!(next(), Request::SwitchWorkspace(0)));

@@ -11,7 +11,9 @@
 //!   counts at once; the slide is only a picture, so a quick click never lands on the old one.
 //! - A window that comes along (⇧⌘1…, or one that is dragged while the person goes to another workspace) does not slide.
 //!
-//! The number of workspaces is in the saved settings, and it is one at first. The one that is shown is not: a login starts on the first.
+//! The number of workspaces is in the saved settings. The one that is shown is not: a login starts on the first. A new
+//! account has two, but nothing says so until the second one is in use (`workspaces_in_use`): a person who works on one
+//! workspace sees none of this, and one who got to the empty second one by a swipe sees the way back.
 
 use std::{
     collections::HashSet,
@@ -45,7 +47,8 @@ use crate::{
 pub const FEWEST: u32 = 1;
 /// ⇧⌘4 and ⇧⌘5 take a screenshot, so a fourth workspace would have no shortcut
 pub const MOST: u32 = 3;
-pub const DEFAULT: u32 = FEWEST;
+/// A new account can swipe to a second one. The menu bar says nothing of it until it is in use (BuntState::workspaces_in_use)
+pub const DEFAULT: u32 = 2;
 
 /// How far a swipe has to come until the other workspace stays, as a part of the width of the screen
 const STAYS_AT: f64 = 0.35;
@@ -60,6 +63,8 @@ const RESISTANCE: f64 = 0.12;
 pub struct Workspaces {
     pub count: u32,
     pub current: u32,
+    /// What the shell knows of `workspaces_in_use`
+    in_use: bool,
     slide: Option<Slide>,
 }
 
@@ -90,6 +95,7 @@ impl Default for Workspaces {
         Self {
             count: DEFAULT,
             current: 0,
+            in_use: false,
             slide: None,
         }
     }
@@ -308,10 +314,33 @@ impl BuntState {
         self.publish_workspaces();
     }
 
-    pub fn publish_workspaces(&self) {
+    pub fn publish_workspaces(&mut self) {
         let now = (self.workspaces.count, self.workspaces.current + 1);
         self.dbus.update(|snapshot| snapshot.workspaces = now);
         self.dbus.send(Command::WorkspacesChanged(now.0, now.1));
+        self.publish_workspaces_in_use();
+    }
+
+    /// Whether the person has to know that there is more than one: another one than the first is shown, a window is on
+    /// one that is not shown, or the person chose the number. A minimized window comes back on the one that is shown,
+    /// so it is on none
+    pub(crate) fn workspaces_in_use(&self) -> bool {
+        self.prefs.workspaces.is_some()
+            || self.workspaces.current != 0
+            || self.hidden.iter().any(|hidden| {
+                matches!(hidden.kind, Hidden::Workspace | Hidden::App)
+                    && hidden.workspace != self.workspaces.current
+            })
+    }
+
+    /// Tells the shell, but only after a change. Before each frame, and when a window closes
+    pub(crate) fn publish_workspaces_in_use(&mut self) {
+        let now = self.workspaces_in_use();
+        if std::mem::replace(&mut self.workspaces.in_use, now) != now {
+            self.dbus
+                .update(|snapshot| snapshot.workspaces_in_use = now);
+            self.dbus.send(Command::WorkspacesInUseChanged(now));
+        }
     }
 
     fn can_switch_to(&self, to: u32) -> bool {
@@ -497,6 +526,7 @@ impl BuntState {
         {
             self.workspaces.slide = None;
         }
+        self.publish_workspaces_in_use();
     }
 
     /// Another frame has to come (udev.rs, is_animating)
@@ -580,7 +610,8 @@ mod tests {
 
     #[test]
     fn the_number_stays_in_its_range() {
-        assert_eq!(Workspaces::new(None).count, 1);
+        assert_eq!(Workspaces::new(None).count, 2);
+        assert_eq!(Workspaces::new(Some(1)).count, 1);
         assert_eq!(Workspaces::new(Some(0)).count, FEWEST);
         assert_eq!(Workspaces::new(Some(2)).count, 2);
         assert_eq!(Workspaces::new(Some(99)).count, MOST);
