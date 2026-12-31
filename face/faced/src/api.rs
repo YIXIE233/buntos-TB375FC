@@ -370,10 +370,18 @@ impl Inner {
         f(self.state.lock().unwrap().rules.entry(uid).or_default())
     }
 
-    /// 로그인 암호를 PAM으로 확인한다. 맞으면 규칙의 시계를 되돌린다
+    /// 로그인 암호를 PAM으로 확인한다. 맞으면 규칙의 시계를 되돌린다. An empty one asks for a finger. That is no
+    /// password, so the clock goes on
     async fn check_password(&self, uid: u32, password: &str) -> Result<(), Error> {
         let user = pam::user_name(uid)
             .ok_or_else(|| Error::Failed(format!("there is no account for uid {uid}")))?;
+        if password.is_empty() {
+            return if blocking::unblock(move || pam::finger(&user)).await {
+                Ok(())
+            } else {
+                Err(Error::WrongPassword("no finger has allowed it".into()))
+            };
+        }
         let secret = Secret::new(password);
         match blocking::unblock(move || pam::authenticate(&user, &secret)).await {
             Outcome::Accepted => {
@@ -554,17 +562,24 @@ impl Face {
         self.inner.refresh().await;
         self.inner.available()?;
         let (uid, owner) = caller(&header, connection).await?;
-        let data = self.inner.store.load(uid);
-        let Some(id) = data.next_id(alternate) else {
-            return Err(if !alternate {
-                Error::AlreadyEnrolled("the base appearance exists; add an alternate one".into())
-            } else if !data.enrolled() {
-                Error::NotEnrolled("enroll the base appearance first".into())
-            } else {
-                Error::TooManyAppearances("three alternate appearances at most".into())
-            });
+        let next = || {
+            let data = self.inner.store.load(uid);
+            data.next_id(alternate).ok_or_else(|| {
+                if !alternate {
+                    Error::AlreadyEnrolled(
+                        "the base appearance exists; add an alternate one".into(),
+                    )
+                } else if !data.enrolled() {
+                    Error::NotEnrolled("enroll the base appearance first".into())
+                } else {
+                    Error::TooManyAppearances("three alternate appearances at most".into())
+                }
+            })
         };
+        next()?;
         self.inner.check_password(uid, &password).await?;
+        // The answer can take minutes, and another program of the user can have changed something
+        let id = next()?;
         self.inner.check_sleep(connection).await;
         let (sender, receiver) = async_channel::bounded(1);
         let (session, cancel) = self.inner.begin("enroll", "enroll", &owner, Some(sender))?;
@@ -655,15 +670,19 @@ impl Face {
                 "the base appearance is removed with DeleteAll".into(),
             ));
         }
-        let mut data = self.inner.store.load(uid);
-        if !data
-            .appearances
-            .iter()
-            .any(|appearance| appearance.id == id)
-        {
-            return Err(Error::NoSuchAppearance(id));
-        }
+        let load = || {
+            let data = self.inner.store.load(uid);
+            let there = data
+                .appearances
+                .iter()
+                .any(|appearance| appearance.id == id);
+            there
+                .then_some(data)
+                .ok_or_else(|| Error::NoSuchAppearance(id.clone()))
+        };
+        load()?;
         self.inner.check_password(uid, &password).await?;
+        let mut data = load()?;
         data.appearances.retain(|appearance| appearance.id != id);
         self.inner
             .store

@@ -4,15 +4,20 @@
 //! 로그인 암호 확인 (PAM 서비스 buntos-face: image/mkosi.extra/etc/pam.d/buntos-face). 얼굴을 등록하거나 지우기
 //! 전에 서비스가 직접 암호를 확인한다. polkit을 거치지 않으므로 얼굴로 새 얼굴을 등록할 수 없다(ADR-016).
 //!
+//! An empty password asks for a finger instead, if the device has a PAM service for it (buntos-face-finger). That
+//! service must take nothing but a finger, and the desktop must show what the touch allows.
+//!
 //! 대화 함수는 잠금 화면의 것(greeter/src/lock/pam.rs)과 같다: 암호를 묻는 물음에만 답한다. 서비스는 root로 돌므로
 //! pam_unix가 shadow를 바로 읽는다. 막히는 호출이라 따로 도는 스레드에서 부른다.
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
+    path::Path,
     ptr,
 };
 
 const SERVICE: &str = "buntos-face";
+const FINGER_SERVICE: &str = "buntos-face-finger";
 
 // Linux-PAM의 값 (security/_pam_types.h)
 const PAM_SUCCESS: c_int = 0;
@@ -150,7 +155,19 @@ pub fn authenticate(user: &str, password: &Secret) -> Outcome {
     if password.0.is_empty() || password.0.contains(&0) {
         return Outcome::Rejected;
     }
-    let (Ok(service), Ok(user)) = (CString::new(SERVICE), CString::new(user)) else {
+    ask(SERVICE, user, password)
+}
+
+/// Whether a finger of `user` allows it. This waits for the touch
+pub fn finger(user: &str) -> bool {
+    // Without this file, or with an empty one, PAM would use "other", which can hold anything
+    std::fs::metadata(Path::new("/etc/pam.d").join(FINGER_SERVICE))
+        .is_ok_and(|file| file.is_file() && file.len() > 0)
+        && ask(FINGER_SERVICE, user, &Secret::new("")) == Outcome::Accepted
+}
+
+fn ask(service: &str, user: &str, password: &Secret) -> Outcome {
+    let (Ok(service), Ok(user)) = (CString::new(service), CString::new(user)) else {
         return Outcome::Failed("the user name is not valid".into());
     };
     let conversation = PamConv {
