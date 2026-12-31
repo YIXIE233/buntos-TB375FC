@@ -12,8 +12,8 @@
 //! - A window that comes along (⇧⌘1…, or one that is dragged while the person goes to another workspace) does not slide.
 //!
 //! The number of workspaces is in the saved settings. The one that is shown is not: a login starts on the first. A new
-//! account has two, but nothing says so until the second one is in use (`workspaces_in_use`): a person who works on one
-//! workspace sees none of this, and one who got to the empty second one by a swipe sees the way back.
+//! account has all of them, but nothing says so until another one than the first is in use (`workspaces_in_use`): a person who works on one
+//! workspace sees none of this, and one who got to an empty one by a swipe sees all of them and the way back.
 
 use std::{
     collections::HashSet,
@@ -47,8 +47,9 @@ use crate::{
 pub const FEWEST: u32 = 1;
 /// ⇧⌘4 and ⇧⌘5 take a screenshot, so a fourth workspace would have no shortcut
 pub const MOST: u32 = 3;
-/// A new account can swipe to a second one. The menu bar says nothing of it until it is in use (BuntState::workspaces_in_use)
-pub const DEFAULT: u32 = 2;
+/// A new account can swipe to all of them. The menu bar says nothing until another one than the first is in use
+/// (BuntState::workspaces_in_use), and then shows all
+pub const DEFAULT: u32 = MOST;
 
 /// How far a swipe has to come until the other workspace stays, as a part of the width of the screen
 const STAYS_AT: f64 = 0.35;
@@ -610,7 +611,7 @@ mod tests {
 
     #[test]
     fn the_number_stays_in_its_range() {
-        assert_eq!(Workspaces::new(None).count, 2);
+        assert_eq!(Workspaces::new(None).count, 3);
         assert_eq!(Workspaces::new(Some(1)).count, 1);
         assert_eq!(Workspaces::new(Some(0)).count, FEWEST);
         assert_eq!(Workspaces::new(Some(2)).count, 2);
