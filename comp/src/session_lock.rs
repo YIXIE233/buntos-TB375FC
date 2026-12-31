@@ -232,6 +232,16 @@ impl SessionLock {
         Some(elements)
     }
 
+    /// The screen of a lock surface
+    pub fn output_of(&self, surface: &WlSurface) -> Option<&Output> {
+        let locked = self.locked.as_ref()?;
+        locked
+            .surfaces
+            .iter()
+            .find(|(_, lock)| lock.wl_surface() == surface)
+            .map(|(output, _)| output)
+    }
+
     /// 이번 프레임에 그 화면에 그리는 장면이 잠긴 장면이면 Some(잠금 화면까지 들었는지). scene 뒤에 읽는다. 미러
     /// 텍스처(mirror.rs)가 어떤 장면을 담는지 적어 두고, 복제본이 그것을 낸 뒤 잠금 확인이 복제본도 센다
     pub fn drawing_lock_screen(&self, output: &Output) -> Option<bool> {

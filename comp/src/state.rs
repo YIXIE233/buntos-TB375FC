@@ -1725,13 +1725,39 @@ fn is_input_method_client(client: &Client) -> bool {
         .is_some_and(|data| data.input_method)
 }
 
+/// What a surface must know to draw sharply on a screen
+#[derive(Clone, Copy, Debug)]
+struct SurfaceScale {
+    scale: OutputScale,
+    transform: Transform,
+}
+
+impl SurfaceScale {
+    fn of(output: &Output) -> Self {
+        Self {
+            scale: output.current_scale(),
+            transform: output.current_transform(),
+        }
+    }
+}
+
+impl PartialEq for SurfaceScale {
+    fn eq(&self, other: &Self) -> bool {
+        self.scale.fractional_scale() == other.scale.fractional_scale()
+            && self.scale.integer_scale() == other.scale.integer_scale()
+            && self.transform == other.transform
+    }
+}
+
+/// The scale that the window was told last
+struct SentScale(Cell<SurfaceScale>);
+
 /// 표면 하나에 배율과 회전을 알린다. 소수 배율을 아는 앱(wp_fractional_scale_v1)은 그 배율로 그리고,
 /// 모르는 앱은 올림한 정수 배율로 그린 것을 컴포지터가 줄여 그린다
 fn send_scale_state(
     surface: &WlSurface,
     data: &SurfaceData,
-    scale: OutputScale,
-    transform: Transform,
+    SurfaceScale { scale, transform }: SurfaceScale,
 ) {
     send_surface_state(surface, data, scale.integer_scale(), transform);
     with_fractional_scale(data, |fractional| {
@@ -2603,53 +2629,96 @@ impl BuntState {
         }
     }
 
-    /// 표면에 알릴 배율과 회전 (출력이 여럿이면 첫 출력 기준)
-    fn preferred_scale(&self) -> Option<(OutputScale, Transform)> {
-        let output = self.space.outputs().next()?;
-        Some((output.current_scale(), output.current_transform()))
+    /// The scale and rotation of the screen that shows the most of the window. A minimized window keeps what it had
+    fn window_scale(&self, window: &Window) -> Option<SurfaceScale> {
+        let output = match self.window_geometry(window) {
+            Some(geo) => self.output_for(geo),
+            None => match window.user_data().get::<SentScale>() {
+                Some(sent) => return Some(sent.0.get()),
+                None => self.space.outputs().next().cloned(),
+            },
+        }?;
+        Some(SurfaceScale::of(&output))
+    }
+
+    /// The scale and rotation for a surface: those of the screen of its window or bar. With the values of the first
+    /// screen for all, apps on the tablet (2.25) drew at the 1 of a monitor and looked blurry
+    fn preferred_scale(&self, surface: &WlSurface) -> Option<SurfaceScale> {
+        let first = SurfaceScale::of(self.space.outputs().next()?);
+        if self.space.outputs().nth(1).is_none() {
+            return Some(first);
+        }
+        let root = self.root_surface(surface);
+        if let Some(window) = self.window_for_surface(&root) {
+            return self.window_scale(&window);
+        }
+        let output = self
+            .space
+            .outputs()
+            .find(|output| {
+                layer_map_for_output(output)
+                    .layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)
+                    .is_some()
+            })
+            .or_else(|| self.session_lock.output_of(&root));
+        Some(output.map_or(first, SurfaceScale::of))
     }
 
     /// 표면에 출력의 배율과 회전을 알린다. 바뀐 값만 보낸다
     fn send_scale(&self, surface: &WlSurface) {
-        if let Some((scale, transform)) = self.preferred_scale() {
-            with_states(surface, |data| {
-                send_scale_state(surface, data, scale, transform)
-            });
+        if let Some(scale) = self.preferred_scale(surface) {
+            with_states(surface, |data| send_scale_state(surface, data, scale));
+        }
+    }
+
+    /// Tells a window or bar, with its popups, a new scale
+    fn send_scale_to_tree(root: &WlSurface, scale: SurfaceScale) {
+        let popups: Vec<WlSurface> = PopupManager::popups_for_surface(root)
+            .map(|(popup, _)| popup.wl_surface().clone())
+            .collect();
+        // 표면 상태는 순회하는 동안 잠겨 있으므로 with_states를 다시 부르지 않고 받은 상태를 쓴다
+        for root in std::iter::once(root).chain(&popups) {
+            with_surface_tree_downward(
+                root,
+                (),
+                |_, _, _| TraversalAction::DoChildren(()),
+                |surface, data, _| send_scale_state(surface, data, scale),
+                |_, _, _| true,
+            );
+        }
+    }
+
+    /// Tells each window that came to a screen with another scale. Runs after each round of events: a window also moves
+    /// without a commit (dragged, a monitor comes or goes)
+    pub fn sync_window_scales(&self) {
+        for window in self.space.elements() {
+            let (Some(scale), Some(toplevel)) = (self.window_scale(window), window.toplevel())
+            else {
+                continue;
+            };
+            let data = window.user_data();
+            let known = data.get::<SentScale>().map(|sent| sent.0.get());
+            if known == Some(scale) {
+                continue;
+            }
+            data.get_or_insert(|| SentScale(Cell::new(scale)))
+                .0
+                .set(scale);
+            Self::send_scale_to_tree(toplevel.wl_surface(), scale);
         }
     }
 
     /// 배율이 바뀐 뒤 모든 창, 레이어 표면, 팝업에 새 배율을 알린다
     pub fn send_scale_to_all(&self) {
-        let Some((scale, transform)) = self.preferred_scale() else {
-            return;
-        };
-        let mut roots: Vec<WlSurface> = self
-            .space
-            .elements()
-            .filter_map(|window| window.toplevel().map(|t| t.wl_surface().clone()))
-            .collect();
+        self.sync_window_scales();
         for output in self.space.outputs() {
-            roots.extend(
-                layer_map_for_output(output)
-                    .layers()
-                    .map(|layer| layer.wl_surface().clone()),
-            );
-        }
-        let popups: Vec<WlSurface> = roots
-            .iter()
-            .flat_map(|root| {
-                PopupManager::popups_for_surface(root).map(|(popup, _)| popup.wl_surface().clone())
-            })
-            .collect();
-        // 표면 상태는 순회하는 동안 잠겨 있으므로 with_states를 다시 부르지 않고 받은 상태를 쓴다
-        for root in roots.iter().chain(&popups) {
-            with_surface_tree_downward(
-                root,
-                (),
-                |_, _, _| TraversalAction::DoChildren(()),
-                |surface, data, _| send_scale_state(surface, data, scale, transform),
-                |_, _, _| true,
-            );
+            let layers: Vec<WlSurface> = layer_map_for_output(output)
+                .layers()
+                .map(|layer| layer.wl_surface().clone())
+                .collect();
+            for layer in &layers {
+                Self::send_scale_to_tree(layer, SurfaceScale::of(output));
+            }
         }
     }
 
