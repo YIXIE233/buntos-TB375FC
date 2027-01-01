@@ -536,11 +536,11 @@
 };
 
 /*
- * Rear camera. Off until the chip ID test has told which sensor is there; the
- * values are in rear-camera.dtsi. Turn the lens on only after a first picture.
+ * Provisional GC13A0 build. Confirm the ID before installation and select
+ * exactly one rear sensor as documented in rear-camera.dtsi.
  */
 #ifndef TB375FC_REAR_CAMERA
-#define TB375FC_REAR_CAMERA	2
+#define TB375FC_REAR_CAMERA	1
 #endif
 #ifndef TB375FC_REAR_LENS
 #define TB375FC_REAR_LENS	0
