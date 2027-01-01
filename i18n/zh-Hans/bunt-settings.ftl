@@ -470,6 +470,7 @@ night-light-schedule-sunset = 日落到日出
 night-light-from = 开启时间
 night-light-to = 关闭时间
 night-light-temperature = 颜色
+night-light-preview = 拖动滑块时预览效果。
 night-light-less-warm = 较冷
 night-light-more-warm = 较暖
 display-size = 显示大小

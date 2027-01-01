@@ -494,6 +494,7 @@ night-light-schedule-sunset = 일몰부터 일출까지
 night-light-from = 켜는 시간
 night-light-to = 끄는 시간
 night-light-temperature = 색
+night-light-preview = 슬라이더를 움직이는 동안 미리 보여 줍니다.
 night-light-less-warm = 덜 따뜻하게
 night-light-more-warm = 더 따뜻하게
 display-size = 화면 크기

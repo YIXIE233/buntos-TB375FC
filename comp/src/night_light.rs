@@ -50,6 +50,8 @@ const FADE: Duration = Duration::from_millis(500);
 const AFTER_FADE: Duration = Duration::from_millis(100);
 /// The colour shows this long while somebody moves its slider, also by day
 const PREVIEW: Duration = Duration::from_secs(3);
+/// The same while a finger or a button is on the slider. An end, in case the release never comes
+const HELD_PREVIEW: Duration = Duration::from_secs(20);
 /// The time zone and the clock can change at any time
 const PLAN_AGAIN: i64 = 60;
 
@@ -441,6 +443,11 @@ impl NightLight {
         (self.color != [1.0; 3]).then_some(self.color)
     }
 
+    /// Shows the colour for a time, or longer if it already does
+    fn preview(&mut self, length: Duration, clock: Instant) {
+        self.preview_until = self.preview_until.max(Some(clock + length));
+    }
+
     fn on(&self) -> bool {
         match (self.prefs.manual, self.phase) {
             (Some(manual), _) => manual.on,
@@ -552,8 +559,18 @@ impl BuntState {
 
     pub fn set_night_light_temperature(&mut self, kelvin: u32) {
         self.night_light.prefs.temperature = kelvin.clamp(TEMPERATURES.0, TEMPERATURES.1);
-        self.night_light.preview_until = Some(Instant::now() + PREVIEW);
+        self.night_light.preview(PREVIEW, Instant::now());
         self.save_night_light();
+        self.night_light_tick();
+    }
+
+    /// The slider is held or let go
+    pub fn set_night_light_preview(&mut self, on: bool) {
+        if on {
+            self.night_light.preview(HELD_PREVIEW, Instant::now());
+        } else {
+            self.night_light.preview_until = None;
+        }
         self.night_light_tick();
     }
 
@@ -867,10 +884,17 @@ mod tests {
     fn the_slider_shows_the_colour_by_day() {
         let mut light = light(Schedule::Off);
         let clock = Instant::now();
-        light.preview_until = Some(clock + PREVIEW);
+        light.preview(PREVIEW, clock);
         light.plan(0, clock);
         assert_eq!((light.target, light.on()), (1.0, false));
         light.plan(0, clock + PREVIEW);
+        assert_eq!(light.target, 0.0);
+        // A value from a held slider does not make the preview shorter
+        light.preview(HELD_PREVIEW, clock);
+        light.preview(PREVIEW, clock);
+        light.plan(0, clock + PREVIEW);
+        assert_eq!(light.target, 1.0);
+        light.plan(0, clock + HELD_PREVIEW);
         assert_eq!(light.target, 0.0);
     }
 

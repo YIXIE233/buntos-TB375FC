@@ -480,6 +480,7 @@ night-light-schedule-sunset = Sunset to Sunrise
 night-light-from = Turn On
 night-light-to = Turn Off
 night-light-temperature = Color
+night-light-preview = Preview while you move the slider.
 night-light-less-warm = Less Warm
 night-light-more-warm = More Warm
 display-size = Display Size

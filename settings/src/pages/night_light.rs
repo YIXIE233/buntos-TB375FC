@@ -34,6 +34,10 @@ const SEND_DELAY: Duration = Duration::from_millis(60);
 const TIME_DELAY: Duration = Duration::from_millis(600);
 /// Longer than both
 const HOLD: Duration = Duration::from_secs(1);
+/// A tap on the slider shows the colour for this long
+const SHORTEST_PREVIEW: Duration = Duration::from_secs(1);
+/// After the last value, so that the value cannot start the preview again
+const PREVIEW_END: Duration = Duration::from_millis(120);
 
 /// GetNightLightSettings
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +124,10 @@ struct NightLight {
     from: TimeField,
     to: TimeField,
     temperature: gtk::Scale,
+    /// Shows while Night Light is off: the slider then changes the screens for a moment only
+    preview_note: gtk::Label,
+    /// Since when a finger or a button is on the slider
+    held: Cell<Option<Instant>>,
     compositor: RefCell<Option<Remote>>,
     subscription: RefCell<Option<gio::SignalSubscription>>,
     /// The code sets the controls to what the compositor has: that is no wish of the person
@@ -174,8 +182,10 @@ pub fn add(context: &Rc<Context>, column: &gtk::Box, scroller: &gtk::ScrolledWin
         100.0,
     );
     temperature.set_draw_value(false);
-    list.append(&widgets::slider_row(
+    let preview_note = widgets::subtitle_label(&tr.get("night-light-preview"));
+    list.append(&widgets::slider_row_with(
         &tr.get("night-light-temperature"),
+        Some(preview_note.upcast_ref()),
         &temperature,
         &tr.get("night-light-less-warm"),
         &tr.get("night-light-more-warm"),
@@ -191,6 +201,8 @@ pub fn add(context: &Rc<Context>, column: &gtk::Box, scroller: &gtk::ScrolledWin
         from,
         to,
         temperature,
+        preview_note,
+        held: Cell::new(None),
         compositor: RefCell::default(),
         subscription: RefCell::default(),
         updating: Cell::new(false),
@@ -273,6 +285,61 @@ impl NightLight {
                 });
             }
         });
+        // The gestures of the scale take the press for themselves, so this reads the events
+        let events = gtk::EventControllerLegacy::new();
+        events.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        events.connect_event(move |_, event| {
+            use gtk::gdk::EventType;
+            if let Some(group) = weak.upgrade() {
+                match event.event_type() {
+                    EventType::ButtonPress | EventType::TouchBegin => group.hold(),
+                    EventType::ButtonRelease | EventType::TouchEnd | EventType::TouchCancel => {
+                        group.let_go();
+                    }
+                    _ => {}
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        self.temperature.add_controller(events);
+    }
+
+    fn hold(&self) {
+        self.held.set(Some(Instant::now()));
+        self.preview(true);
+    }
+
+    fn let_go(self: &Rc<Self>) {
+        let Some(since) = self.held.take() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let wait = SHORTEST_PREVIEW
+            .saturating_sub(since.elapsed())
+            .max(PREVIEW_END);
+        glib::timeout_add_local_once(wait, move || {
+            // The slider can be held again
+            if let Some(group) = weak.upgrade().filter(|group| group.held.get().is_none()) {
+                group.preview(false);
+            }
+        });
+    }
+
+    /// An older compositor does not know this and ends the preview after 3 seconds, so an error is no news
+    fn preview(&self, on: bool) {
+        let Some(compositor) = self.compositor.borrow().clone() else {
+            return;
+        };
+        glib::spawn_future_local(async move {
+            let _ = compositor
+                .call(
+                    COMPOSITOR_INTERFACE,
+                    "SetNightLightPreview",
+                    Some((on,).to_variant()),
+                )
+                .await;
+        });
     }
 
     fn later(self: &Rc<Self>, debounce: &Debounce, delay: Duration, send: fn(&Rc<Self>)) {
@@ -346,6 +413,7 @@ impl NightLight {
         for row in &self.times {
             row.set_visible(settings.schedule == "custom");
         }
+        self.preview_note.set_visible(!settings.on);
         self.status.set_label(&self.status_text(settings));
         self.updating.set(false);
     }

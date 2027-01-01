@@ -706,6 +706,7 @@ pub enum Request {
     },
     /// In kelvin
     NightLightTemperature(u32),
+    NightLightPreview(bool),
     /// 시스템 설정의 화면 끄기와 자동 잠자기 시간 (idle.rs). 초, 0이면 하지 않는다
     Idle {
         blank: u32,
@@ -1433,6 +1434,11 @@ impl Api {
             )));
         }
         self.request(Request::NightLightTemperature(kelvin))
+    }
+
+    /// Show the colour while the slider is held, also while Night Light is off. False ends it at once
+    fn set_night_light_preview(&self, on: bool) -> fdo::Result<()> {
+        self.request(Request::NightLightPreview(on))
     }
 
     /// 쓰지 않을 때 (화면을 끄기까지의 초, 배터리일 때 잠들기까지의 초). 0이면 하지 않는다 (idle.rs)
@@ -3595,6 +3601,10 @@ mod tests {
         temperature(3000).unwrap();
         assert!(matches!(next(), Request::NightLightTemperature(3000)));
         assert!(temperature(1000).is_err() && temperature(9000).is_err());
+        proxy
+            .call::<_, _, ()>("SetNightLightPreview", &(false,))
+            .unwrap();
+        assert!(matches!(next(), Request::NightLightPreview(false)));
     }
 
     /// 이 시험만 다른 프로세스에서 다시 돌린다. 그 안의 세션 버스 주소는 시험의 빈 디렉터리 안 소켓이고 버스는 시험이

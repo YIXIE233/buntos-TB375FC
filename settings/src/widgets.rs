@@ -314,6 +314,17 @@ const SLIDER_WIDTH: i32 = 260;
 
 /// 슬라이더 아래 양 끝 이름이 붙은 행 (macOS의 "작게 … 크게"). 슬라이더는 행 오른쪽 끝에 붙는다
 pub fn slider_row(title: &str, scale: &gtk::Scale, low: &str, high: &str) -> gtk::ListBoxRow {
+    slider_row_with(title, None, scale, low, high)
+}
+
+/// The same with a widget under the title
+pub fn slider_row_with(
+    title: &str,
+    below: Option<&gtk::Widget>,
+    scale: &gtk::Scale,
+    low: &str,
+    high: &str,
+) -> gtk::ListBoxRow {
     let ends = gtk::Box::builder().css_classes(["slider-ends"]).build();
     ends.append(
         &gtk::Label::builder()
@@ -341,7 +352,9 @@ pub fn slider_row(title: &str, scale: &gtk::Scale, low: &str, high: &str) -> gtk
     control.append(scale);
     control.append(&ends);
     label_control(scale.upcast_ref(), title);
-    row(title, &control)
+    let (row, accessories) = row_parts(None, title, below);
+    accessories.append(&control);
+    row
 }
 
 /// 스위치 행

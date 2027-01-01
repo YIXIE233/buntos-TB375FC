@@ -2829,6 +2829,7 @@ impl BuntState {
                 self.set_night_light_schedule(schedule, from, to)
             }
             Request::NightLightTemperature(kelvin) => self.set_night_light_temperature(kelvin),
+            Request::NightLightPreview(on) => self.set_night_light_preview(on),
             Request::Idle { blank, sleep } => self.set_idle_times(blank, sleep),
             Request::StayAwake(on) => self.set_stay_awake(on),
             Request::StayAwakeEndsUnplugged(on) => self.set_stay_awake_ends_unplugged(on),
