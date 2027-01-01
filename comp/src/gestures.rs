@@ -264,6 +264,8 @@ impl BuntState {
             VerticalAction::Maximize => self.run(Builtin::ToggleMaximized),
             VerticalAction::Minimize => self.run(Builtin::Minimize),
             VerticalAction::AgentTerminal => self.toggle_agent_terminal(),
+            // The agent terminal is over the windows, so it goes first. The next swipe opens the overview
+            VerticalAction::Overview if self.agent_terminal_shown() => self.hide_agent_terminal(),
             VerticalAction::Overview => self.gestures.lifting = self.lift_overview(down),
             VerticalAction::Off => {}
         }
