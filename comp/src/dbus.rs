@@ -32,6 +32,7 @@ use smithay::{
 use crate::{
     cursor,
     minimize::{self, Effect},
+    night_light::{self, NightLightState},
     panels::{Autohide, Panels},
     prefs::{
         AgentTerminalPrefs, GesturePrefs, PointerPrefs, SecondaryClick, SidewaysAction,
@@ -230,6 +231,8 @@ pub struct Snapshot {
     pub clamshell: Clamshell,
     /// The automatic rotation (auto_rotate.rs)
     pub auto_rotate: AutoRotate,
+    /// Night Light (night_light.rs)
+    pub night_light: NightLightState,
     /// 화면을 끄기까지와 배터리일 때 잠들기까지의 초. 0이면 하지 않는다 (idle.rs)
     pub idle: (u32, u32),
     /// 깨어 있기 (idle.rs)
@@ -691,6 +694,16 @@ pub enum Request {
     Clamshell(bool),
     /// The switch for the automatic rotation in System Settings and the control center (auto_rotate.rs)
     AutoRotate(bool),
+    /// The switch for Night Light in System Settings and the control center (night_light.rs)
+    NightLight(bool),
+    /// Minutes after midnight
+    NightLightSchedule {
+        schedule: night_light::Schedule,
+        from: u32,
+        to: u32,
+    },
+    /// In kelvin
+    NightLightTemperature(u32),
     /// 시스템 설정의 화면 끄기와 자동 잠자기 시간 (idle.rs). 초, 0이면 하지 않는다
     Idle {
         blank: u32,
@@ -719,6 +732,8 @@ pub enum Command {
     ClamshellChanged,
     /// Send the signal AutoRotateChanged
     AutoRotateChanged(AutoRotate),
+    /// Send the signal NightLightChanged
+    NightLightChanged(bool),
     /// StayAwakeChanged 신호를 보낸다
     StayAwakeChanged(bool),
     /// PointerDevicesChanged 신호를 보낸다
@@ -880,6 +895,7 @@ fn run(api: Api, commands: mpsc::Receiver<Command>) {
                 "AutoRotateChanged",
                 &(state.enabled, state.available),
             ),
+            Command::NightLightChanged(on) => emit(&connection, "NightLightChanged", &(on,)),
             Command::StayAwakeChanged(on) => emit(&connection, "StayAwakeChanged", &(on,)),
             Command::PointerDevicesChanged => emit(&connection, "PointerDevicesChanged", &()),
             Command::ToggleInputMethod => {
@@ -1360,6 +1376,54 @@ impl Api {
     /// Turn the automatic rotation on, or off. Off keeps the orientation of this moment. Also for the next login
     fn set_auto_rotate(&self, enabled: bool) -> fdo::Result<()> {
         self.request(Request::AutoRotate(enabled))
+    }
+
+    /// Whether Night Light is on now, by the schedule or by the switch
+    fn get_night_light(&self) -> bool {
+        self.snapshot.lock().unwrap().night_light.on
+    }
+
+    /// Turn Night Light on or off. With a schedule it holds until the schedule changes it the next time
+    fn set_night_light(&self, on: bool) -> fdo::Result<()> {
+        self.request(Request::NightLight(on))
+    }
+
+    /// Night Light: (on, the schedule "off", "sunset" or "custom", from and to in minutes after midnight, the colour in
+    /// kelvin, when it changes by itself in seconds since 1970 or 0). NightLightChanged tells a change
+    fn get_night_light_settings(&self) -> (bool, String, u32, u32, u32, i64) {
+        let state = self.snapshot.lock().unwrap().night_light;
+        (
+            state.on,
+            state.schedule.name().into(),
+            state.from,
+            state.to,
+            state.temperature,
+            state.next,
+        )
+    }
+
+    /// The schedule as GetNightLightSettings has it. `from` and `to` count for "custom" only, but stay saved
+    fn set_night_light_schedule(&self, schedule: &str, from: u32, to: u32) -> fdo::Result<()> {
+        let schedule = night_light::Schedule::from_name(schedule).ok_or_else(|| {
+            fdo::Error::InvalidArgs("the schedule must be off, sunset or custom".into())
+        })?;
+        if from.max(to) >= night_light::MINUTES_A_DAY {
+            return Err(fdo::Error::InvalidArgs(
+                "a time must be less than 1440 minutes".into(),
+            ));
+        }
+        self.request(Request::NightLightSchedule { schedule, from, to })
+    }
+
+    /// The colour in kelvin. It shows for 3 seconds, also while Night Light is off
+    fn set_night_light_temperature(&self, kelvin: u32) -> fdo::Result<()> {
+        let (warm, cold) = night_light::TEMPERATURES;
+        if !(warm..=cold).contains(&kelvin) {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "the colour must be from {warm} to {cold} kelvin"
+            )));
+        }
+        self.request(Request::NightLightTemperature(kelvin))
     }
 
     /// 쓰지 않을 때 (화면을 끄기까지의 초, 배터리일 때 잠들기까지의 초). 0이면 하지 않는다 (idle.rs)
@@ -2706,6 +2770,10 @@ impl Api {
         available: bool,
     ) -> zbus::Result<()>;
 
+    /// Night Light went on or off, or its settings changed (GetNightLightSettings)
+    #[zbus(signal)]
+    async fn night_light_changed(emitter: &SignalEmitter<'_>, on: bool) -> zbus::Result<()>;
+
     /// 포인터 장치를 연결하거나 뺀 뒤 보낸다
     #[zbus(signal)]
     async fn pointer_devices_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
@@ -3453,6 +3521,54 @@ mod tests {
         assert_eq!(auto_rotate().unwrap(), (true, true));
         proxy.call::<_, _, ()>("SetAutoRotate", &(false,)).unwrap();
         assert!(matches!(next(), Request::AutoRotate(false)));
+
+        // Night Light: the copy, the signal, the switch, and values that do not exist
+        let state = NightLightState {
+            on: true,
+            schedule: night_light::Schedule::Sunset,
+            from: 1320,
+            to: 420,
+            temperature: 4000,
+            next: 1_798_800_000,
+        };
+        let mut signals = proxy.receive_signal("NightLightChanged").unwrap();
+        service.update(|snapshot| snapshot.night_light = state);
+        service.send(Command::NightLightChanged(true));
+        assert!(
+            signals
+                .next()
+                .unwrap()
+                .body()
+                .deserialize::<bool>()
+                .unwrap()
+        );
+        assert!(proxy.call::<_, _, bool>("GetNightLight", &()).unwrap());
+        type Settings = (bool, String, u32, u32, u32, i64);
+        let settings: Settings = proxy.call("GetNightLightSettings", &()).unwrap();
+        assert_eq!(
+            settings,
+            (true, "sunset".into(), 1320, 420, 4000, 1_798_800_000)
+        );
+        proxy.call::<_, _, ()>("SetNightLight", &(false,)).unwrap();
+        assert!(matches!(next(), Request::NightLight(false)));
+        let schedule = |name: &str, from: u32, to: u32| {
+            proxy.call::<_, _, ()>("SetNightLightSchedule", &(name, from, to))
+        };
+        schedule("custom", 1300, 400).unwrap();
+        assert!(matches!(
+            next(),
+            Request::NightLightSchedule {
+                schedule: night_light::Schedule::Custom,
+                from: 1300,
+                to: 400
+            }
+        ));
+        assert!(schedule("moon", 0, 0).is_err() && schedule("custom", 1440, 0).is_err());
+        let temperature =
+            |kelvin: u32| proxy.call::<_, _, ()>("SetNightLightTemperature", &(kelvin,));
+        temperature(3000).unwrap();
+        assert!(matches!(next(), Request::NightLightTemperature(3000)));
+        assert!(temperature(1000).is_err() && temperature(9000).is_err());
     }
 
     /// 이 시험만 다른 프로세스에서 다시 돌린다. 그 안의 세션 버스 주소는 시험의 빈 디렉터리 안 소켓이고 버스는 시험이

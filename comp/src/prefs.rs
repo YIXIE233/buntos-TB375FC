@@ -9,6 +9,8 @@ use std::{collections::BTreeMap, io::ErrorKind, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::night_light::NightLightPrefs;
+
 const FILE_NAME: &str = "comp-state.toml";
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,6 +61,9 @@ pub struct Prefs {
     pub gestures: Option<GesturePrefs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_terminal: Option<AgentTerminalPrefs>,
+    /// Warmer colours in the evening (night_light.rs)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub night_light: Option<NightLightPrefs>,
     #[serde(default, rename = "output", skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<OutputPrefs>,
     /// 기본값과 다르게 바꾼 단축키 (단축키 ID → 값)
@@ -570,6 +575,26 @@ mod tests {
             Some(VerticalAction::Overview)
         );
         assert_eq!(VerticalAction::from_name("everything"), None);
+    }
+
+    #[test]
+    fn night_light_round_trips_and_an_unknown_schedule_is_off() {
+        use crate::night_light::{Manual, Schedule};
+        assert_eq!(Prefs::default().night_light, None);
+        for until in [None, Some(1_798_800_000)] {
+            let prefs = Prefs {
+                night_light: Some(NightLightPrefs {
+                    schedule: Schedule::Sunset,
+                    manual: Some(Manual { on: true, until }),
+                    ..NightLightPrefs::default()
+                }),
+                ..Prefs::default()
+            };
+            let text = toml::to_string(&prefs).unwrap();
+            assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs, "{text}");
+        }
+        let prefs: Prefs = toml::from_str("[night_light]\nschedule = \"moon\"\n").unwrap();
+        assert_eq!(prefs.night_light, Some(NightLightPrefs::default()));
     }
 
     #[test]

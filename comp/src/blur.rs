@@ -2484,7 +2484,7 @@ mod tests {
     /// Random changes of a scene with two glass surfaces: after each, the screen that keeps its blur is the same to
     /// the pixel as one that is drawn from nothing. The screen has three buffers in turn, and a second one (a
     /// recording) draws some of the frames with the same blur
-    fn random_changes(scale: f64, mut seed: u32, steps: usize) {
+    fn random_changes(scale: f64, mut seed: u32, steps: usize, color: Option<[f32; 3]>) {
         let _gl = gl_lock();
         let Some((mut server, mut client, shm, surfaces)) = glass_setup(scale) else {
             eprintln!("skipped: no software EGL device");
@@ -2561,7 +2561,7 @@ mod tests {
                 }
             }
             let output = frames.output.clone();
-            let elements = scene(
+            let mut elements = scene(
                 &mut server,
                 &mut blur,
                 &output,
@@ -2571,11 +2571,29 @@ mod tests {
             );
             let recorded =
                 (random(&mut seed, 4) == 0).then(|| recording.render(server.renderer(), &elements));
+            if let Some(color) = color {
+                let tint = crate::night_light::NightLight::with_color(color)
+                    .tint(server.renderer(), SCREEN.into())
+                    .expect("the shader");
+                elements.insert(0, OutputRenderElements::Tint(tint));
+            }
             let shown = frames.render(server.renderer(), &elements);
 
             let expected = from_nothing(&mut server, &mut reference, &items, &region, scale);
             let changes = format!("step {step} {log:?}");
-            assert_same(&shown, &expected, &changes);
+            match color {
+                None => assert_same(&shown, &expected, &changes),
+                Some([r, g, b]) => {
+                    let pixels = shown.chunks_exact(4).zip(expected.chunks_exact(4));
+                    for (at, (shown, expected)) in pixels.enumerate() {
+                        for (index, factor) in [r, g, b].into_iter().enumerate() {
+                            let wanted = f32::from(expected[index]) * factor;
+                            let off = (f32::from(shown[index]) - wanted).abs();
+                            assert!(off <= 1.0, "{changes}: pixel {at} {shown:?} {expected:?}");
+                        }
+                    }
+                }
+            }
             if let Some(recorded) = recorded {
                 assert_same(&recorded, &expected, &format!("recording, {changes}"));
             }
@@ -2586,11 +2604,17 @@ mod tests {
 
     #[test]
     fn random_changes_look_the_same_as_a_new_blur() {
-        random_changes(1.0, 1, 400);
+        random_changes(1.0, 1, 400, None);
     }
 
     #[test]
     fn random_changes_look_the_same_at_a_fractional_scale() {
-        random_changes(2.25, 2, 400);
+        random_changes(2.25, 2, 400, None);
+    }
+
+    /// Night Light multiplies the finished picture. Blur that read a pixel of the last frame would show it twice
+    #[test]
+    fn random_changes_look_the_same_under_night_light() {
+        random_changes(2.25, 3, 400, Some([1.0, 0.5, 0.25]));
     }
 }

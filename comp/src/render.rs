@@ -47,6 +47,8 @@ smithay::backend::renderer::element::render_elements! {
     Workspace = crate::overview_scene::PictureElement,
     // 미러 복제본에 그리는 원본 장면 (mirror.rs)
     Mirror = crate::mirror::MirrorElement,
+    // Night Light, over all but the pointer (night_light.rs)
+    Tint = crate::night_light::Tint,
 }
 
 impl std::fmt::Debug for OutputRenderElements {
@@ -64,6 +66,7 @@ impl std::fmt::Debug for OutputRenderElements {
             Self::Smaller(element) => f.debug_tuple("Smaller").field(element).finish(),
             Self::Workspace(element) => f.debug_tuple("Workspace").field(element).finish(),
             Self::Mirror(element) => f.debug_tuple("Mirror").field(element).finish(),
+            Self::Tint(element) => f.debug_tuple("Tint").field(element).finish(),
             Self::_GenericCatcher(_) => f.write_str("GenericCatcher"),
         }
     }

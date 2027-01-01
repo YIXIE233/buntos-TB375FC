@@ -20,13 +20,14 @@ use crate::{
 /// 놓은 항목과 차례, 크기를 적는 셸 설정 키 (data/org.buntos.shell.gschema.xml)
 const LAYOUT_KEY: &str = "control-center-layout";
 /// 셸 설정이 없을 때(개발 중 이미지 밖에서 실행)의 배치. 스키마의 기본값과 같다
-const DEFAULT_LAYOUT: [&str; 12] = [
+const DEFAULT_LAYOUT: [&str; 13] = [
     "wifi:medium",
     "focus:medium",
     "bluetooth:medium",
     "stay-awake:medium",
-    "dark-mode:small",
-    "low-power:small",
+    "dark-mode:medium",
+    "night-light:medium",
+    "low-power:medium",
     "screenshot:small",
     "lock-screen:small",
     "auto-brightness:medium",
@@ -243,7 +244,7 @@ const CALCULATOR: &str = "org.gnome.Calculator.desktop";
 const SLEEP_ICON: &str = "org.buntos.Sleep-symbolic";
 
 /// 모든 제어 항목. 분류 안에서 이 차례로 보인다
-pub static CONTROLS: [Control; 17] = [
+pub static CONTROLS: [Control; 18] = [
     Control {
         present: |services| services.network.has_wifi() || services.network.available(),
         ..switch(
@@ -283,6 +284,18 @@ pub static CONTROLS: [Control; 17] = [
         |_, tr| State::switch(tr, dark_mode()),
         |_, on| set_dark_mode(on),
     ),
+    Control {
+        tint: Some("orange"),
+        present: |services| services.night_light.current().is_some(),
+        ..switch(
+            "night-light",
+            "cc-night-light",
+            "night-light-symbolic",
+            Group::Display,
+            |services, tr| State::switch(tr, services.night_light.current() == Some(true)),
+            |services, on| services.night_light.set(on),
+        )
+    },
     Control {
         present: |_| backlight::auto_available(),
         ..switch(
@@ -504,6 +517,8 @@ pub fn subscribe(services: &Services, changed: impl Fn() + Clone + 'static) {
     services.stay_awake.subscribe(move |_| listener());
     let listener = changed.clone();
     services.auto_rotate.subscribe(move |_| listener());
+    let listener = changed.clone();
+    services.night_light.subscribe(move |_| listener());
     services.location.subscribe(move |_| changed());
 }
 

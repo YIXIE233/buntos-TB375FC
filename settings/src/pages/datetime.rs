@@ -480,7 +480,7 @@ async fn synchronize(automatic: bool) -> Result<Option<SystemTime>, glib::Error>
 }
 
 /// 두 자리로 보이는 시·분 칸. 끝에서 처음으로 돌아간다
-fn time_spin(last: i32, value: i32, label: &str) -> gtk::SpinButton {
+pub(super) fn time_spin(last: i32, value: i32, label: &str) -> gtk::SpinButton {
     let spin = gtk::SpinButton::with_range(0.0, f64::from(last), 1.0);
     spin.set_wrap(true);
     spin.set_numeric(true);

@@ -452,6 +452,8 @@ fn set_auto_brightness(on: bool) {
 struct DisplayPage {
     context: Rc<Context>,
     content: gtk::Box,
+    /// Advanced, under Night Light
+    advanced: gtk::Box,
     compositor: RefCell<Option<Remote>>,
     outputs: RefCell<Vec<Output>>,
     debounce: Debounce,
@@ -483,9 +485,17 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         .spacing(20)
         .build();
     column.append(&content);
+    // For all screens, so it is not a part of what follows the chosen one
+    super::night_light::add(context, &column, &scroller);
+    let advanced = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(20)
+        .build();
+    column.append(&advanced);
     let page = Rc::new(DisplayPage {
         context: context.clone(),
         content,
+        advanced,
         compositor: RefCell::new(None),
         outputs: RefCell::default(),
         debounce: Debounce::default(),
@@ -622,8 +632,10 @@ impl DisplayPage {
     }
 
     fn clear(&self) {
-        while let Some(child) = self.content.first_child() {
-            self.content.remove(&child);
+        for part in [&self.content, &self.advanced] {
+            while let Some(child) = part.first_child() {
+                part.remove(&child);
+            }
         }
     }
 
@@ -950,7 +962,7 @@ impl DisplayPage {
             None => tr.get("display-resolution-description"),
         };
         let list = widgets::group(
-            &self.content,
+            &self.advanced,
             Some(&tr.get("display-advanced")),
             Some(&description),
         );

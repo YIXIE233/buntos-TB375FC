@@ -163,6 +163,7 @@ fn main() -> glib::ExitCode {
             sound: Sound::start(),
             stay_awake: CompositorSwitch::start("StayAwake"),
             auto_rotate: CompositorSwitch::start("AutoRotate"),
+            night_light: CompositorSwitch::start("NightLight"),
             location: location::start(),
             workspaces: workspaces::Workspaces::start(shell_settings()),
             menus: menu_registrar::MenuRegistrar::start(),

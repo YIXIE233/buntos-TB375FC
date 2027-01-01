@@ -62,6 +62,8 @@ pub struct Cursor {
     /// Finished images by shape and size in screen pixels. A shape that comes back (arrow, text, arrow) keeps
     /// its buffer and its texture
     shapes: RefCell<HashMap<(CursorIcon, u32), Shape>>,
+    /// The factors that the images are multiplied with (set_color)
+    color: Option<[f32; 3]>,
 }
 
 impl Cursor {
@@ -77,12 +79,22 @@ impl Cursor {
             images: RefCell::default(),
             default: Rc::new(default),
             shapes: RefCell::default(),
+            color: None,
         }
     }
 
     pub fn set_size(&mut self, size: u32) {
         self.size = size.clamp(SIZE_RANGE.0, SIZE_RANGE.1);
         self.shapes.borrow_mut().clear();
+    }
+
+    /// Night Light (night_light.rs): the pointer is on its own plane over the tint of the screen, so its image gets the
+    /// colour
+    pub fn set_color(&mut self, color: Option<[f32; 3]>) {
+        if self.color != color {
+            self.color = color;
+            self.shapes.borrow_mut().clear();
+        }
     }
 
     fn images(&self, icon: CursorIcon) -> Rc<Vec<Image>> {
@@ -117,11 +129,12 @@ impl Cursor {
                 let images = self.images(icon);
                 let image = nearest(&images, wanted);
                 let factor = f64::from(wanted) / f64::from(image.size.max(1));
-                let (pixels, width, height) = if image.size == wanted {
+                let (mut pixels, width, height) = if image.size == wanted {
                     (image.pixels_rgba.clone(), image.width, image.height)
                 } else {
                     resample_image(image, factor)
                 };
+                multiply(&mut pixels, self.color);
                 // xcursor의 pixels_rgba는 파일의 바이트 그대로(리틀 엔디언 ARGB, 곧 B, G, R, A 순서)다.
                 // 커서 평면과 같은 Argb8888이어야 DRM이 커서를 화면 합성 없이 커서 평면에 올린다
                 let buffer = MemoryRenderBuffer::from_slice(
@@ -175,11 +188,12 @@ pub fn surface_element(
     scale: f64,
     location: Point<i32, Physical>,
     plane: Size<u32, Buffer>,
+    color: Option<[f32; 3]>,
 ) -> Option<CursorElement> {
     if !get_children(surface).is_empty() {
         return None;
     }
-    let (buffer, size) = with_states(surface, |states| surface_image(states, scale, plane))?;
+    let (buffer, size) = with_states(surface, |states| surface_image(states, scale, plane, color))?;
     CursorElement::new(renderer, &buffer, Rectangle::new(location, size))
         .inspect_err(|err| tracing::warn!("failed to draw the cursor of an app: {err}"))
         .ok()
@@ -226,17 +240,20 @@ struct Source {
     buffer_size: Size<i32, Logical>,
     buffer_scale: i32,
     transform: Transform,
+    /// Night Light (Cursor::set_color)
+    color: Option<[f32; 3]>,
 }
 
 impl Source {
     /// None if the surface has no buffer
-    fn of(state: &RendererSurfaceState) -> Option<Self> {
+    fn of(state: &RendererSurfaceState, color: Option<[f32; 3]>) -> Option<Self> {
         Some(Self {
             commit: state.current_commit(),
             view: state.view()?,
             buffer_size: state.buffer_size()?,
             buffer_scale: state.buffer_scale(),
             transform: state.buffer_transform(),
+            color,
         })
     }
 
@@ -313,10 +330,11 @@ fn surface_image(
     states: &SurfaceData,
     scale: f64,
     plane: Size<u32, Buffer>,
+    color: Option<[f32; 3]>,
 ) -> Option<(MemoryRenderBuffer, Size<i32, Physical>)> {
     let state = states.data_map.get::<RendererSurfaceStateUserData>()?;
     let state = state.lock().unwrap();
-    let source = Source::of(&state)?;
+    let source = Source::of(&state, color)?;
     let size = source.size(scale);
     if size.w as u32 > plane.w || size.h as u32 > plane.h {
         return None;
@@ -334,12 +352,14 @@ fn surface_image(
             Transform::Normal,
             &source.view.src.size,
         );
-        Some(resample(
+        let mut pixels = resample(
             &pixels,
             buffer_size,
             part,
             (size.w as usize, size.h as usize),
-        ))
+        );
+        multiply(&mut pixels, color);
+        Some(pixels)
     })
 }
 
@@ -411,6 +431,18 @@ fn upright((pixels, (width, height)): Pixels, transform: Transform) -> Pixels {
         }
     }
     (result, (size.w as usize, size.h as usize))
+}
+
+/// Multiplies the colours of Argb8888 pixels with factors for red, green and blue
+fn multiply(pixels: &mut [u8], color: Option<[f32; 3]>) {
+    let Some([r, g, b]) = color else {
+        return;
+    };
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        for (value, factor) in pixel.iter_mut().zip([b, g, r]) {
+            *value = (f32::from(*value) * factor).round() as u8;
+        }
+    }
 }
 
 /// The size of a cursor in screen pixels
@@ -844,6 +876,7 @@ mod tests {
             buffer_size: (width, 24).into(),
             buffer_scale: 1,
             transform: Transform::Normal,
+            color: None,
         }
     }
 
@@ -879,20 +912,24 @@ mod tests {
         let next = get(2.25, source(2, 24));
         assert_eq!((made.get(), id(&first)), (2, id(&next)));
         // Only the viewport changed
+        let mut warm = source(2, 24);
+        warm.color = Some([1.0, 0.8, 0.6]);
+        get(2.25, warm);
+        assert_eq!(made.get(), 3);
         let mut cropped = source(2, 24);
         cropped.view.src.loc.x = 1.0;
         get(2.25, cropped);
-        assert_eq!(made.get(), 3);
+        assert_eq!(made.get(), 4);
         // The same number of bytes in another shape needs another buffer
         let mut turned = source(3, 48);
         turned.view.dst = (48, 12).into();
         assert_ne!(id(&first), id(&get(2.25, turned)));
-        assert_eq!(made.get(), 4);
+        assert_eq!(made.get(), 5);
         // Another screen does not push this one out
         get(1.0, turned);
         get(2.25, turned);
         get(1.0, turned);
-        assert_eq!(made.get(), 5);
+        assert_eq!(made.get(), 6);
         for scale in 0..20 {
             get(3.0 + f64::from(scale), turned);
         }
@@ -960,6 +997,7 @@ mod tests {
                 scale,
                 (3, 5).into(),
                 (512, 512).into(),
+                None,
             )
         }
 

@@ -199,6 +199,8 @@ pub struct BuntState {
     pub lid: crate::lid::Lid,
     /// The built-in screen turns with the device (auto_rotate.rs)
     pub auto_rotate: crate::auto_rotate::AutoRotate,
+    /// Warmer colours in the evening (night_light.rs)
+    pub night_light: crate::night_light::NightLight,
     /// 쓰지 않을 때 화면 끄기 (idle.rs)
     pub idle: crate::idle::Idle,
     /// Media players that keep the device awake (media.rs)
@@ -453,6 +455,7 @@ impl BuntState {
             keyboard_kinds,
             lid: crate::lid::Lid::default(),
             auto_rotate: crate::auto_rotate::AutoRotate::default(),
+            night_light: crate::night_light::NightLight::new(prefs.night_light.unwrap_or_default()),
             idle: crate::idle::Idle::with_stay_awake(prefs.stay_awake.unwrap_or(false)),
             media: crate::media::Media::start(),
             modifier_chord: None,
@@ -2821,6 +2824,11 @@ impl BuntState {
             Request::OutputMirror { name, source } => self.set_output_mirror(&name, &source),
             Request::Clamshell(enabled) => self.set_clamshell(enabled),
             Request::AutoRotate(enabled) => self.set_auto_rotate(enabled),
+            Request::NightLight(on) => self.set_night_light(on),
+            Request::NightLightSchedule { schedule, from, to } => {
+                self.set_night_light_schedule(schedule, from, to)
+            }
+            Request::NightLightTemperature(kelvin) => self.set_night_light_temperature(kelvin),
             Request::Idle { blank, sleep } => self.set_idle_times(blank, sleep),
             Request::StayAwake(on) => self.set_stay_awake(on),
             Request::LockAfter(secs) => self.set_lock_after(secs),

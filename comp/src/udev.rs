@@ -817,6 +817,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
         .handle()
         .insert_source(Timer::from_duration(crate::idle::TICK), |_, _, state| {
             state.idle_tick();
+            state.night_light_tick();
             TimeoutAction::ToDuration(crate::idle::TICK)
         })
         .map_err(|err| err.error)?;
@@ -3236,6 +3237,7 @@ impl BuntState {
     /// 미러 복제본을 그린다: 원본이 그려 둔 텍스처를 비율을 지켜 가운데에 두고 남는 곳은 검게 둔다 (mirror.rs).
     /// 원본이 아직 그리지 않았으면 앞 화면(앞 세션의 마지막 화면)을 그대로 둔다. 원본이 텍스처를 바꾸면 다시 부른다
     fn render_replica(&mut self, crtc: CrtcId, source: &str) {
+        self.update_night_light();
         let UdevData {
             renderer,
             outputs,
@@ -3272,13 +3274,19 @@ impl BuntState {
         if self.session_lock.needs_frame(&output, locked) {
             surface.compositor.reset_buffer_ages();
         }
-        let elements = [Elements::Mirror(element)];
+        // The picture of the source has no Night Light (night_light.rs)
+        let tint = self.night_light.tint(renderer, screen);
+        let flags = tint_flags(FrameFlags::DEFAULT, tint.is_some(), false);
+        let elements: Vec<Elements> = tint
+            .map(OutputRenderElements::Tint)
+            .into_iter()
+            .chain([Elements::Mirror(element)])
+            .collect();
         // 원본과 같은 셰이더로 그린다 (texture_shader.rs: Panfrost에서 큰 텍스처 좌표의 정밀도)
         let elements = texture_shader::precise(renderer, &elements);
-        let rendered =
-            surface
-                .compositor
-                .render_frame(renderer, &elements, MIRROR_BARS, FrameFlags::DEFAULT);
+        let rendered = surface
+            .compositor
+            .render_frame(renderer, &elements, MIRROR_BARS, flags);
         // render_output과 같다: 렌더 펜스를 커밋에 실을 수 없는 드라이버에서는 다 그릴 때까지 기다린다
         if let Ok(frame) = &rendered
             && frame.needs_sync()
@@ -3803,6 +3811,7 @@ impl BuntState {
         self.update_agent_terminal();
         self.update_workspaces();
         self.update_overview();
+        self.update_night_light();
         self.check_recording();
         let bar_places = match self.backend.outputs.get(&crtc) {
             Some(surface) => self.bar_places(&surface.output),
@@ -3879,6 +3888,8 @@ impl BuntState {
             .unwrap_or_default();
         // A pen that is near shows the cursor too (pen.rs)
         let cursor_shown = self.input_devices.cursor_shown() || self.pen.is_near();
+        let color = self.night_light.color();
+        cursor.set_color(color);
         if cursor_shown && output_geo.to_f64().contains(pointer_pos) {
             let local = pointer_pos - output_geo.loc.to_f64();
             match &self.cursor_status {
@@ -3908,6 +3919,7 @@ impl BuntState {
                                 scale.x,
                                 location,
                                 plane,
+                                color,
                             )
                         });
                     if let Some(element) = image {
@@ -4147,6 +4159,17 @@ impl BuntState {
             }
         }
 
+        // Night Light: after the screenshot, the recording and the mirror, and under a pointer whose image has the
+        // colour already (night_light.rs)
+        let size = output
+            .current_transform()
+            .transform_size(WlMode::from(surface.mode).size);
+        let tint = self.night_light.tint(renderer, size);
+        let own_color = matches!(elements.first(), Some(OutputRenderElements::Cursor(_)));
+        let flags = tint_flags(flags, tint.is_some(), own_color);
+        if let Some(tint) = tint {
+            elements.insert(usize::from(own_color), OutputRenderElements::Tint(tint));
+        }
         let elements = texture_shader::precise(renderer, &elements);
 
         // 한 프레임 간격보다 오래 걸린 프레임은 디버그 기록에 남긴다 (RUST_LOG=bunt_comp=debug)
@@ -4770,10 +4793,23 @@ impl BuntState {
             || self.agent_terminal_slides()
             || self.workspaces_slide()
             || self.overview_moves()
+            || self.night_light.fades()
             || self
                 .recording
                 .as_ref()
                 .is_some_and(crate::recording::Recording::wants_frame)
+    }
+}
+
+/// What may go on planes of its own. A picture on another plane would not get the colour of Night Light, so only a
+/// pointer that has it already may
+fn tint_flags(flags: FrameFlags, tinted: bool, own_color: bool) -> FrameFlags {
+    if !tinted {
+        flags
+    } else if own_color {
+        FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
+    } else {
+        FrameFlags::empty()
     }
 }
 

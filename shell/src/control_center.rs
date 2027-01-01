@@ -40,6 +40,8 @@ pub struct Services {
     pub stay_awake: CompositorSwitch,
     /// The built-in screen turns with the device. No state without an accelerometer
     pub auto_rotate: CompositorSwitch,
+    /// Warmer colours in the evening. The switch works against the schedule until that changes
+    pub night_light: CompositorSwitch,
     /// Location for apps. No state without a GPS
     pub location: crate::location::Location,
     pub workspaces: crate::workspaces::Workspaces,

@@ -39,7 +39,7 @@ bunt-shell 설정. 시스템 설정의 "메뉴 막대", "데스크탑 및 Dock",
       <summary>앱이 넣는 메뉴 막대 항목(StatusNotifierItem) 보기</summary>
     </key>
     <key name="control-center-layout" type="as">
-      <default>['wifi:medium', 'focus:medium', 'bluetooth:medium', 'stay-awake:medium', 'dark-mode:small', 'low-power:small', 'screenshot:small', 'lock-screen:small', 'auto-brightness:medium', 'auto-rotate:medium', 'display:wide', 'sound:wide']</default>
+      <default>['wifi:medium', 'focus:medium', 'bluetooth:medium', 'stay-awake:medium', 'dark-mode:medium', 'night-light:medium', 'low-power:medium', 'screenshot:small', 'lock-screen:small', 'auto-brightness:medium', 'auto-rotate:medium', 'display:wide', 'sound:wide']</default>
       <summary>제어 센터에 놓은 항목과 크기</summary>
       <description>"이름:크기"를 보이는 차례로 적는다. 이름은 셸의 제어 항목 목록(shell/src/controls.rs)에 있고, 크기는 small, medium, large, wide(디스플레이와 사운드의 막대)다. 이 컴퓨터에 장치가 없는 항목은 적혀 있어도 보이지 않는다</description>
     </key>

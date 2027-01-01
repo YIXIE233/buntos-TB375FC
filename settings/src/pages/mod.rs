@@ -30,6 +30,8 @@ mod launcher;
 mod menu_bar;
 mod mouse;
 mod network;
+// Night Light, a group of the display page
+mod night_light;
 mod users;
 mod wallpaper;
 mod wifi;
