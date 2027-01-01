@@ -2831,6 +2831,7 @@ impl BuntState {
             Request::NightLightTemperature(kelvin) => self.set_night_light_temperature(kelvin),
             Request::Idle { blank, sleep } => self.set_idle_times(blank, sleep),
             Request::StayAwake(on) => self.set_stay_awake(on),
+            Request::StayAwakeEndsUnplugged(on) => self.set_stay_awake_ends_unplugged(on),
             Request::LockAfter(secs) => self.set_lock_after(secs),
             Request::KeyboardRepeat { delay, rate } => self.set_keyboard_repeat(delay, rate),
             Request::BackIsEscape(on) => self.set_back_is_escape(on),

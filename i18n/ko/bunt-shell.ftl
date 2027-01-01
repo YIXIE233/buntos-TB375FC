@@ -166,6 +166,7 @@ cc-auto-rotate = 자동 회전
 cc-night-light = 야간 조명
 cc-low-power = 저전력 모드
 cc-stay-awake = 깨어 있기
+stay-awake-unplugged = 전원을 분리하면 끄기
 cc-display = 디스플레이
 cc-brightness = 밝기
 cc-screenshot = 스크린샷

@@ -115,7 +115,7 @@ fn bar_window(
     let clock = clock(tr, notifications);
     items.extend([
         location::extra(tr, &services.location).upcast(),
-        stay_awake::extra(tr, &services.stay_awake).upcast(),
+        stay_awake::extra(tr, services).upcast(),
         control_center::focus_extra(tr).upcast(),
         input_source::extra(tr, input_sources).upcast(),
         bluetooth::extra(tr, &services.bluetooth).upcast(),

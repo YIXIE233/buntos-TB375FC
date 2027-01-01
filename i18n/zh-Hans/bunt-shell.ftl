@@ -166,6 +166,7 @@ cc-auto-rotate = 自动旋转
 cc-night-light = 夜间色温
 cc-low-power = 低电量模式
 cc-stay-awake = 保持唤醒
+stay-awake-unplugged = 拔下电源时关闭
 cc-display = 显示器
 cc-brightness = 亮度
 cc-screenshot = 截屏

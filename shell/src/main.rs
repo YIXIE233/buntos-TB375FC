@@ -162,6 +162,7 @@ fn main() -> glib::ExitCode {
             power: Power::start(),
             sound: Sound::start(),
             stay_awake: CompositorSwitch::start("StayAwake"),
+            stay_awake_ends_unplugged: CompositorSwitch::start("StayAwakeEndsUnplugged"),
             auto_rotate: CompositorSwitch::start("AutoRotate"),
             night_light: CompositorSwitch::start("NightLight"),
             location: location::start(),

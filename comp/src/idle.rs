@@ -20,6 +20,8 @@
 //! - 깨어 있기(제어 센터, 시스템 설정의 배터리)를 켜 두면 쓰지 않아도 화면을 끄거나 잠들지 않고, 전원 키는 잠들지
 //!   않고 화면만 끈다(그동안 logind의 전원 키 처리를 늘 막는다). AI 에이전트나 내려받기가 화면을 끈 채 계속 돈다.
 //!   화면 끄기·잠자기 시간은 그대로 두고 그동안 쓰지 않을 뿐이다. 다음 로그인에도 그대로다(prefs.stay_awake)
+//! - Stay Awake turns off when the device loses its external power, or starts without it ([`Unplug`]), unless the user
+//!   chose otherwise (prefs.stay_awake_ends_unplugged). Else a device that is taken away from its desk never sleeps
 //! - logind가 전원 키의 짧은 누름으로 잠드는 기기(HandlePowerKey=suspend, TB375FC)에서는 세션 동안 전원 키를
 //!   컴포지터가 가진다. [`POWER_MENU_HOLD`]만큼 누르고 있으면 셸이 전원 메뉴(시스템 종료, 다시 시작, 잠자기)를
 //!   띄우고, 그보다 짧게 떼면 logind처럼 잠든다(깨어 있기면 화면만 끈다). 잠긴 화면에서는 메뉴 없이 0186처럼
@@ -186,6 +188,48 @@ pub const SLEEP_DEFAULT: u32 = 300;
 /// The time that counts: the choice of the person, else the default. The login screen has no person and no default
 pub fn chosen_or(setting: Option<u32>, default: u32, login_screen: bool) -> Option<u32> {
     setting.or((!login_screen).then_some(default))
+}
+
+/// External power must be away for this long before Stay Awake ends. A dock or charger can drop it for a moment
+pub const UNPLUG_GRACE: Duration = Duration::from_secs(10);
+
+/// Looks for the moment when the device loses its external power. Stay Awake that is turned on while on battery stays on
+#[derive(Debug)]
+pub struct Unplug {
+    /// There was external power since Stay Awake is on
+    powered: bool,
+    /// Since when it is away
+    since: Option<Instant>,
+}
+
+impl Default for Unplug {
+    /// Stay Awake from the last login counts as turned on with power: a start on battery ends it
+    fn default() -> Self {
+        Self {
+            powered: true,
+            since: None,
+        }
+    }
+}
+
+impl Unplug {
+    /// Begin anew, from the power of this moment
+    pub fn start(on_battery: bool) -> Self {
+        Self {
+            powered: !on_battery,
+            since: None,
+        }
+    }
+
+    /// Whether the power was there and is now away for [`UNPLUG_GRACE`]
+    pub fn happened(&mut self, on_battery: bool, now: Instant) -> bool {
+        if !on_battery {
+            *self = Self::start(false);
+            return false;
+        }
+        self.powered
+            && now.saturating_duration_since(*self.since.get_or_insert(now)) >= UNPLUG_GRACE
+    }
 }
 
 /// 시험용 환경 변수
@@ -355,6 +399,8 @@ pub struct Idle {
     pub power_key: Option<std::os::fd::OwnedFd>,
     /// 깨어 있기: 쓰지 않아도 화면을 끄거나 잠들지 않고, 전원 키는 화면만 끈다
     pub stay_awake: bool,
+    /// Whether Stay Awake ends because the power was unplugged
+    pub unplug: Unplug,
     /// 화면이 꺼진 뒤 잠글 타이머
     pub lock_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     /// 시작한 뒤 전원 키를 한 번 맞췄다 (지난 로그인의 깨어 있기, 전원 메뉴)
@@ -416,6 +462,7 @@ impl Default for Idle {
             power_key_timer: None,
             power_key: None,
             stay_awake: false,
+            unplug: Unplug::default(),
             power_key_synced: false,
             lock_timer: None,
             power_menu: false,
@@ -708,6 +755,47 @@ mod tests {
         std::fs::write(root.join("BAT0/scope"), "System\n").unwrap();
         assert!(on_battery_in(&root));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stay_awake_ends_when_the_power_is_unplugged() {
+        let start = Instant::now();
+        let mut unplug = Unplug::start(false);
+        assert!(!unplug.happened(false, start));
+        assert!(!unplug.happened(true, start + TICK));
+        assert!(!unplug.happened(true, start + UNPLUG_GRACE));
+        assert!(unplug.happened(true, start + TICK + UNPLUG_GRACE));
+    }
+
+    #[test]
+    fn a_short_loss_of_power_does_not_end_stay_awake() {
+        let start = Instant::now();
+        let mut unplug = Unplug::start(false);
+        assert!(!unplug.happened(true, start));
+        assert!(!unplug.happened(false, start + TICK));
+        let again = start + UNPLUG_GRACE;
+        assert!(!unplug.happened(true, again), "the time starts anew");
+        assert!(unplug.happened(true, again + UNPLUG_GRACE));
+    }
+
+    #[test]
+    fn stay_awake_from_battery_lasts_until_a_charger_came_and_went() {
+        let start = Instant::now();
+        let mut unplug = Unplug::start(true);
+        let later = start + Duration::from_secs(3600);
+        assert!(!unplug.happened(true, start));
+        assert!(!unplug.happened(true, later));
+        assert!(!unplug.happened(false, later + TICK));
+        assert!(!unplug.happened(true, later + TICK * 2));
+        assert!(unplug.happened(true, later + TICK * 2 + UNPLUG_GRACE));
+    }
+
+    #[test]
+    fn stay_awake_from_the_last_login_ends_on_battery() {
+        let start = Instant::now();
+        let mut idle = Idle::with_stay_awake(true);
+        assert!(!idle.unplug.happened(true, start));
+        assert!(idle.unplug.happened(true, start + UNPLUG_GRACE));
     }
 
     #[test]

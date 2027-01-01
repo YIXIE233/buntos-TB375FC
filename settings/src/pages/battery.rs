@@ -171,6 +171,7 @@ fn idle_group(context: &Rc<Context>, column: &gtk::Box) {
         blank.set_selected(closest(&BLANK_CHOICES, blank_secs));
         sleep.set_selected(closest(&SLEEP_CHOICES, sleep_secs));
         stay_awake_row(&context, &bus, &compositor, &list, &[&blank, &sleep]).await;
+        unplugged_row(&context, &bus, &compositor, &list).await;
         list.set_visible(true);
         let apply = {
             let blank = blank.downgrade();
@@ -278,6 +279,72 @@ async fn stay_awake_row(
         move |signal| {
             if let Some((on,)) = signal.parameters.get::<(bool,)>() {
                 show(on);
+            }
+        },
+    );
+    let holder = RefCell::new(Some(subscription));
+    row.connect_destroy(move |_| {
+        holder.take();
+    });
+}
+
+/// Whether Stay Awake turns off when the power is unplugged, below the switch for Stay Awake. An older compositor does not
+/// have it, and then there is no row
+async fn unplugged_row(
+    context: &Rc<Context>,
+    bus: &gio::DBusConnection,
+    compositor: &Remote,
+    list: &gtk::ListBox,
+) {
+    let Some((on,)) = compositor
+        .call(COMPOSITOR_INTERFACE, "GetStayAwakeEndsUnplugged", None)
+        .await
+        .ok()
+        .and_then(|reply| reply.get::<(bool,)>())
+    else {
+        return;
+    };
+    let tr = &context.tr;
+    let (row, switch) = widgets::switch_row(
+        &tr.get("battery-stay-awake-unplugged"),
+        Some(&tr.get("battery-stay-awake-unplugged-description")),
+    );
+    switch.set_active(on);
+    list.insert(&row, 1);
+    let updating = Rc::new(Cell::new(false));
+    let guard = updating.clone();
+    let (compositor, context) = (compositor.clone(), context.clone());
+    switch.connect_active_notify(move |switch| {
+        if guard.get() {
+            return;
+        }
+        let on = switch.is_active();
+        let (compositor, context) = (compositor.clone(), context.clone());
+        glib::spawn_future_local(async move {
+            if let Err(err) = compositor
+                .call(
+                    COMPOSITOR_INTERFACE,
+                    "SetStayAwakeEndsUnplugged",
+                    Some((on,).to_variant()),
+                )
+                .await
+            {
+                context.notify_error("battery-idle-error", dbus::message(&err));
+            }
+        });
+    });
+    // It follows a change in the menu bar
+    let subscription = dbus::subscribe(
+        bus,
+        Some(COMPOSITOR),
+        Some(COMPOSITOR_INTERFACE),
+        Some("StayAwakeEndsUnpluggedChanged"),
+        None,
+        move |signal| {
+            if let Some((on,)) = signal.parameters.get::<(bool,)>() {
+                updating.set(true);
+                switch.set_active(on);
+                updating.set(false);
             }
         },
     );

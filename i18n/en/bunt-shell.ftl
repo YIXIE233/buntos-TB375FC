@@ -166,6 +166,7 @@ cc-auto-rotate = Auto Rotate
 cc-night-light = Night Light
 cc-low-power = Low Power Mode
 cc-stay-awake = Stay Awake
+stay-awake-unplugged = Turn Off When Unplugged
 cc-display = Display
 cc-brightness = Brightness
 cc-screenshot = Screenshot

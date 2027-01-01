@@ -38,6 +38,8 @@ pub struct Services {
     pub power: Power,
     pub sound: Sound,
     pub stay_awake: CompositorSwitch,
+    /// Stay Awake turns off when the power is unplugged
+    pub stay_awake_ends_unplugged: CompositorSwitch,
     /// The built-in screen turns with the device. No state without an accelerometer
     pub auto_rotate: CompositorSwitch,
     /// Warmer colours in the evening. The switch works against the schedule until that changes

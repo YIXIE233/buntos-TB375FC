@@ -2794,6 +2794,17 @@ impl BuntState {
             self.dbus
                 .send(crate::dbus::Command::StayAwakeChanged(stay_awake));
         }
+        let ends = self.stay_awake_ends_unplugged();
+        if self
+            .dbus
+            .snapshot(|snapshot| snapshot.stay_awake_ends_unplugged)
+            != ends
+        {
+            self.dbus
+                .update(|snapshot| snapshot.stay_awake_ends_unplugged = ends);
+            self.dbus
+                .send(crate::dbus::Command::StayAwakeEndsUnpluggedChanged(ends));
+        }
         let lock_after = self.prefs.lock_after_blank_secs.unwrap_or(0);
         if self.dbus.snapshot(|snapshot| snapshot.lock_after) != lock_after {
             self.dbus
@@ -2848,6 +2859,7 @@ impl BuntState {
             return;
         }
         self.idle.stay_awake = on;
+        self.idle.unplug = crate::idle::Unplug::start(crate::idle::on_battery());
         self.prefs.stay_awake = Some(on);
         self.prefs.save();
         tracing::info!("stay awake {}", if on { "on" } else { "off" });
@@ -2855,6 +2867,20 @@ impl BuntState {
         self.sync_power_key();
         self.dbus.update(|snapshot| snapshot.stay_awake = on);
         self.dbus.send(crate::dbus::Command::StayAwakeChanged(on));
+    }
+
+    fn stay_awake_ends_unplugged(&self) -> bool {
+        self.prefs.stay_awake_ends_unplugged.unwrap_or(true)
+    }
+
+    /// Whether Stay Awake turns off when the power is unplugged. Also for the next login. It counts from the power of
+    /// this moment, so the switch never ends Stay Awake by itself
+    pub fn set_stay_awake_ends_unplugged(&mut self, on: bool) {
+        self.prefs.stay_awake_ends_unplugged = Some(on);
+        self.prefs.save();
+        tracing::info!("stay awake ends when unplugged: {on}");
+        self.idle.unplug = crate::idle::Unplug::start(crate::idle::on_battery());
+        self.publish_idle();
     }
 
     /// 전원 키를 누른 때부터 길게 누르는지 잰다. 다 차면 셸에 전원 메뉴를 청하고(session.power-menu), 그 누름은
@@ -2932,6 +2958,14 @@ impl BuntState {
         // 화면 끄기·켜기가 키를 따로 가지거나 놓은 것도 맞춘다
         self.sync_press_report();
         let now = Instant::now();
+        // The power supplies are only read while the answer matters
+        if self.idle.stay_awake
+            && self.stay_awake_ends_unplugged()
+            && self.idle.unplug.happened(crate::idle::on_battery(), now)
+        {
+            tracing::info!("stay awake: the power was unplugged");
+            self.set_stay_awake(false);
+        }
         let env = std::env::var(crate::idle::ENV).ok();
         let timeout = crate::idle::timeout(self.idle_settings().0, env.as_deref());
         // 깨어 있기는 앱이 막는 것과 같다: 시계를 다시 시작하고 잠들지 않는다

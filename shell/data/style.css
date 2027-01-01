@@ -903,6 +903,10 @@ popover.menu scrollbar.vertical slider {
   font-weight: 700;
 }
 
+.extra-title.choice {
+  font-weight: 400;
+}
+
 /* The volume bar of the sound menu keeps the 10px of the title and the separators. The icon has 5px of its own */
 .extra-menu > .slider-row {
   margin: 0 10px 0 5px;

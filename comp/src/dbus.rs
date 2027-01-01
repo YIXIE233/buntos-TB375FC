@@ -237,6 +237,8 @@ pub struct Snapshot {
     pub idle: (u32, u32),
     /// 깨어 있기 (idle.rs)
     pub stay_awake: bool,
+    /// Stay Awake turns off when the power is unplugged (idle.rs)
+    pub stay_awake_ends_unplugged: bool,
     /// 화면이 꺼진 뒤 잠그기까지의 초. u32::MAX면 잠그지 않는다 (idle.rs)
     pub lock_after: u32,
 }
@@ -711,6 +713,8 @@ pub enum Request {
     },
     /// 제어 센터와 시스템 설정의 깨어 있기
     StayAwake(bool),
+    /// Whether Stay Awake turns off when the power is unplugged
+    StayAwakeEndsUnplugged(bool),
     /// 시스템 설정의 화면이 꺼진 뒤 잠그기까지의 초. u32::MAX면 잠그지 않는다
     LockAfter(u32),
 }
@@ -736,6 +740,8 @@ pub enum Command {
     NightLightChanged(bool),
     /// StayAwakeChanged 신호를 보낸다
     StayAwakeChanged(bool),
+    /// Send the signal StayAwakeEndsUnpluggedChanged
+    StayAwakeEndsUnpluggedChanged(bool),
     /// PointerDevicesChanged 신호를 보낸다
     PointerDevicesChanged,
     /// 입력 소스를 바꾼다 (한/영 전환)
@@ -897,6 +903,9 @@ fn run(api: Api, commands: mpsc::Receiver<Command>) {
             ),
             Command::NightLightChanged(on) => emit(&connection, "NightLightChanged", &(on,)),
             Command::StayAwakeChanged(on) => emit(&connection, "StayAwakeChanged", &(on,)),
+            Command::StayAwakeEndsUnpluggedChanged(on) => {
+                emit(&connection, "StayAwakeEndsUnpluggedChanged", &(on,))
+            }
             Command::PointerDevicesChanged => emit(&connection, "PointerDevicesChanged", &()),
             Command::ToggleInputMethod => {
                 if let Err(err) = input_methods(&connection)
@@ -1447,6 +1456,16 @@ impl Api {
         self.request(Request::StayAwake(on))
     }
 
+    /// Whether Stay Awake turns off when the charger or computer is unplugged. StayAwakeEndsUnpluggedChanged tells a change
+    fn get_stay_awake_ends_unplugged(&self) -> bool {
+        self.snapshot.lock().unwrap().stay_awake_ends_unplugged
+    }
+
+    /// Set that. It also counts for the next login
+    fn set_stay_awake_ends_unplugged(&self, on: bool) -> fdo::Result<()> {
+        self.request(Request::StayAwakeEndsUnplugged(on))
+    }
+
     /// 화면이 꺼진 뒤(쓰지 않아서, 전원 키로) 잠그기까지의 초. 0이면 바로, u32::MAX(4294967295)면 잠그지 않는다.
     /// 잠들 때는 잠그지 않음(u32::MAX)이 아니면 늘 잠근다
     fn get_lock_after(&self) -> u32 {
@@ -1461,6 +1480,13 @@ impl Api {
     /// 깨어 있기를 켜거나 끈 뒤 보낸다
     #[zbus(signal)]
     async fn stay_awake_changed(emitter: &SignalEmitter<'_>, on: bool) -> zbus::Result<()>;
+
+    /// Sent after that choice changed
+    #[zbus(signal)]
+    async fn stay_awake_ends_unplugged_changed(
+        emitter: &SignalEmitter<'_>,
+        on: bool,
+    ) -> zbus::Result<()>;
 
     /// 출력 `name`을 출력 `source`의 미러(복제본)로 쓴다 (macOS의 「다음으로 사용: 미러링」). 복제본은 원본의 장면을
     /// 비율을 지켜 보이고, 메뉴 막대와 창은 원본에만 있다. `source`가 빈 문자열이면 미러를 끝낸다. 다음 로그인에도

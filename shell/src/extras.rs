@@ -134,7 +134,17 @@ impl Menu {
 
     /// 제목과 켜고 끄는 스위치 (Wi-Fi, Bluetooth)
     pub fn title_switch(&self, text: &str, active: bool, toggled: impl Fn(bool) + 'static) {
+        self.add_switch(&self.title(text), active, toggled);
+    }
+
+    /// A choice that belongs to the title above it, also with a switch
+    pub fn switch(&self, text: &str, active: bool, toggled: impl Fn(bool) + 'static) {
         let row = self.title(text);
+        row.add_css_class("choice");
+        self.add_switch(&row, active, toggled);
+    }
+
+    fn add_switch(&self, row: &gtk::Box, active: bool, toggled: impl Fn(bool) + 'static) {
         let switch = gtk::Switch::builder()
             .active(active)
             .valign(gtk::Align::Center)

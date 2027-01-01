@@ -11,7 +11,7 @@ use bunt_i18n::Translations;
 use gtk4::{self as gtk, prelude::*};
 
 use crate::{
-    compositor_switch::CompositorSwitch,
+    control_center::Services,
     extras::{self, Menu},
     menubar::open_settings,
 };
@@ -20,8 +20,10 @@ use crate::{
 pub const ON_ICON: &str = "org.buntos.StayAwake-symbolic";
 pub const OFF_ICON: &str = "org.buntos.StayAwakeOff-symbolic";
 
-/// 깨어 있기를 켜 둔 동안만 보이는 잔 아이콘. 누르면 끌 수 있다
-pub fn extra(tr: &Rc<Translations>, stay_awake: &CompositorSwitch) -> gtk::MenuButton {
+/// 깨어 있기를 켜 둔 동안만 보이는 잔 아이콘. 누르면 끌 수 있다. The menu also has the choice whether it turns off when the
+/// power is unplugged, as System Settings > Battery
+pub fn extra(tr: &Rc<Translations>, services: &Services) -> gtk::MenuButton {
+    let stay_awake = &services.stay_awake;
     let image = gtk::Image::from_icon_name(ON_ICON);
     let menu = Menu::new();
     let button = extras::button(&image, &menu, &tr.get("cc-stay-awake"));
@@ -32,6 +34,7 @@ pub fn extra(tr: &Rc<Translations>, stay_awake: &CompositorSwitch) -> gtk::MenuB
         }
     });
     let (tr, stay_awake) = (tr.clone(), stay_awake.clone());
+    let unplugged = services.stay_awake_ends_unplugged.clone();
     menu.on_show(move |menu| {
         let setter = stay_awake.clone();
         menu.title_switch(
@@ -39,6 +42,13 @@ pub fn extra(tr: &Rc<Translations>, stay_awake: &CompositorSwitch) -> gtk::MenuB
             stay_awake.current() == Some(true),
             move |on| setter.set(on),
         );
+        // An older compositor does not have it
+        if let Some(on) = unplugged.current() {
+            let setter = unplugged.clone();
+            menu.switch(&tr.get("stay-awake-unplugged"), on, move |on| {
+                setter.set(on)
+            });
+        }
         menu.separator();
         menu.action(&tr.get("power-settings"), || open_settings(Some("battery")));
     });
