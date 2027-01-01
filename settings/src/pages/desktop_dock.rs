@@ -50,9 +50,8 @@ const MINIMIZE_LABELS: [&str; 2] = ["desktop-dock-minimize-genie", "desktop-dock
 /// The numbers of workspaces in the order of the menu (FEWEST and MOST in comp/src/workspaces.rs)
 const WORKSPACE_COUNTS: [u32; 3] = [1, 2, 3];
 /// The values of menu-bar-workspaces in the order of the menu (shell/src/workspaces.rs)
-const WORKSPACES_IN_BAR: [&str; 3] = ["automatic", "dots", "numbers"];
-const WORKSPACES_IN_BAR_LABELS: [&str; 3] = [
-    "workspaces-in-menu-bar-automatic",
+const WORKSPACES_IN_BAR: [&str; 2] = ["dots", "numbers"];
+const WORKSPACES_IN_BAR_LABELS: [&str; 2] = [
     "workspaces-in-menu-bar-dots",
     "workspaces-in-menu-bar-numbers",
 ];
@@ -157,8 +156,8 @@ struct WorkspaceCount {
     context: Rc<Context>,
     compositor: RefCell<Option<Remote>>,
     menu: gtk::DropDown,
-    /// The row with dots or numbers: grey while there is only one
-    look: gtk::ListBoxRow,
+    /// The rows about the menu bar: grey while there is only one
+    in_menu_bar: [gtk::ListBoxRow; 2],
     /// While the number of the compositor goes into the menu, it is not sent back
     loading: Cell<bool>,
 }
@@ -188,20 +187,27 @@ fn workspaces(
     look.set_valign(gtk::Align::Center);
     bind_choice(settings, "menu-bar-workspaces", &look, &WORKSPACES_IN_BAR);
     let look = widgets::row(&tr.get("workspaces-in-menu-bar"), &look);
-    look.set_sensitive(false);
-    group.append(&look);
+    let (always, switch) = widgets::switch_row(
+        &tr.get("workspaces-always"),
+        Some(&tr.get("workspaces-always-description")),
+    );
+    bind_switch(settings, "menu-bar-workspaces-always", &switch);
+    for row in [&look, &always] {
+        row.set_sensitive(false);
+        group.append(row);
+    }
 
     let count = Rc::new(WorkspaceCount {
         context: context.clone(),
         compositor: RefCell::new(None),
         menu: menu.clone(),
-        look,
+        in_menu_bar: [look, always],
         loading: Cell::new(false),
     });
     let weak = Rc::downgrade(&count);
     menu.connect_selected_notify(move |_| {
         if let Some(count) = weak.upgrade() {
-            count.look.set_sensitive(count.menu.selected() > 0);
+            count.show_in_menu_bar(count.menu.selected() > 0);
             count.apply();
         }
     });
@@ -219,6 +225,12 @@ fn workspaces(
 }
 
 impl WorkspaceCount {
+    fn show_in_menu_bar(&self, more_than_one: bool) {
+        for row in &self.in_menu_bar {
+            row.set_sensitive(more_than_one);
+        }
+    }
+
     async fn refresh(&self) {
         let Ok(bus) = dbus::session().await else {
             return;
@@ -238,7 +250,7 @@ impl WorkspaceCount {
         self.compositor.replace(Some(compositor));
         self.loading.set(true);
         self.menu.set_selected(index as u32);
-        self.look.set_sensitive(index > 0);
+        self.show_in_menu_bar(index > 0);
         self.loading.set(false);
     }
 

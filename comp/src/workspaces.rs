@@ -322,12 +322,11 @@ impl BuntState {
         self.publish_workspaces_in_use();
     }
 
-    /// Whether the person has to know that there is more than one: another one than the first is shown, a window is on
-    /// one that is not shown, or the person chose the number. A minimized window comes back on the one that is shown,
-    /// so it is on none
+    /// Whether the person has to know that there is more than one: another one than the first is shown, or a window is on
+    /// one that is not shown. A minimized window comes back on the one that is shown, so it is on none. The number that
+    /// the person chose says nothing about it
     pub(crate) fn workspaces_in_use(&self) -> bool {
-        self.prefs.workspaces.is_some()
-            || self.workspaces.current != 0
+        self.workspaces.current != 0
             || self.hidden.iter().any(|hidden| {
                 matches!(hidden.kind, Hidden::Workspace | Hidden::App)
                     && hidden.workspace != self.workspaces.current

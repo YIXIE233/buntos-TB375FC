@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The workspaces in the menu bar: one dot or one number for each, and the one that is shown is brighter. A click goes
-//! there. System Settings > Desktop & Dock picks dots or numbers, or automatic (the default): dots, but only when more than
-//! the first workspace is in use, so a person who never leaves it is not asked to understand them. The Window menu of the
-//! app in front (appmenu.rs) moves a window to a workspace too. With one workspace there is nothing of this.
+//! there. They show only when more than the first workspace is in use, so a person who never leaves it is not asked to
+//! understand them. System Settings > Desktop & Dock picks dots (the default) or numbers, and can show them always. The
+//! Window menu of the app in front (appmenu.rs) moves a window to a workspace too. With one workspace there is nothing of
+//! this.
 //!
 //! The compositor has the workspaces (comp/src/workspaces.rs): GetWorkspaces, SwitchWorkspace, MoveWindowToWorkspace and
-//! the signal WorkspacesChanged. They count from 1. GetWorkspacesInUse and WorkspacesInUseChanged are for the automatic look.
+//! the signal WorkspacesChanged. They count from 1. GetWorkspacesInUse and WorkspacesInUseChanged say if they are in use.
 
 use std::{
     cell::{Cell, RefCell},
@@ -24,35 +25,28 @@ const NAME: &str = "org.buntos.Compositor";
 const PATH: &str = "/org/buntos/Compositor";
 const INTERFACE: &str = "org.buntos.Compositor1";
 const KEY: &str = "menu-bar-workspaces";
+const KEY_ALWAYS: &str = "menu-bar-workspaces-always";
 /// The most that the compositor offers (MOST in comp/src/workspaces.rs)
 pub const MOST: u32 = 3;
 
-/// The automatic dots stay this long after the person is back on the first workspace. They see the bright dot move there
+/// The dots or numbers stay this long after the person is back on the first workspace. They see the bright dot move there
 const COOLDOWN: Duration = Duration::from_secs(3);
 
 /// How the menu bar shows them
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Look {
-    /// Dots while more than the first workspace is in use
     #[default]
-    Automatic,
     Dots,
     Numbers,
 }
 
 impl Look {
-    /// The look with this name in the settings. A name of a later version is automatic
+    /// The look with this name in the settings. A name of another version is dots
     fn named(name: &str) -> Self {
         match name {
-            "dots" => Self::Dots,
             "numbers" => Self::Numbers,
-            _ => Self::Automatic,
+            _ => Self::Dots,
         }
-    }
-
-    /// Whether the menu bar shows `count` workspaces
-    fn shows(self, count: u32, in_use: bool) -> bool {
-        count > 1 && (self != Self::Automatic || in_use)
     }
 }
 
@@ -68,6 +62,8 @@ struct Inner {
     /// The dots go away when it ends
     cooldown: RefCell<Option<glib::SourceId>>,
     look: Cell<Look>,
+    /// The person wants to see them also when they are not in use
+    always: Cell<bool>,
     proxy: RefCell<Option<gio::DBusProxy>>,
     subscriptions: RefCell<Vec<gio::SignalSubscription>>,
     listeners: Listeners<Workspaces>,
@@ -80,6 +76,7 @@ impl Workspaces {
             in_use: Cell::new(true),
             cooldown: RefCell::default(),
             look: Cell::default(),
+            always: Cell::default(),
             proxy: RefCell::default(),
             subscriptions: RefCell::default(),
             listeners: Listeners::default(),
@@ -88,16 +85,18 @@ impl Workspaces {
         if let Some(settings) = settings.filter(|settings| {
             settings
                 .settings_schema()
-                .is_some_and(|schema| schema.has_key(KEY))
+                .is_some_and(|schema| schema.has_key(KEY) && schema.has_key(KEY_ALWAYS))
         }) {
-            this.0.look.set(Look::named(&settings.string(KEY)));
-            // The handler keeps the settings until the shell ends
-            let (keep_alive, state) = (settings.clone(), this.clone());
-            settings.connect_changed(Some(KEY), move |settings, _| {
-                let _ = &keep_alive;
-                state.0.look.set(Look::named(&settings.string(KEY)));
-                state.notify();
-            });
+            this.read_settings(&settings);
+            for key in [KEY, KEY_ALWAYS] {
+                // The handler keeps the settings until the shell ends
+                let (keep_alive, state) = (settings.clone(), this.clone());
+                settings.connect_changed(Some(key), move |settings, _| {
+                    let _ = &keep_alive;
+                    state.read_settings(settings);
+                    state.notify();
+                });
+            }
         }
         let state = this.clone();
         gio::DBusProxy::for_bus(
@@ -117,16 +116,20 @@ impl Workspaces {
         this
     }
 
+    fn read_settings(&self, settings: &gio::Settings) {
+        self.0.look.set(Look::named(&settings.string(KEY)));
+        self.0.always.set(settings.boolean(KEY_ALWAYS));
+    }
+
     /// How many there are, and the one that is shown. None if there is only one
     pub fn visible(&self) -> Option<(u32, u32)> {
         self.0.state.get().filter(|(count, _)| *count > 1)
     }
 
-    /// The same for the menu bar. None also while the automatic look has nothing to say
+    /// The same for the menu bar. None also while they are not in use, unless the person wants to see them always
     fn in_menu_bar(&self) -> Option<(u32, u32)> {
-        let (look, in_use) = (self.0.look.get(), self.0.in_use.get());
         self.visible()
-            .filter(|(count, _)| look.shows(*count, in_use))
+            .filter(|_| self.0.always.get() || self.0.in_use.get())
     }
 
     pub fn show(&self, number: u32) {
@@ -355,19 +358,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_that_is_not_known_is_automatic() {
+    fn a_name_that_is_not_known_is_dots() {
         assert_eq!(Look::named("dots"), Look::Dots);
         assert_eq!(Look::named("numbers"), Look::Numbers);
-        assert_eq!(Look::named("names"), Look::Automatic);
+        assert_eq!(Look::named("automatic"), Look::Dots);
     }
 
     #[test]
-    fn the_automatic_look_waits_until_workspaces_are_in_use() {
-        assert!(!Look::Automatic.shows(2, false));
-        assert!(Look::Automatic.shows(2, true));
-        assert!(Look::Dots.shows(2, false));
-        assert!(Look::Numbers.shows(3, false));
-        assert!(!Look::Dots.shows(1, true));
+    fn they_show_in_use_or_always_but_never_with_one_workspace() {
+        let workspaces = Workspaces(Rc::new(Inner {
+            state: Cell::new(Some((3, 1))),
+            in_use: Cell::new(false),
+            cooldown: RefCell::default(),
+            look: Cell::default(),
+            always: Cell::default(),
+            proxy: RefCell::default(),
+            subscriptions: RefCell::default(),
+            listeners: Listeners::default(),
+        }));
+        for look in [Look::Dots, Look::Numbers] {
+            workspaces.0.look.set(look);
+            for (count, always, in_use, shown) in [
+                (3, false, false, false),
+                (3, false, true, true),
+                (3, true, false, true),
+                (1, true, true, false),
+            ] {
+                workspaces.0.state.set(Some((count, 1)));
+                workspaces.0.always.set(always);
+                workspaces.0.in_use.set(in_use);
+                assert_eq!(
+                    workspaces.in_menu_bar().is_some(),
+                    shown,
+                    "{count} {always} {in_use}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -378,13 +404,14 @@ mod tests {
             .and_then(|(_, rest)| rest.split_once("</key>"))
             .map(|(key, _)| key)
             .expect("the key is in the schema");
-        for name in ["automatic", "dots", "numbers"] {
+        for name in ["dots", "numbers"] {
             assert!(
                 key.contains(&format!("<choice value=\"{name}\"/>")),
                 "{name}"
             );
         }
-        assert!(key.contains("<default>'automatic'</default>"));
+        assert!(key.contains("<default>'dots'</default>"));
+        assert!(schema.contains(&format!("<key name=\"{KEY_ALWAYS}\" type=\"b\">")));
     }
 
     #[test]
