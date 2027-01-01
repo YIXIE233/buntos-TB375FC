@@ -499,3 +499,5 @@
 0443-media-mediatek-mt6897-vdec-decode-10-bit-streams-to-P010.patch
 # 0444: a monitor that comes on while the panel is off stayed black and stopped the desktop for 32 s: its overlay gave no interrupt. The register write is tested on the tablet, the patch not yet
 0444-soc-mediatek-mmsys-let-the-DisplayPort-path-of-MT6897-start-alone.patch
+# 0445: the lights on the speaker and microphone mute keys of the keyboard cover, as LED class devices. Needs 0034. Tested on the tablet
+0445-Input-oneplus-pogo-kbd-the-LEDs-on-the-mute-keys.patch
