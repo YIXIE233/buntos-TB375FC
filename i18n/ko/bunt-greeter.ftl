@@ -11,6 +11,7 @@ login-password-for = { $name }의 암호
 login-wrong-password = 암호가 올바르지 않습니다.
 fingerprint-no-match = 지문을 인식하지 못했습니다. 다시 시도하거나 암호를 입력하십시오.
 fingerprint-blocked = 지문이 여러 번 맞지 않았습니다. 암호를 입력하십시오.
+fingerprint-again = 로그인하려면 한 번 더 터치하십시오.
 fingerprint-first-login = 처음에는 암호로 로그인하십시오. 그다음부터 지문을 쓸 수 있습니다.
 fingerprint-wait = 지문이 여러 번 맞지 않았습니다. 암호를 입력하거나 나중에 지문으로 다시 시도하십시오.
 login-failed = 로그인하지 못했습니다: { $error }

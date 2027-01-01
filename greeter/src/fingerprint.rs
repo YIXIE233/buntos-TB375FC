@@ -28,6 +28,9 @@ pub enum Event {
     Match,
     /// Only after [`Fingerprint::start_any`]: the user of the finger
     User(String),
+    /// Only after [`Fingerprint::start_any`]: a finger of this user, who is not the shown one. The
+    /// touch let nobody in. One more, with this user shown, also opens the login keyring
+    Again(String),
     /// A finger of this user, but the first login needs the password: it makes the login keyring
     First(String),
     NoMatch,
@@ -73,12 +76,15 @@ impl Fingerprint {
         let watch = self.watch.get();
         let weak = Rc::downgrade(self);
         let user = user.to_owned();
-        let mut verb = if any { "identify" } else { "verify" };
+        // "again": this login screen can ask for one more touch
+        let mut ask = if any { Ask::IdentifyAgain } else { Ask::Verify };
         glib::spawn_future_local(async move {
             loop {
-                match scan(&weak, watch, verb, &user, &cancel).await {
-                    // the service is older than this program and does not know "identify"
-                    Next::Refused if verb == "identify" => verb = "verify",
+                match scan(&weak, watch, ask, &user, &cancel).await {
+                    // the service is older than this program and does not know this request
+                    Next::Refused if ask.older().is_some() => {
+                        ask = ask.older().unwrap_or(Ask::Verify);
+                    }
                     Next::Again => glib::timeout_future(AGAIN).await,
                     Next::After(pause) => glib::timeout_future(pause).await,
                     Next::Refused | Next::Stop => return,
@@ -115,6 +121,32 @@ pub fn password_accepted(user: &str) {
     let _ = socket.read(&mut [0; 16]);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    Verify,
+    Identify,
+    IdentifyAgain,
+}
+
+impl Ask {
+    /// What an older service could know instead
+    fn older(self) -> Option<Self> {
+        match self {
+            Self::IdentifyAgain => Some(Self::Identify),
+            Self::Identify => Some(Self::Verify),
+            Self::Verify => None,
+        }
+    }
+
+    fn request(self, user: &str) -> String {
+        match self {
+            Self::Verify => format!("verify {user}\n"),
+            Self::Identify => format!("identify {user}\n"),
+            Self::IdentifyAgain => format!("identify {user} again\n"),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
     Again,
@@ -131,7 +163,7 @@ fn is_current(weak: &Weak<Fingerprint>, watch: u64) -> bool {
 async fn scan(
     weak: &Weak<Fingerprint>,
     watch: u64,
-    verb: &str,
+    ask: Ask,
     user: &str,
     cancel: &gio::Cancellable,
 ) -> Next {
@@ -139,7 +171,7 @@ async fn scan(
     let Ok(connection) = gio::SocketClient::new().connect_future(&address).await else {
         return Next::Again;
     };
-    let request = format!("{verb} {user}\n").into_bytes();
+    let request = ask.request(user).into_bytes();
     if connection
         .output_stream()
         .write_all_future(request, glib::Priority::DEFAULT)
@@ -164,7 +196,7 @@ async fn scan(
         if let (Some(event), Some(this)) = (event, weak.upgrade()) {
             (this.on_event)(event);
         }
-        if let Some(end) = end(&line, verb == "identify") {
+        if let Some(end) = end(&line, ask != Ask::Verify) {
             next = end;
             break;
         }
@@ -183,6 +215,7 @@ fn event(line: &str) -> Option<Event> {
         "blocked" => Some(Event::Blocked),
         _ => match line.split_once(' ')? {
             ("match", user) if one_word(user) => Some(Event::User(user.to_owned())),
+            ("again", user) if one_word(user) => Some(Event::Again(user.to_owned())),
             ("first", user) if one_word(user) => Some(Event::First(user.to_owned())),
             ("wait", _) => Some(Event::Wait),
             _ => None,
@@ -202,7 +235,7 @@ fn end(line: &str, any: bool) -> Option<Next> {
         "match" | "blocked" | "none" => Some(Next::Stop),
         "denied" => Some(Next::Refused),
         _ => match line.split_once(' ')? {
-            ("match" | "first", _) => Some(Next::Stop),
+            ("match" | "first" | "again", _) => Some(Next::Stop),
             ("wait", seconds) => {
                 // the service gives at most an hour
                 let seconds = seconds.parse().unwrap_or(60).clamp(1, 3600);
@@ -229,8 +262,18 @@ mod tests {
     fn the_finger_of_any_user_names_the_user() {
         assert_eq!(event("match ann"), Some(Event::User("ann".into())));
         assert_eq!(event("first bob"), Some(Event::First("bob".into())));
+        assert_eq!(event("again bob"), Some(Event::Again("bob".into())));
         assert_eq!(event("wait 60"), Some(Event::Wait));
-        for line in ["match ", "match a b", "first ", "nomatch ann", "matchx ann"] {
+        for line in [
+            "match ",
+            "match a b",
+            "first ",
+            "again ",
+            "again",
+            "again a b",
+            "nomatch ann",
+            "matchx ann",
+        ] {
             assert_eq!(event(line), None, "{line}");
         }
     }
@@ -241,7 +284,7 @@ mod tests {
             for line in ["busy", "scan", "nomatch", "acquired 1"] {
                 assert_eq!(end(line, any), None, "{line}");
             }
-            for line in ["none", "match", "match ann", "first ann"] {
+            for line in ["none", "match", "match ann", "first ann", "again ann"] {
                 assert_eq!(end(line, any), Some(Next::Stop), "{line}");
             }
             assert_eq!(end("denied", any), Some(Next::Refused));
@@ -252,6 +295,20 @@ mod tests {
     fn a_blocked_user_does_not_end_the_scan_for_the_others() {
         assert_eq!(end("blocked", false), Some(Next::Stop));
         assert_eq!(end("blocked", true), None);
+    }
+
+    #[test]
+    fn an_older_service_gets_an_older_request() {
+        let mut ask = Ask::IdentifyAgain;
+        let mut requests = vec![ask.request("ann")];
+        while let Some(older) = ask.older() {
+            ask = older;
+            requests.push(ask.request("ann"));
+        }
+        assert_eq!(
+            requests,
+            ["identify ann again\n", "identify ann\n", "verify ann\n"]
+        );
     }
 
     #[test]

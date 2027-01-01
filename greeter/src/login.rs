@@ -26,6 +26,7 @@ use crate::{
     avatar,
     clock::clock,
     fingerprint::{self, Fingerprint},
+    last_user,
 };
 
 const AVATAR_SIZE: i32 = 96;
@@ -223,7 +224,9 @@ impl Login {
             }
             self.tiles.borrow_mut().push((picture, name, button));
         }
-        self.select(0);
+        self.select(last_user::index(
+            self.users.iter().map(|user| user.name.as_str()),
+        ));
         row
     }
 
@@ -330,6 +333,23 @@ impl Login {
                     }
                 }
             }
+            // The touch of another user than the shown one could not open that login keyring, so it
+            // lets nobody in. This starts a new scan for the user of the finger
+            fingerprint::Event::Again(name) => {
+                if self.spinner.is_visible() {
+                    return;
+                }
+                match self.users.iter().position(|user| user.name == name) {
+                    Some(index) => {
+                        self.select(index);
+                        self.show_message(&self.shared.tr().get("fingerprint-again"));
+                    }
+                    None => {
+                        self.watch_fingerprint();
+                        self.show_message(&self.shared.tr().get("fingerprint-no-match"));
+                    }
+                }
+            }
             fingerprint::Event::First(name) => {
                 if self.spinner.is_visible() {
                     return;
@@ -371,6 +391,7 @@ impl Login {
         self.set_busy(true);
         self.hide_message();
         let user = user.name.clone();
+        let name = user.clone();
         let weak = Rc::downgrade(self);
         if self.shared.preview {
             // greetd 없이 화면만 볼 때는 늘 틀린 암호로 본다
@@ -391,7 +412,10 @@ impl Login {
             .unwrap_or_else(|_| Err(LoginError::Failed("login thread panicked".into())));
             if let Some(login) = weak.upgrade() {
                 match result {
-                    Ok(()) => login.signed_in(),
+                    Ok(()) => {
+                        last_user::remember(&name);
+                        login.signed_in();
+                    }
                     Err(err) => login.failed(err),
                 }
             }

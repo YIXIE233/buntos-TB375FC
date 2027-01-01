@@ -669,6 +669,7 @@ impl LockScreen {
             }
             // Only for the login screen. The finger of another user never opens this session
             fingerprint::Event::User(_)
+            | fingerprint::Event::Again(_)
             | fingerprint::Event::First(_)
             | fingerprint::Event::Wait => {}
         }

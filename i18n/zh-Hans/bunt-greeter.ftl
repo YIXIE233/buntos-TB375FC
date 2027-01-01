@@ -11,6 +11,7 @@ login-password-for = { $name } 的密码
 login-wrong-password = 密码不正确。
 fingerprint-no-match = 无法识别指纹。请重试或输入密码。
 fingerprint-blocked = 指纹多次不匹配。请输入密码。
+fingerprint-again = 再次触摸即可登录。
 fingerprint-first-login = 首次登录请输入密码。之后即可使用指纹。
 fingerprint-wait = 指纹多次不匹配。请输入密码，或稍后再试指纹。
 login-failed = 无法登录：{ $error }

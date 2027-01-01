@@ -16,6 +16,7 @@ mod clock;
 mod create;
 mod fingerprint;
 mod first_run;
+mod last_user;
 mod login;
 mod startup_sound;
 mod wifi;

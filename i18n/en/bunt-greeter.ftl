@@ -11,6 +11,7 @@ login-password-for = Password for { $name }
 login-wrong-password = Incorrect password.
 fingerprint-no-match = Fingerprint not recognized. Try again or enter your password.
 fingerprint-blocked = Too many wrong fingerprints. Enter your password.
+fingerprint-again = Touch again to log in.
 fingerprint-first-login = The first time, log in with your password. After that, your fingerprint works.
 fingerprint-wait = Too many wrong fingerprints. Enter your password, or try the fingerprint again later.
 login-failed = Couldn’t log in: { $error }
