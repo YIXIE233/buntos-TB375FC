@@ -64,7 +64,7 @@ Acquire::Queue-Mode "access";
 CONF
 cat >/etc/apt/sources.list.d/buntos-snapshot.sources <<SOURCES
 Types: deb
-URIs: http://snapshot.debian.org/archive/debian/$SNAPSHOT/
+URIs: http://mirrors.ustc.edu.cn/debian/
 Suites: $RELEASE
 Components: main
 Signed-By: $keyring

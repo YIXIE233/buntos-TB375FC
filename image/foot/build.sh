@@ -70,17 +70,18 @@ Acquire::Retries "8";
 CONF
 cat >/etc/apt/sources.list.d/buntos-snapshot.sources <<SOURCES
 Types: deb deb-src
+URIs: http://mirrors.ustc.edu.cn/debian/
+Suites: $RELEASE
+Components: main
+Signed-By: $keyring
+
+Types: deb-src
 URIs: http://snapshot.debian.org/archive/debian/$SNAPSHOT/
 Suites: $RELEASE
 Components: main
 Signed-By: $keyring
 Check-Valid-Until: no
 SOURCES
-cat >/etc/apt/preferences.d/buntos-snapshot <<PIN
-Package: *
-Pin: origin snapshot.debian.org
-Pin-Priority: 1001
-PIN
 export DEBIAN_FRONTEND=noninteractive
 apt-get -q update
 apt-get -q -y --allow-downgrades dist-upgrade
