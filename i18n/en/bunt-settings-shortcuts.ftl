@@ -48,6 +48,8 @@ shortcuts-note-app = Sent to the app in front as its Ctrl shortcut. Terminals ge
 # Shortcuts. Message IDs are the compositor’s shortcut IDs with . replaced by - (app.copy → shortcut-app-copy)
 shortcut-launcher-show = Show Apps
 shortcut-launcher-dock-autohide = Turn Dock hiding on/off
+shortcut-launcher-app-1 = Open App 1
+shortcut-launcher-app-2 = Open App 2
 shortcut-windows-next-app = Switch to next app
 shortcut-windows-previous-app = Switch to previous app
 shortcut-windows-next-window = Move focus to next window
@@ -59,6 +61,7 @@ shortcut-windows-hide-others = Hide others
 shortcut-windows-fullscreen = Toggle full screen
 shortcut-windows-left-half = Move window to left half of screen
 shortcut-windows-right-half = Move window to right half of screen
+shortcut-windows-side-by-side = Put window on left or right half
 shortcut-windows-maximize = Maximize or restore window
 shortcut-windows-close = Close window
 shortcut-windows-terminal = Open Terminal

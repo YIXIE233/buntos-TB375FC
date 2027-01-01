@@ -31,6 +31,7 @@ use smithay::{
 use crate::{
     dbus::{Command, MinimizedInfo},
     grabs::{self, MoveSurfaceGrab, ResizeSurfaceGrab},
+    panels::Fill,
     screenshot::Image,
     shortcuts::SwitcherKey,
     state::{BuntState, RestoreGeometry},
@@ -151,6 +152,26 @@ impl Side {
             states.unset(xdg_toplevel::State::Maximized);
             self.set(states);
         }
+    }
+}
+
+/// The half for the side-by-side key. `window` and `area` are the left edge and the width, `taken` are the halves that other
+/// windows are on. From a half the window goes to the other one. Else it goes to the nearer half, or to the free one if
+/// only one is free. A window in the middle, and a maximized one (`now` None, as wide as the area), goes to the left
+pub fn side_for(now: Option<Side>, window: (i32, i32), area: (i32, i32), taken: [bool; 2]) -> Side {
+    match now {
+        Some(Side::Left) => return Side::Right,
+        Some(Side::Right) => return Side::Left,
+        None => {}
+    }
+    // Twice the middle, so that nothing is rounded
+    let middle = |(start, width): (i32, i32)| 2 * i64::from(start) + i64::from(width);
+    let right_is_nearer = middle(window) > middle(area);
+    match (right_is_nearer, taken) {
+        (_, [true, false]) => Side::Right,
+        (_, [false, true]) => Side::Left,
+        (true, _) => Side::Right,
+        (false, _) => Side::Left,
     }
 }
 
@@ -575,6 +596,48 @@ impl BuntState {
         }
     }
 
+    /// ⌃⌘↓ and the side-by-side key
+    pub fn side_by_side(&mut self) {
+        let Some(toplevel) = self.placeable_window() else {
+            return;
+        };
+        let Some(window) = self.window_for_surface(toplevel.wl_surface()) else {
+            return;
+        };
+        let (Some(output), Some(frame)) =
+            (self.window_screen(&window), self.window_geometry(&window))
+        else {
+            return;
+        };
+        let Some(area) = self.window_area_on(&output, Fill::Normal) else {
+            return;
+        };
+        // The windows that the person sees here: not minimized, and on this workspace
+        let taken = [Side::Left, Side::Right].map(|side| {
+            self.space.elements().any(|other| {
+                *other != window
+                    && self.window_screen(other).as_ref() == Some(&output)
+                    && other
+                        .toplevel()
+                        .is_some_and(|toplevel| Side::of(toplevel) == Some(side))
+            })
+        });
+        // The place of a maximized window can still be the old one while the app draws the new size
+        let maximized = Self::has_state(&toplevel, xdg_toplevel::State::Maximized);
+        let place = if maximized { area } else { frame };
+        let side = side_for(
+            Side::of(&toplevel),
+            (place.loc.x, place.size.w),
+            (area.loc.x, area.size.w),
+            taken,
+        );
+        self.change_placement(&toplevel, |states| {
+            Side::unset(states);
+            states.unset(xdg_toplevel::State::Maximized);
+            side.set(states);
+        });
+    }
+
     /// ⌃⌘↑
     pub fn toggle_maximized(&mut self) {
         if let Some(toplevel) = self.placeable_window() {
@@ -845,6 +908,33 @@ mod tests {
 
     fn limits(min: (i32, i32), max: (i32, i32)) -> (Size<i32, Logical>, Size<i32, Logical>) {
         (min.into(), max.into())
+    }
+
+    #[test]
+    fn the_side_by_side_key_takes_the_half_that_suits() {
+        // A second monitor: its area does not start at 0
+        let area = (1308, 1000);
+        let free = [false, false];
+        let side = |now, x, width, taken| side_for(now, (x, width), area, taken);
+        // The nearer half. In the middle: left
+        assert_eq!(side(None, 1400, 400, free), Side::Left);
+        assert_eq!(side(None, 1800, 400, free), Side::Right);
+        assert_eq!(side(None, 1608, 400, free), Side::Left);
+        assert_eq!(side(None, 1609, 400, free), Side::Right);
+        // Maximized: as wide as the area
+        assert_eq!(side(None, 1308, 1000, free), Side::Left);
+        // One half has a window: the free one, also if the other is nearer
+        assert_eq!(side(None, 1400, 400, [true, false]), Side::Right);
+        assert_eq!(side(None, 1308, 1000, [true, false]), Side::Right);
+        assert_eq!(side(None, 1800, 400, [false, true]), Side::Left);
+        // Both have one: the nearer half again
+        assert_eq!(side(None, 1400, 400, [true, true]), Side::Left);
+        assert_eq!(side(None, 1800, 400, [true, true]), Side::Right);
+        // A second press goes to the other half, free or not
+        for taken in [free, [true, false], [false, true], [true, true]] {
+            assert_eq!(side(Some(Side::Left), 1308, 500, taken), Side::Right);
+            assert_eq!(side(Some(Side::Right), 1808, 500, taken), Side::Left);
+        }
     }
 
     #[test]

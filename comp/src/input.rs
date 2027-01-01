@@ -30,7 +30,7 @@ use smithay::{
 use crate::{
     caps_lock::{self, Step},
     dbus::Command,
-    keyboard_kind::EVDEV_OFFSET,
+    keyboard_kind::{EVDEV_OFFSET, KEY_SIDE_BY_SIDE},
     media::MediaKey,
     pen::{BTN_TOUCH, Step as PenStep},
     prefs::KeyRepeat,
@@ -476,6 +476,10 @@ impl BuntState {
                 (sym.raw() - first_vt + 1) as i32,
             )));
         }
+        // This key has no symbol, and an app must not see its code (keyboard_kind.rs)
+        if handle.raw_code().raw() == KEY_SIDE_BY_SIDE + EVDEV_OFFSET {
+            return Some(Hit::Run(Builtin::SideBySide));
+        }
         // 가상 터미널 전환만 빼고, 단축키를 막은 앱(키를 받아 적는 시스템 설정 등)에는 그대로 보낸다
         if self.shortcuts_inhibited() {
             return None;
@@ -493,6 +497,9 @@ impl BuntState {
         if let Some(key) = BrightnessKey::of(sym) {
             return Some(Hit::Run(Builtin::Brightness(key)));
         }
+        if sym == Keysym::XF86_AudioMicMute {
+            return Some(Hit::Run(Builtin::MicMute));
+        }
         if let Some(key) = MediaKey::of(sym)
             && self.media.has_player()
         {
@@ -507,7 +514,9 @@ impl BuntState {
             mods: Mods::of(modifiers),
             key,
         };
-        self.shortcuts.lookup(pressed, self.key_place())
+        self.shortcuts
+            .lookup(pressed, self.key_place())
+            .or_else(|| shortcuts::special_key(pressed).map(Hit::Run))
     }
 
     /// 앱 전환 창이 떠 있고 ⌘를 누른 채 그 창의 키를 눌렀으면 그 키
@@ -598,6 +607,7 @@ impl BuntState {
             Builtin::HideOthers => self.hide_other_apps(),
             Builtin::ToggleFullscreen => self.toggle_fullscreen(),
             Builtin::Snap(side) => self.snap_active(side),
+            Builtin::SideBySide => self.side_by_side(),
             Builtin::ToggleMaximized => self.toggle_maximized(),
             Builtin::SwitchWorkspace(to) => self.switch_workspace(to),
             Builtin::MoveToWorkspace(to) => self.move_to_workspace(to),
@@ -638,6 +648,8 @@ impl BuntState {
             Builtin::LogOut { confirm: false } => self.log_out(),
             Builtin::Volume(key) => self.dbus.send(Command::ShortcutActivated(key.id())),
             Builtin::Brightness(key) => self.dbus.send(Command::ShortcutActivated(key.id())),
+            Builtin::MicMute => self.dbus.send(Command::ShortcutActivated("sound.mic-mute")),
+            Builtin::OpenApp(key) => self.dbus.send(Command::ShortcutActivated(key.id())),
             Builtin::Media(key) => self.media.control(key),
             Builtin::ForceQuit => self
                 .dbus

@@ -48,6 +48,8 @@ shortcuts-note-app = 앞에 있는 앱에 그 앱의 Ctrl 단축키로 보냅니
 # 단축키. 메시지 ID는 컴포지터의 단축키 ID에서 .을 -로 바꾼 것이다 (app.copy → shortcut-app-copy)
 shortcut-launcher-show = 모든 앱 보기
 shortcut-launcher-dock-autohide = Dock 가리기 켜기/끄기
+shortcut-launcher-app-1 = 앱 1 열기
+shortcut-launcher-app-2 = 앱 2 열기
 shortcut-windows-next-app = 다음 앱으로 전환
 shortcut-windows-previous-app = 이전 앱으로 전환
 shortcut-windows-next-window = 다음 윈도우 활성화
@@ -59,6 +61,7 @@ shortcut-windows-hide-others = 기타 가리기
 shortcut-windows-fullscreen = 전체 화면 전환
 shortcut-windows-left-half = 윈도우를 화면 왼쪽 절반으로 이동
 shortcut-windows-right-half = 윈도우를 화면 오른쪽 절반으로 이동
+shortcut-windows-side-by-side = 윈도우를 화면 왼쪽이나 오른쪽 반으로 이동
 shortcut-windows-maximize = 윈도우 최대화 또는 복원
 shortcut-windows-close = 윈도우 닫기
 shortcut-windows-terminal = 터미널 열기

@@ -135,6 +135,9 @@ sound-title = 声音
 sound-output = 输出
 sound-volume = 音量
 sound-mute = 静音
+# The microphone key
+sound-microphone-on = 麦克风已打开
+sound-microphone-off = 麦克风已静音
 bluetooth-title = 蓝牙
 bluetooth-devices = 设备
 bluetooth-no-devices = 没有已配对的设备

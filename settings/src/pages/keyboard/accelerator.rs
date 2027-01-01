@@ -162,6 +162,8 @@ fn key_symbol<'a>(key: &'a str, names: &'a KeyNames) -> Cow<'a, str> {
         "Page_Down" | "Next" => "⇟",
         "space" => names.space.as_str(),
         "Hangul" => names.hangul.as_str(),
+        "XF86Launch1" => "App 1",
+        "XF86Launch2" => "App 2",
         "grave" => "`",
         "bracketleft" => "[",
         "bracketright" => "]",
@@ -196,6 +198,15 @@ fn is_function_key(key: &str) -> bool {
         .is_some_and(|number| (1..=35).contains(&number))
 }
 
+/// Print and the special keys of a keyboard (app keys, side by side and so on). They type nothing, so they can be a shortcut
+/// alone. Not the volume, media and brightness keys: the compositor takes those before it looks at the shortcuts
+fn is_special_key(key: &str) -> bool {
+    key == "Print"
+        || key
+            .strip_prefix("XF86")
+            .is_some_and(|name| !name.starts_with("Audio") && !name.starts_with("MonBrightness"))
+}
+
 /// 단축키를 기록할 때 누른 조합을 어떻게 할지
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recorded {
@@ -221,7 +232,11 @@ pub fn record(modifiers: Modifiers, key: &str, allow_shift: bool, input: bool) -
         Recorded::Cancel
     } else if bare && key == "BackSpace" {
         Recorded::Clear
-    } else if !modifiers.has_non_shift() && !is_function_key(key) && !shift_alone {
+    } else if !modifiers.has_non_shift()
+        && !is_function_key(key)
+        && !is_special_key(key)
+        && !shift_alone
+    {
         Recorded::NeedsModifier
     } else if modifiers.shift && !allow_shift {
         Recorded::ShiftNotAllowed
@@ -282,6 +297,18 @@ mod tests {
         shift: false,
         command: false,
     };
+
+    #[test]
+    fn special_keys_can_be_used_alone() {
+        let record = |key| record(Modifiers::default(), key, true, false);
+        for key in ["Print", "XF86Launch1", "XF86TouchpadToggle", "F4"] {
+            assert!(matches!(record(key), Recorded::Set(_)), "{key}");
+        }
+        for key in ["a", "XF86AudioMute", "XF86MonBrightnessUp"] {
+            assert_eq!(record(key), Recorded::NeedsModifier, "{key}");
+        }
+        assert_eq!(symbols("XF86Launch1"), "App 1");
+    }
 
     #[test]
     fn parses_compositor_accelerators() {

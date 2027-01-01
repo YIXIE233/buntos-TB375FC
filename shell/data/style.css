@@ -908,6 +908,10 @@ popover.menu scrollbar.vertical slider {
   margin: 0 10px 0 5px;
 }
 
+.volume-hud > .microphone-row {
+  min-height: 22px;
+}
+
 .extra-value {
   font-weight: 400;
   color: var(--label-secondary);

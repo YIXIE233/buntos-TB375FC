@@ -6,6 +6,7 @@
 mod agent_access;
 // 메뉴 막대의 AI 표시와 사람만 누르는 AI 제어 창 (AI가 제어하는 동안 보이고, 멈추고 다시 허용한다)
 mod agent_control;
+mod app_keys;
 mod appmenu;
 // 창의 앱 ID로 설치된 앱(.desktop)을 찾는다
 mod apps;
@@ -44,6 +45,7 @@ mod face;
 /// A finger for sudo, su and the polkit window
 mod fingerprint;
 mod input_source;
+mod key_leds;
 mod launcher;
 // Location for apps: the question while it is off, the sign in the menu bar with the apps and tabs that use it
 mod location;
@@ -217,7 +219,10 @@ fn main() -> glib::ExitCode {
             shell_settings(),
             &screenshot_toolbar,
             &volume_hud,
+            toplevels.as_ref(),
         );
+        // The lights on the mute keys
+        key_leds::start(&services.sound);
         // ⌘⇥ 앱 전환 창. 키는 컴포지터가 받고 이 창은 보이기만 한다
         let switcher = switcher::Switcher::start(app);
         // The names in the overview of all windows

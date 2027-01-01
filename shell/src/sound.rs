@@ -16,7 +16,7 @@ use std::{
 use bunt_i18n::Translations;
 use bunt_sound::{
     mixer, run,
-    wpctl::{DEFAULT_SINK, Node, Section},
+    wpctl::{DEFAULT_SINK, DEFAULT_SOURCE, Node, Section},
 };
 use gtk4::{self as gtk, glib, prelude::*};
 
@@ -69,6 +69,8 @@ pub struct Sound(Rc<Inner>);
 struct Inner {
     /// (음량, 음소거). 출력 장치가 없으면 None
     volume: Cell<Option<(f64, bool)>>,
+    /// Whether the microphone is muted. None without one
+    microphone: Cell<Option<bool>>,
     /// 마지막으로 읽은 채널 음량. 균형을 둔 장치의 음량을 바꿀 때 채널 사이의 비를 둔다
     mixer: RefCell<Option<mixer::Volume>>,
     pending: Cell<Option<f64>>,
@@ -87,6 +89,7 @@ impl Sound {
     pub fn start() -> Self {
         let sound = Self(Rc::new(Inner {
             volume: Cell::new(None),
+            microphone: Cell::new(None),
             mixer: RefCell::default(),
             pending: Cell::new(None),
             applying: Cell::new(false),
@@ -155,11 +158,12 @@ impl Sound {
             loop {
                 // wpctl get-volume은 첫 채널의 음량을 준다. 균형을 둔 장치에서도 가장 큰 채널을 보이려고 채널 음량을 읽는다
                 let mixer = run::volume(DEFAULT_SINK).await;
+                let microphone = run::muted(DEFAULT_SOURCE).await;
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
                 let sound = Sound(inner);
-                sound.show(mixer);
+                sound.show(mixer, microphone);
                 if !sound.0.read_again.take() {
                     sound.0.reading.set(false);
                     return;
@@ -169,14 +173,18 @@ impl Sound {
     }
 
     /// 읽은 음량을 알린다
-    fn show(&self, mixer: Option<mixer::Volume>) {
+    fn show(&self, mixer: Option<mixer::Volume>, microphone: Option<bool>) {
+        let other_microphone = self.0.microphone.replace(microphone) != microphone;
         // 바꾸는 중이면 그 값이 먼저다. 읽은 값은 이미 지난 값일 수 있다
         if self.changing() {
+            if other_microphone {
+                self.notify();
+            }
             return;
         }
         let volume = mixer.as_ref().map(|mixer| (mixer.level(), mixer.muted));
         self.0.mixer.replace(mixer);
-        if self.0.volume.replace(volume) != volume {
+        if self.0.volume.replace(volume) != volume || other_microphone {
             self.notify();
         }
     }
@@ -265,6 +273,20 @@ impl Sound {
             sound.0.volume.set(None);
             sound.refresh();
         });
+    }
+
+    pub fn microphone_muted(&self) -> Option<bool> {
+        self.0.microphone.get()
+    }
+
+    /// The microphone key. Gives the new state, or None without a microphone
+    pub async fn toggle_microphone(&self) -> Option<bool> {
+        run::toggle_mute(DEFAULT_SOURCE).await;
+        let muted = run::muted(DEFAULT_SOURCE).await;
+        if self.0.microphone.replace(muted) != muted {
+            self.notify();
+        }
+        muted
     }
 
     pub async fn sinks() -> Vec<Node> {

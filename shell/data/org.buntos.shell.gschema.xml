@@ -190,6 +190,15 @@ bunt-shell 설정. 시스템 설정의 "메뉴 막대", "데스크탑 및 Dock",
       <default>true</default>
       <summary>스크린샷을 저장하면 화면 오른쪽 아래에 미리 보기를 띄운다 (플로팅 썸네일 보기)</summary>
     </key>
+    <key name="app-key-1" type="s">
+      <default>'browser'</default>
+      <summary>The app of the first app key (APP 1 of a keyboard cover, program key 1)</summary>
+      <description>The ID of a desktop file, "browser" for the default web browser, "terminal" for the terminal, or empty for nothing. System Settings writes it on the Keyboard page</description>
+    </key>
+    <key name="app-key-2" type="s">
+      <default>'terminal'</default>
+      <summary>The app of the second app key. As app-key-1</summary>
+    </key>
     <key name="alert-sound" type="s">
       <default>'message-new-instant'</default>
       <summary>경고음 (XDG 사운드 테마의 소리 이름). 빈 값이면 소리 없음</summary>

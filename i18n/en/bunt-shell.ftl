@@ -135,6 +135,9 @@ sound-title = Sound
 sound-output = Output
 sound-volume = Volume
 sound-mute = Mute
+# The microphone key
+sound-microphone-on = Microphone On
+sound-microphone-off = Microphone Off
 bluetooth-title = Bluetooth
 bluetooth-devices = Devices
 bluetooth-no-devices = No Paired Devices

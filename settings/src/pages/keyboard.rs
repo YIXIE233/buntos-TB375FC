@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! 키보드: 키 반복 속도와 지연 시간, 뒤로 키를 Esc 키로 사용(컴포지터 API), 입력 소스 목록·추가·지우기(fcitx5 D-Bus),
-//! 입력 소스 전환 단축키 안내, 메뉴 막대의 입력 메뉴, 키보드 단축키 시트(컴포지터 API)
+//! 입력 소스 전환 단축키 안내, 메뉴 막대의 입력 메뉴, 키보드 단축키 시트(컴포지터 API), the apps of the app keys
 
 mod accelerator;
+mod app_keys;
 mod shortcuts;
 
 use std::{
@@ -200,6 +201,8 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
     );
     back_list.append(&back_row);
     widgets::set_group_visible(&back_list, false);
+
+    app_keys::add(tr, &column);
 
     let sources = widgets::group(
         &column,

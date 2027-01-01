@@ -5,7 +5,8 @@
 //! 잠깐 띄운다. 키는 컴포지터가 받아 ShortcutActivated로 알린다. 막대를 끌어도
 //! 음량이 바뀌고, 포인터가 위에 있는 동안은 닫지 않는다. 출력 장치가 없으면 뜨지 않는다.
 //!
-//! The brightness keys use the same panel with the brightness bar: only one bar shows at a time.
+//! The brightness keys use the same panel with the brightness bar, and the microphone key with a line of text: only one
+//! of them shows at a time.
 
 use std::{
     cell::{Cell, RefCell},
@@ -29,6 +30,54 @@ const SHOWN: Duration = Duration::from_millis(1500);
 const FADE: Duration = Duration::from_millis(200);
 const WIDTH: i32 = 240;
 
+/// What the microphone key shows
+struct Microphone {
+    row: gtk::Box,
+    icon: gtk::Image,
+    label: gtk::Label,
+    on: String,
+    off: String,
+}
+
+impl Microphone {
+    fn new(tr: &Translations) -> Self {
+        let icon = gtk::Image::new();
+        let label = gtk::Label::builder().xalign(0.0).hexpand(true).build();
+        let row = gtk::Box::builder()
+            .spacing(6)
+            .visible(false)
+            .css_classes(["slider-row", "microphone-row"])
+            .build();
+        row.append(&icon);
+        row.append(&label);
+        Self {
+            row,
+            icon,
+            label,
+            on: tr.get("sound-microphone-on"),
+            off: tr.get("sound-microphone-off"),
+        }
+    }
+
+    fn set(&self, muted: bool) {
+        let (icon, text) = if muted {
+            ("microphone-sensitivity-muted-symbolic", &self.off)
+        } else {
+            ("audio-input-microphone-symbolic", &self.on)
+        };
+        self.icon.set_icon_name(Some(icon));
+        self.label.set_label(text);
+    }
+}
+
+/// The part of the panel that shows
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Volume,
+    Brightness,
+    Microphone,
+}
+
 /// 복제해도 같은 표시를 가리킨다
 #[derive(Clone)]
 pub struct VolumeHud(Rc<Inner>);
@@ -40,6 +89,7 @@ struct Inner {
     volume_bar: gtk::Box,
     /// None without a built-in screen
     brightness: Option<Bar>,
+    microphone: Microphone,
     timer: RefCell<Option<glib::SourceId>>,
     hovered: Cell<bool>,
 }
@@ -63,6 +113,8 @@ impl VolumeHud {
             bar.row().set_visible(false);
             panel.append(bar.row());
         }
+        let microphone = Microphone::new(tr);
+        panel.append(&microphone.row);
         window.set_child(Some(&panel));
         let hud = Self(Rc::new(Inner {
             window,
@@ -70,6 +122,7 @@ impl VolumeHud {
             sound: sound.clone(),
             volume_bar,
             brightness,
+            microphone,
             timer: RefCell::default(),
             hovered: Cell::new(false),
         }));
@@ -105,20 +158,31 @@ impl VolumeHud {
         if let Some(bar) = &self.0.brightness
             && bar.step(up)
         {
-            self.show(true);
+            self.show(Part::Brightness);
         }
     }
 
     fn show_volume(&self) {
         if self.0.sound.volume().is_some() {
-            self.show(false);
+            self.show(Part::Volume);
         }
     }
 
-    fn show(&self, brightness: bool) {
-        self.0.volume_bar.set_visible(!brightness);
+    pub fn toggle_microphone(&self) {
+        let hud = self.clone();
+        glib::spawn_future_local(async move {
+            if let Some(muted) = hud.0.sound.toggle_microphone().await {
+                hud.0.microphone.set(muted);
+                hud.show(Part::Microphone);
+            }
+        });
+    }
+
+    fn show(&self, part: Part) {
+        self.0.volume_bar.set_visible(part == Part::Volume);
+        self.0.microphone.row.set_visible(part == Part::Microphone);
         if let Some(bar) = &self.0.brightness {
-            bar.row().set_visible(brightness);
+            bar.row().set_visible(part == Part::Brightness);
         }
         // 떠 있는 창을 다시 띄우면 그때마다 배치를 새로 해서 막대가 끊긴다
         if !self.0.window.is_visible() {

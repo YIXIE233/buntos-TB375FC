@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 buntOS contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Finds the changes that matter for the output volume in the output of `pw-dump --monitor`.
+//! Finds the changes that matter for the output volume, and for a muted microphone, in the output of `pw-dump --monitor`.
 //!
 //! The first dump has every object. After that, each change is one more JSON array with the objects that changed.
 //! Most of them do not matter: an app that starts to play, the volume of one app, and each client that connects.
@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 /// The key of the default output device in the `default` metadata of WirePlumber
 const DEFAULT_SINK_KEY: &str = "default.audio.sink";
+/// The same for the input
+const DEFAULT_SOURCE_KEY: &str = "default.audio.source";
 
 #[derive(Default)]
 pub struct Changes {
@@ -22,13 +24,16 @@ pub struct Changes {
     dump: Vec<u8>,
     /// The first dump came in
     started: bool,
-    /// Object id → the part of the object that the output volume depends on
+    /// Object id → the part of the object that the result depends on
     seen: HashMap<u64, Value>,
+    /// The default devices of the metadata: output, input
+    defaults: [Option<Value>; 2],
 }
 
 impl Changes {
     /// Takes the next bytes. True if the volume, the mute state or the default device of the outputs may be
-    /// different now. The first complete dump is always a change
+    /// different now, or the mute state or the default device of the inputs. Not the volume of an input: browsers change
+    /// it all the time in a call. The first complete dump is always a change
     pub fn feed(&mut self, bytes: &[u8]) -> bool {
         let mut changed = false;
         for line in bytes.split_inclusive(|byte| *byte == b'\n') {
@@ -58,7 +63,7 @@ impl Changes {
             return false;
         };
         let state = match object["type"].as_str() {
-            Some("PipeWire:Interface:Node") => sink_state(&object["info"]),
+            Some("PipeWire:Interface:Node") => node_state(&object["info"]),
             Some("PipeWire:Interface:Device") => card_state(&object["info"]),
             Some("PipeWire:Interface:Metadata") => {
                 if object["props"]["metadata.name"] != "default" {
@@ -69,11 +74,19 @@ impl Changes {
                 if entries.is_none_or(Vec::is_empty) {
                     return true;
                 }
-                entries
-                    .into_iter()
-                    .flatten()
-                    .find(|entry| entry["key"] == DEFAULT_SINK_KEY)
-                    .map(|entry| entry["value"].clone())
+                let mut changed = false;
+                for entry in entries.into_iter().flatten() {
+                    for (key, default) in [DEFAULT_SINK_KEY, DEFAULT_SOURCE_KEY]
+                        .into_iter()
+                        .zip(&mut self.defaults)
+                    {
+                        if entry["key"] == key && default.as_ref() != Some(&entry["value"]) {
+                            *default = Some(entry["value"].clone());
+                            changed = true;
+                        }
+                    }
+                }
+                return changed;
             }
             Some(_) => None,
             // An object that is gone has only an id
@@ -89,30 +102,47 @@ impl Changes {
     }
 }
 
-/// The volume of an output device. None for other nodes (microphones, the streams of apps)
-fn sink_state(info: &Value) -> Option<Value> {
+/// The volume of an output device, or whether an input device is muted. None for other nodes (the streams of apps)
+fn node_state(info: &Value) -> Option<Value> {
     let class = info["props"]["media.class"].as_str()?;
-    (class.starts_with("Audio/Sink") || class == "Audio/Duplex").then(|| {
+    let part = if class.starts_with("Audio/Sink") || class == "Audio/Duplex" {
+        volume
+    } else if class.starts_with("Audio/Source") {
+        mute
+    } else {
+        return None;
+    };
+    Some(
         info["params"]["Props"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(volume)
-            .collect()
-    })
+            .map(part)
+            .collect(),
+    )
 }
 
-/// The volumes of the output routes of a sound card. None for other devices (cameras)
+/// The volumes of the output routes of a sound card, and whether the input routes are muted. None for other devices (cameras)
 fn card_state(info: &Value) -> Option<Value> {
     (info["props"]["media.class"] == "Audio/Device").then(|| {
         info["params"]["Route"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|route| route["direction"] != "Input")
-            .map(|route| json!([route["index"], route["device"], volume(&route["props"])]))
+            .map(|route| {
+                let part = if route["direction"] == "Input" {
+                    mute
+                } else {
+                    volume
+                };
+                json!([route["index"], route["device"], part(&route["props"])])
+            })
             .collect()
     })
+}
+
+fn mute(props: &Value) -> Value {
+    props["mute"].clone()
 }
 
 fn volume(props: &Value) -> Value {
@@ -212,10 +242,16 @@ mod tests {
                 node(43, "Audio/Sink", state, false, 1.0)
             ));
         }
-        assert!(!feed(
-            &mut changes,
-            node(57, "Audio/Source", "running", true, 0.1)
-        ));
+    }
+
+    #[test]
+    fn a_muted_microphone_is_a_change_but_not_its_volume() {
+        let mut changes = started();
+        let mic = |mute, volume| node(57, "Audio/Source", "running", mute, volume);
+        assert!(feed(&mut changes, mic(false, 1.0)));
+        assert!(!feed(&mut changes, mic(false, 0.1)));
+        assert!(feed(&mut changes, mic(true, 0.1)));
+        assert!(feed(&mut changes, mic(false, 0.1)));
     }
 
     #[test]
@@ -242,15 +278,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_default_sink_of_the_metadata_is_a_change() {
+    fn only_the_default_devices_of_the_metadata_are_a_change() {
         let mut changes = started();
         let entry = |key: &str, name: &str| json!([{ "subject": 0, "key": key, "value": { "name": name } }]);
         let sink = metadata("default", entry("default.audio.sink", "b"));
         assert!(feed(&mut changes, sink.clone()));
         assert!(!feed(&mut changes, sink));
+        let source = metadata("default", entry("default.audio.source", "mic"));
+        assert!(feed(&mut changes, source.clone()));
+        assert!(!feed(&mut changes, source));
+        // The input did not replace the output
         assert!(!feed(
             &mut changes,
-            metadata("default", entry("default.audio.source", "mic"))
+            metadata("default", entry("default.audio.sink", "b"))
         ));
         assert!(!feed(
             &mut changes,
@@ -261,21 +301,22 @@ mod tests {
     }
 
     #[test]
-    fn output_routes_of_a_card_are_changes() {
-        let card = |output: f64, input: f64| {
+    fn routes_of_a_card_are_changes() {
+        let card = |output: f64, input: f64, muted: bool| {
             json!({ "id": 45, "type": "PipeWire:Interface:Device", "info": {
                 "props": { "media.class": "Audio/Device" },
                 "params": { "Route": [
                     { "index": 1, "direction": "Input", "device": 3,
-                      "props": { "mute": false, "channelVolumes": [input] } },
+                      "props": { "mute": muted, "channelVolumes": [input] } },
                     { "index": 4, "direction": "Output", "device": 4,
                       "props": { "mute": false, "channelVolumes": [output] } }
                 ] }
             } })
         };
         let mut changes = started();
-        assert!(feed(&mut changes, card(1.0, 1.0)));
-        assert!(!feed(&mut changes, card(1.0, 0.2)));
-        assert!(feed(&mut changes, card(0.5, 0.2)));
+        assert!(feed(&mut changes, card(1.0, 1.0, false)));
+        assert!(!feed(&mut changes, card(1.0, 0.2, false)));
+        assert!(feed(&mut changes, card(0.5, 0.2, false)));
+        assert!(feed(&mut changes, card(0.5, 0.2, true)));
     }
 }

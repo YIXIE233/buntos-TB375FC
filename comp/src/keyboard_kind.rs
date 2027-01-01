@@ -16,10 +16,17 @@
 //! Such a keyboard can also have a Back key in the place of Escape, and no Escape. System Settings has a switch that
 //! makes the Back key of every keyboard an Escape ([`KeyboardKinds::set_back_is_escape`], off at first).
 //!
+//! A keyboard can also have keys with the wrong code: many tablet cards and covers send a vendor code, and the driver picks a
+//! Linux code that comes close. The udev property [`KEYS_PROPERTY`] names what is printed on such a key, for that keyboard
+//! only ([`KeyMap`]). Keys with the right code need nothing here: shortcuts.rs knows them on every keyboard.
+//!
 //! 이 파일은 그 규칙만 가진다. 장치가 붙고 떨어지는 것은 udev.rs가, 키를 바꾸는 것은 input.rs가 부른다.
 
 /// 키보드의 종류를 알리는 udev 속성. 값은 [`KeyboardKind::from_property`]가 읽는다
 pub const PROPERTY: &str = "BUNTOS_KEYBOARD_KIND";
+
+/// The udev property that names the keys with the wrong code: `634:side-by-side 149:app-1`. [`KeyMap::from_property`] reads it
+pub const KEYS_PROPERTY: &str = "BUNTOS_KEYBOARD_KEYS";
 
 /// 키보드 상태(xkb)의 키 코드는 evdev 키 코드에 이만큼을 더한 값이다
 pub const EVDEV_OFFSET: u32 = 8;
@@ -29,6 +36,16 @@ const KEY_ESC: u32 = 1;
 const KEY_LEFTMETA: u32 = 125;
 const KEY_BACK: u32 = 158;
 const KEY_KBD_LAYOUT_NEXT: u32 = 584;
+const KEY_PROG1: u32 = 148;
+const KEY_PROG2: u32 = 149;
+const KEY_COFFEE: u32 = 152;
+const KEY_SYSRQ: u32 = 99;
+const KEY_SWITCHVIDEOMODE: u32 = 227;
+const KEY_MICMUTE: u32 = 248;
+const KEY_FULL_SCREEN: u32 = 372;
+/// Linux has no code for a key that puts windows side by side. This one is above all codes of Linux (KEY_MAX is 0x2ff) and
+/// has no symbol, so input.rs asks for the code. It never reaches an app
+pub const KEY_SIDE_BY_SIDE: u32 = 0x300;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyboardKind {
@@ -57,10 +74,51 @@ impl KeyboardKind {
     }
 }
 
+/// The keys of one keyboard that send the wrong code: (the code that comes, the code that it means)
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyMap(Vec<(u32, u32)>);
+
+impl KeyMap {
+    /// Pairs of a code and a name, with spaces between them. An entry that is not understood is left out
+    pub fn from_property(value: Option<&str>) -> Self {
+        Self(
+            value
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|entry| {
+                    let (code, name) = entry.split_once(':')?;
+                    Some((code.parse().ok()?, Self::code_of(name)?))
+                })
+                .collect(),
+        )
+    }
+
+    fn code_of(name: &str) -> Option<u32> {
+        Some(match name {
+            "side-by-side" => KEY_SIDE_BY_SIDE,
+            "maximize" => KEY_FULL_SCREEN,
+            "screenshot" => KEY_SYSRQ,
+            "external-display" => KEY_SWITCHVIDEOMODE,
+            "lock-screen" => KEY_COFFEE,
+            "microphone-mute" => KEY_MICMUTE,
+            "app-1" => KEY_PROG1,
+            "app-2" => KEY_PROG2,
+            _ => return None,
+        })
+    }
+
+    fn get(&self, code: u32) -> Option<u32> {
+        self.0
+            .iter()
+            .find(|(from, _)| *from == code)
+            .map(|(_, to)| *to)
+    }
+}
+
 /// 붙어 있는 키보드 가운데 보통 키보드가 아닌 것. 장치는 libinput의 이름(`event7`)으로 가린다
 #[derive(Debug, Default)]
 pub struct KeyboardKinds {
-    known: Vec<(String, KeyboardKind)>,
+    known: Vec<(String, KeyboardKind, KeyMap)>,
     back_is_escape: bool,
     /// The Back keys that are down: (keyboard, the key that the press became). The release must become the same key,
     /// also if the switch changed in between. Otherwise that key stays down for the apps
@@ -69,15 +127,15 @@ pub struct KeyboardKinds {
 
 impl KeyboardKinds {
     /// 키보드가 붙었다. 같은 이름으로 다시 붙으면 새 종류를 따른다
-    pub fn added(&mut self, id: String, kind: KeyboardKind) {
+    pub fn added(&mut self, id: String, kind: KeyboardKind, keys: KeyMap) {
         self.removed(&id);
-        if kind != KeyboardKind::Standard {
-            self.known.push((id, kind));
+        if kind != KeyboardKind::Standard || keys != KeyMap::default() {
+            self.known.push((id, kind, keys));
         }
     }
 
     pub fn removed(&mut self, id: &str) {
-        self.known.retain(|(known, _)| known != id);
+        self.known.retain(|(known, ..)| known != id);
         self.back_held.retain(|(held, _)| held != id);
     }
 
@@ -97,8 +155,10 @@ impl KeyboardKinds {
         let id = id();
         self.known
             .iter()
-            .find(|(known, _)| *known == id)
-            .map_or(code, |(_, kind)| kind.remap(code))
+            .find(|(known, ..)| *known == id)
+            .map_or(code, |(_, kind, keys)| {
+                keys.get(code).unwrap_or_else(|| kind.remap(code))
+            })
     }
 
     fn remap_back(&mut self, id: String, pressed: bool) -> u32 {
@@ -163,13 +223,17 @@ mod tests {
             kinds.remap(|| unreachable!(), KEY_KBD_LAYOUT_NEXT, true),
             KEY_KBD_LAYOUT_NEXT
         );
-        kinds.added("event3".to_owned(), KeyboardKind::Standard);
+        kinds.added(
+            "event3".to_owned(),
+            KeyboardKind::Standard,
+            KeyMap::default(),
+        );
         assert_eq!(
             kinds.remap(|| unreachable!(), KEY_KBD_LAYOUT_NEXT, true),
             KEY_KBD_LAYOUT_NEXT
         );
 
-        kinds.added("event7".to_owned(), KeyboardKind::Globe);
+        kinds.added("event7".to_owned(), KeyboardKind::Globe, KeyMap::default());
         assert_eq!(
             kinds.remap(|| "event7".to_owned(), KEY_KBD_LAYOUT_NEXT, true),
             KEY_LEFTMETA
@@ -180,13 +244,17 @@ mod tests {
         );
 
         // 같은 이름으로 다시 붙은 보통 키보드는 바꾸지 않는다
-        kinds.added("event7".to_owned(), KeyboardKind::Standard);
+        kinds.added(
+            "event7".to_owned(),
+            KeyboardKind::Standard,
+            KeyMap::default(),
+        );
         assert_eq!(
             kinds.remap(|| unreachable!(), KEY_KBD_LAYOUT_NEXT, true),
             KEY_KBD_LAYOUT_NEXT
         );
 
-        kinds.added("event7".to_owned(), KeyboardKind::Globe);
+        kinds.added("event7".to_owned(), KeyboardKind::Globe, KeyMap::default());
         kinds.removed("event7");
         assert_eq!(
             kinds.remap(|| unreachable!(), KEY_KBD_LAYOUT_NEXT, true),
@@ -195,11 +263,48 @@ mod tests {
     }
 
     #[test]
+    fn a_keyboard_can_name_its_keys() {
+        let keys = KeyMap::from_property(Some(
+            "634:side-by-side 148:external-display 149:app-1  202:app-2",
+        ));
+        // What the property does not understand is left out, the rest counts
+        assert_eq!(
+            KeyMap::from_property(Some("x:app-1 149 149:what 634:side-by-side")),
+            KeyMap(vec![(634, KEY_SIDE_BY_SIDE)])
+        );
+        assert_eq!(KeyMap::from_property(None), KeyMap::default());
+
+        let cover = || "event8".to_owned();
+        let other = || "event9".to_owned();
+        let mut kinds = KeyboardKinds::default();
+        kinds.added(cover(), KeyboardKind::Globe, keys.clone());
+        for pressed in [true, false] {
+            // One key after the other: 149 becomes 148, and that is not mapped again
+            for (code, means) in [
+                (634, KEY_SIDE_BY_SIDE),
+                (148, KEY_SWITCHVIDEOMODE),
+                (149, KEY_PROG1),
+                (202, KEY_PROG2),
+                (KEY_KBD_LAYOUT_NEXT, KEY_LEFTMETA),
+                (30, 30),
+            ] {
+                assert_eq!(kinds.remap(cover, code, pressed), means);
+            }
+            // The same codes of another keyboard are right
+            assert_eq!(kinds.remap(other, 634, pressed), 634);
+            assert_eq!(kinds.remap(other, 149, pressed), 149);
+        }
+        // A keyboard with normal modifiers can have such keys too
+        kinds.added(other(), KeyboardKind::Standard, keys);
+        assert_eq!(kinds.remap(other, 149, true), KEY_PROG1);
+    }
+
+    #[test]
     fn the_back_key_is_escape_only_while_the_switch_is_on() {
         let id = || "event8".to_owned();
         for kind in [KeyboardKind::Standard, KeyboardKind::Globe] {
             let mut kinds = KeyboardKinds::default();
-            kinds.added(id(), kind);
+            kinds.added(id(), kind, KeyMap::default());
             for (on, becomes) in [
                 (None, KEY_BACK),
                 (Some(true), KEY_ESC),

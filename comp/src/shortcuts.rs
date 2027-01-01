@@ -186,6 +186,8 @@ pub enum Builtin {
     ToggleFullscreen,
     /// Puts the window on the left or right half of the screen. Again puts it back (windows.rs)
     Snap(Side),
+    /// Puts the window on the half that suits it, and on the other one when it is on a half (windows.rs)
+    SideBySide,
     /// Maximizes the window, or puts a maximized window back
     ToggleMaximized,
     /// Escape in the overview of all windows. Not in the list of shortcuts (overview.rs)
@@ -225,6 +227,10 @@ pub enum Builtin {
     Volume(VolumeKey),
     /// Brightness keys (fixed, not in the table). The shell moves the built-in screen and shows the bar
     Brightness(BrightnessKey),
+    /// The microphone key (fixed, not in the table). The shell mutes the microphone and shows it
+    MicMute,
+    /// Opens the app of an app key, or brings it to the front. The person chooses the apps in System Settings. The shell does it
+    OpenApp(AppKey),
     /// Media keys of a keyboard or a headset, while there is a media player (media.rs)
     Media(crate::media::MediaKey),
     /// AI 제어를 멈추거나 다시 한다 (agent_guard.rs). 에이전트의 키는 단축키를 거치지 않으므로 사람만 누른다
@@ -286,6 +292,42 @@ impl BrightnessKey {
             Self::Up => "display.brightness-up",
             Self::Down => "display.brightness-down",
         }
+    }
+}
+
+/// The keys that open an app
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppKey {
+    First,
+    Second,
+}
+
+impl AppKey {
+    /// The name for the shell (ShortcutActivated)
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::First => "launcher.app-1",
+            Self::Second => "launcher.app-2",
+        }
+    }
+}
+
+/// What a special key does, on each keyboard that has it. They are pressed alone, and the table comes first: a person can
+/// give the key to another shortcut. A key with no symbol of its own is in keyboard_kind.rs
+pub fn special_key(pressed: Accel) -> Option<Builtin> {
+    if pressed.mods != NONE {
+        return None;
+    }
+    match pressed.key {
+        // As ⇧⌘4. Print is also the snipping key of most keyboards
+        Keysym::Print | Keysym::XF86_SelectiveScreenshot => Some(Builtin::Screenshot {
+            area: true,
+            clipboard: false,
+        }),
+        Keysym::XF86_FullScreen => Some(Builtin::ToggleMaximized),
+        Keysym::XF86_SplitScreen => Some(Builtin::SideBySide),
+        Keysym::XF86_ScreenSaver => Some(Builtin::LockScreen),
+        _ => None,
     }
 }
 
@@ -483,6 +525,19 @@ pub const DEFS: &[Def] = &[
         "<Alt><Super>d",
         Builtin::ToggleDockAutohide,
     ),
+    // The keys that Linux calls program 1 and 2. A keyboard without them can use any other key
+    run(
+        "launcher.app-1",
+        Category::Launcher,
+        "XF86Launch1",
+        Builtin::OpenApp(AppKey::First),
+    ),
+    run(
+        "launcher.app-2",
+        Category::Launcher,
+        "XF86Launch2",
+        Builtin::OpenApp(AppKey::Second),
+    ),
     run(
         "windows.next-app",
         Category::Windows,
@@ -550,6 +605,12 @@ pub const DEFS: &[Def] = &[
         Category::Windows,
         "<Control><Super>Right",
         Builtin::Snap(Side::Right),
+    ),
+    run(
+        "windows.side-by-side",
+        Category::Windows,
+        "<Control><Super>Down",
+        Builtin::SideBySide,
     ),
     run(
         "windows.maximize",
@@ -1367,6 +1428,30 @@ mod tests {
     }
 
     #[test]
+    fn special_keys_work_alone_and_after_the_table() {
+        let area = Builtin::Screenshot {
+            area: true,
+            clipboard: false,
+        };
+        for (key, builtin) in [
+            ("Print", area),
+            ("XF86SelectiveScreenshot", area),
+            ("XF86FullScreen", Builtin::ToggleMaximized),
+            ("XF86SplitScreen", Builtin::SideBySide),
+            ("XF86ScreenSaver", Builtin::LockScreen),
+        ] {
+            assert_eq!(special_key(accel(key)), Some(builtin), "{key}");
+            assert_eq!(special_key(accel(&format!("<Alt>{key}"))), None, "{key}");
+            // Nothing in the table takes them at first
+            let shortcuts = Shortcuts::new(&BTreeMap::new(), 1);
+            assert_eq!(shortcuts.lookup(accel(key), APP), None, "{key}");
+        }
+        assert_eq!(special_key(accel("a")), None);
+        // The touchpad key does nothing: a person who turns the touchpad off by accident does not find the way back
+        assert_eq!(special_key(accel("XF86TouchpadToggle")), None);
+    }
+
+    #[test]
     fn every_default_parses_and_no_two_share_a_key() {
         let mut seen = Vec::new();
         for def in DEFS {
@@ -1562,6 +1647,9 @@ mod tests {
             for (key, builtin) in [
                 ("<Control><Super>Left", Builtin::Snap(Side::Left)),
                 ("<Control><Super>Right", Builtin::Snap(Side::Right)),
+                ("<Control><Super>Down", Builtin::SideBySide),
+                ("XF86Launch1", Builtin::OpenApp(AppKey::First)),
+                ("XF86Launch2", Builtin::OpenApp(AppKey::Second)),
                 ("<Control><Super>Up", Builtin::ToggleMaximized),
             ] {
                 assert_eq!(

@@ -405,6 +405,7 @@ fn keeps_open(builtin: Builtin) -> bool {
             | Builtin::SwitchInputSource
             | Builtin::Volume(_)
             | Builtin::Brightness(_)
+            | Builtin::MicMute
             | Builtin::Media(_)
             | Builtin::LockScreen
             | Builtin::SwitchVt(_)

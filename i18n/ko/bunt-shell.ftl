@@ -135,6 +135,9 @@ sound-title = 사운드
 sound-output = 출력
 sound-volume = 음량
 sound-mute = 소리 끔
+# The microphone key
+sound-microphone-on = 마이크 켬
+sound-microphone-off = 마이크 끔
 bluetooth-title = Bluetooth
 bluetooth-devices = 기기
 bluetooth-no-devices = 연결한 기기 없음

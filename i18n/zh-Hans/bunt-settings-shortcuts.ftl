@@ -48,6 +48,8 @@ shortcuts-note-app = 作为 Ctrl 快捷键发送给最前面的应用。终端�
 # 快捷键。消息 ID 是把合成器快捷键 ID 中的 . 换成 - 后的结果（app.copy → shortcut-app-copy）
 shortcut-launcher-show = 显示应用
 shortcut-launcher-dock-autohide = 打开/关闭程序坞隐藏
+shortcut-launcher-app-1 = 打开 App 1
+shortcut-launcher-app-2 = 打开 App 2
 shortcut-windows-next-app = 切换到下一个应用
 shortcut-windows-previous-app = 切换到上一个应用
 shortcut-windows-next-window = 将焦点移到下一个窗口
@@ -59,6 +61,7 @@ shortcut-windows-hide-others = 隐藏其他
 shortcut-windows-fullscreen = 切换全屏
 shortcut-windows-left-half = 将窗口移到屏幕左半边
 shortcut-windows-right-half = 将窗口移到屏幕右半边
+shortcut-windows-side-by-side = 将窗口放到屏幕左半或右半
 shortcut-windows-maximize = 最大化或还原窗口
 shortcut-windows-close = 关闭窗口
 shortcut-windows-terminal = 打开终端

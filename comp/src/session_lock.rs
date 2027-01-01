@@ -292,6 +292,7 @@ pub fn runs_while_locked(builtin: Builtin) -> bool {
             | Builtin::Quit
             | Builtin::Volume(_)
             | Builtin::Brightness(_)
+            | Builtin::MicMute
             | Builtin::Media(_)
     )
 }

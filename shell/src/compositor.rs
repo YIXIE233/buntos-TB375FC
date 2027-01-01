@@ -9,7 +9,10 @@
 
 use gtk4::{gio, prelude::*};
 
-use crate::{dbus, launcher::Launcher, screenshot, session::Session, volume_hud::VolumeHud};
+use crate::{
+    app_keys, dbus, launcher::Launcher, screenshot, session::Session, toplevels::Toplevels,
+    volume_hud::VolumeHud,
+};
 
 const NAME: &str = "org.buntos.Compositor";
 const PATH: &str = "/org/buntos/Compositor";
@@ -60,7 +63,9 @@ pub fn follow_shortcuts(
     settings: Option<gio::Settings>,
     screenshot_toolbar: &screenshot::Toolbar,
     volume_hud: &VolumeHud,
+    toplevels: Option<&Toplevels>,
 ) {
+    let toplevels = toplevels.cloned();
     let (launcher, screenshot_toolbar) = (launcher.clone(), screenshot_toolbar.clone());
     let volume_hud = volume_hud.clone();
     let session = session.clone();
@@ -97,6 +102,13 @@ pub fn follow_shortcuts(
                         "display.brightness-up" => volume_hud.step_brightness(true),
                         "display.brightness-down" => volume_hud.step_brightness(false),
                         "sound.mute" => volume_hud.toggle_mute(),
+                        "sound.mic-mute" => volume_hud.toggle_microphone(),
+                        "launcher.app-1" | "launcher.app-2" => app_keys::open(
+                            usize::from(id == "launcher.app-2"),
+                            settings.as_ref(),
+                            toplevels.as_ref(),
+                            &volume_hud,
+                        ),
                         "launcher.dock-autohide" => {
                             if let Some(settings) = &settings {
                                 let next = match settings.string(KEYS[1]).as_str() {

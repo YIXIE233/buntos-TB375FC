@@ -106,7 +106,7 @@ use crate::{
     frame_floor::{GpuFloor, IDLE_RELEASE, INTERACTIVE_FOR},
     gpu::{GSK_RENDERER, Rendering, renderer_name},
     handover::{self, Wanted},
-    keyboard_kind::{self, KeyboardKind},
+    keyboard_kind::{self, KeyMap, KeyboardKind},
     layout, lid,
     mirror::{self, Capture},
     pointer_list::{self, BTN_LEFT, PointerNode},
@@ -3481,16 +3481,18 @@ impl BuntState {
         }
         // 키보드의 종류는 기기의 BSP가 udev 속성으로 알린다 (keyboard_kind.rs)
         // 안전: udev 장치는 libinput 장치(device)가 사는 동안 쓴다
-        let kind = unsafe { device.udev_device() }.and_then(|udev| {
-            udev.property_value(keyboard_kind::PROPERTY)
-                .map(|kind| kind.to_string_lossy().into_owned())
-        });
-        let kind = KeyboardKind::from_property(kind.as_deref());
+        let udev = unsafe { device.udev_device() };
+        let property = |name: &str| {
+            let value = udev.as_ref()?.property_value(name)?;
+            Some(value.to_string_lossy().into_owned())
+        };
+        let kind = KeyboardKind::from_property(property(keyboard_kind::PROPERTY).as_deref());
+        let keys = KeyMap::from_property(property(keyboard_kind::KEYS_PROPERTY).as_deref());
         if kind != KeyboardKind::Standard {
             tracing::info!("keyboard device: {} ({kind:?})", device.name());
         }
         self.keyboard_kinds
-            .added(smithay::backend::input::Device::id(&device), kind);
+            .added(smithay::backend::input::Device::id(&device), kind, keys);
         self.backend.keyboard_devices.push(device);
     }
 

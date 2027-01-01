@@ -129,6 +129,12 @@ async fn set_channels(volume: &Volume, linear: &[f64]) -> bool {
     run(&argv).await
 }
 
+/// Whether the device is muted. None without a device
+pub async fn muted(target: &str) -> Option<bool> {
+    let text = output(&["wpctl", "get-volume", target]).await?;
+    wpctl::parse_volume(&text).map(|(_, muted)| muted)
+}
+
 pub async fn set_mute(target: &str, muted: bool) -> bool {
     run(&["wpctl", "set-mute", target, if muted { "1" } else { "0" }]).await
 }
@@ -208,7 +214,7 @@ impl Drop for Meter {
     }
 }
 
-/// Follows changes of the output volume and the default device with a long-lived `pw-dump --monitor`
+/// Follows changes of the output volume, a muted microphone and the default devices with a long-lived `pw-dump --monitor`
 pub struct Monitor {
     process: gio::Subprocess,
     input: gio::InputStream,
